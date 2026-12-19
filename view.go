@@ -586,3 +586,27 @@ func (e *Engine) TurnText(turn, part string, v uint64) (string, error) {
 	}
 	return strings.ToValidUTF8(text, "�"), nil
 }
+
+// Part is one text of a turn, cut to a maximum.
+type Part struct {
+	Text string `json:"text"`
+	Size int    `json:"size"` // all of it, in bytes
+}
+
+// TurnTexts returns the prompt, reply and output of a turn at once, each at
+// most max bytes.
+func (e *Engine) TurnTexts(turn string, max int, v uint64) (map[string]Part, error) {
+	out := map[string]Part{}
+	for _, part := range []string{"prompt", "reply", "output"} {
+		t, err := e.TurnText(turn, part, v)
+		if err != nil {
+			return nil, err
+		}
+		p := Part{t, len(t)}
+		if max > 0 && len(t) > max {
+			p.Text = strings.ToValidUTF8(t[:max], "")
+		}
+		out[part] = p
+	}
+	return out, nil
+}

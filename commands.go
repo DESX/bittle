@@ -37,14 +37,16 @@ func (e *Engine) Command(ctx context.Context, args []string) (out string, code i
 	return e.command(ctx, &caller{}, args)
 }
 
+// plain commands hold nobody's text, so --json may also come last.
+var plain = map[string]bool{"session list": true, "session show": true, "session search": true, "settings show": true,
+	"backend list": true, "backend kinds": true, "task list": true, "task show": true, "version --json": true}
+
 func (e *Engine) command(ctx context.Context, c *caller, args []string) (string, int) {
-	rest := make([]string, 0, len(args))
-	for i, a := range args {
-		if a == "--json" && i < 4 { // a flag, not a word in somebody's text
-			c.json = true
-			continue
-		}
-		rest = append(rest, a)
+	rest := args
+	if len(args) > 0 && args[0] == "--json" {
+		c.json, rest = true, args[1:]
+	} else if n := len(args); n > 1 && args[n-1] == "--json" && plain[strings.Join(args[:2], " ")] {
+		c.json, rest = true, args[:n-1]
 	}
 	v, text, err := e.dispatch(ctx, c, rest)
 	if err != nil {
@@ -148,8 +150,11 @@ func Commands() []string {
 		"start", "chat", "done", "blocked", "kill", "audit"}
 }
 
-func (e *Engine) help() string {
-	p := e.cfg.Prefix
+// Help returns the text of the help command.
+func Help(prefix string, args []string) string {
+	if len(args) > 0 && args[0] == "fake" {
+		return backend.FakeHelp + "\n"
+	}
 	return strings.ReplaceAll(`Sessions
   P session start [--name N] [--path P] [--notify person|S] [--parent S] [--set KEY=VALUE]... [TEXT]
   P session list [--all] [--under PATH]
@@ -180,13 +185,13 @@ Other
   P version | help | help fake
 S is a session such as s12. An argument that is just - is read from standard
 input. --json gives JSON.
-`, "  P ", "  "+p+" ")
+`, "  P ", "  "+prefix+" ")
 }
 
 // dispatch runs a command. v is the answer for --json, text for people.
 func (e *Engine) dispatch(ctx context.Context, c *caller, args []string) (v any, text string, err error) {
 	if len(args) == 0 {
-		return nil, e.help(), nil
+		return nil, Help(e.cfg.Prefix, nil), nil
 	}
 	word, args := args[0], args[1:]
 	if c.s != nil {
@@ -197,10 +202,7 @@ func (e *Engine) dispatch(ctx context.Context, c *caller, args []string) (v any,
 	}
 	switch word {
 	case "help":
-		if len(args) > 0 && args[0] == "fake" {
-			return nil, backend.FakeHelp, nil
-		}
-		return nil, e.help(), nil
+		return nil, Help(e.cfg.Prefix, args), nil
 	case "version":
 		return map[string]string{"app": e.cfg.App, "version": e.cfg.Version, "engine": Version},
 			fmt.Sprintf("%s %s (engine %s)", e.cfg.App, e.cfg.Version, Version), nil

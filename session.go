@@ -155,20 +155,37 @@ func (s *session) setState(state, detail string, turn int) {
 	s.tick()
 }
 
-// tick tells the page that live numbers changed, at most five times a second
+// tick tells the page that live numbers changed, at most ten times a second
 // and always once after the last change.
 func (s *session) tick() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.liveTimer == nil {
-		s.liveTimer = time.AfterFunc(200*time.Millisecond, func() {
+		s.liveTimer = time.AfterFunc(100*time.Millisecond, func() {
 			s.mu.Lock()
 			s.liveTimer = nil
-			ev := Event{"type": "live", "session": s.id, "turn": s.turn, "state": s.state, "detail": s.detail, "since": s.since.UnixMilli(), "received": s.received, "bash": s.bash, "used": s.used}
+			ev := Event{"type": "live", "session": s.id, "turn": s.turn, "state": s.state, "detail": s.detail, "since": s.since.UnixMilli(), "received": s.received, "bash": s.bash, "used": s.used, "text": s.liveTail()}
 			s.mu.Unlock()
 			s.e.publish(ev)
 		})
 	}
+}
+
+// liveTail is the end of what the current turn produces: the reply while it
+// comes, then the script's output. The caller holds s.mu.
+func (s *session) liveTail() string {
+	l := s.liveTurns[s.turn]
+	if l == nil {
+		return ""
+	}
+	b := l.reply
+	if l.out != nil {
+		b = l.out.visible()
+	}
+	if len(b) > 400 {
+		b = b[len(b)-400:]
+	}
+	return strings.ToValidUTF8(string(b), "")
 }
 
 // asking shows that the run context waits for a person.

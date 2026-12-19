@@ -155,3 +155,7 @@ object result {
   text: text,
 }
 `
+
+// Schema returns the trak schema, for tools that write or read a file without
+// an engine.
+func Schema() string { return schemaText() }
