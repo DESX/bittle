@@ -75,7 +75,7 @@ func (e *Engine) Config() Config
 func (e *Engine) SetAddr(url, token string) error  // writes <File>.addr (mode 0600); Close removes it
 
 // Command runs one command of section 2 as the person. stdout is text for
-// people, or JSON when args holds --json. code is the exit code.
+// people, or JSON when args begins with --json. code is the exit code.
 func (e *Engine) Command(ctx context.Context, args []string) (stdout string, code int)
 
 // Events. The channel is closed by cancel. A slow reader loses "live" events, never others' turn.
@@ -161,7 +161,7 @@ When a run context needs a password, `ssh` is told to run this same binary to as
 
 In a terminal: `sophie <command>` (through `cli.Main`), sent to the running engine. In a session's shell: the same word, `sophie <command>`. In the page: `POST api/command`.
 
-`S` is a session id such as `s12`. An argument that is just `-` is read from standard input. `--json` on any command gives JSON.
+`S` is a session id such as `s12`. An argument that is just `-` is read from standard input. `--json` as the first word gives JSON (`sophie --json session list`); it also works as the last word of commands that take no free text, such as `session list`, `session show`, `settings show`, `backend list`, `task list`. Anywhere else it is text.
 
 ### 2.1 Person
 
@@ -207,8 +207,8 @@ In a terminal: `sophie <command>` (through `cli.Main`), sent to the running engi
 | Command | Does |
 |---|---|
 | `scenario FILE [--file X.trak] [--scale N]` | Runs a scenario file against its own engine |
-| `generate --out X.trak [--sessions N] [--turns M] [--full F] [--seed K]` | Writes a big file directly |
-| `serve [--addr A]` | (the `bittle` command only) the API and a bare test page |
+| `generate --out X.trak [--sessions N] [--turns M] [--full F] [--seed K]` | Writes a big file directly. `--full` (default 1) is the share of turns that have a reply, output and states; a lower share is faster |
+| `serve [--addr A] [--file X.trak] [--scale N]` | (the `bittle` command only) the API and a bare test page |
 
 ```go
 package cli
@@ -226,13 +226,17 @@ All paths are relative to where the handler is mounted. `v` is an optional trak 
 |---|---|
 | `GET widgets/bittle.js` and other files | The widgets |
 | `GET api/events` | Server-sent events, section 3.1 |
-| `POST api/command` `{"args": [...]}` | `{"code": 0, "out": "..."}`; add `--json` and `out` is JSON text |
+| `POST api/command` `{"args": [...]}` | `{"code": 0, "out": "..."}`; put `--json` first and `out` is JSON text |
 | `GET api/info` | `{app, version, engine, prefix, v, time, file, host}` |
 | `GET api/view/NAME?v=&p.KEY=&sort=COL\|-COL&q=&f.COL=&from=&n=` | Rows, section 3.2 |
 | `GET api/text?turn=sN.M&part=prompt\|message\|reply\|output&v=` | Plain text. Live while the turn runs |
+| `GET api/text?turn=sN.M&part=all&max=BYTES&v=` | JSON `{prompt, reply, output}`, each `{text, size}`, cut to `max` bytes |
 | `GET api/timeline?session=sN&from=MS&to=MS&px=W&v=` | `{start, end, spans: [[fromMs, toMs, state], ...]}` |
 | `GET api/settings?scope=defaults\|global\|sN&v=` | `{scope, fields: [...], values: {...}}` |
-| `GET api/backends` | `[{name, kind, label, state, note, expires, held, methods: [...], default}]` |
+| `GET api/backends` | `[{name, kind, label, state, note, expires, held, options, methods: [...], default}]`. States: `ready`, `login`, `expired`, `quota`, `broken` |
+| `GET api/kinds` | `[{name, label, options: [...], methods: [...]}]`: what can be connected |
+| `GET api/asks` | The questions of run contexts that wait, as in the `ask` event |
+| `GET api/waiting?session=sN` | `{waiting, turn, script}`: the script that waits for approval |
 | `GET api/version?at=MS` or `?v=N` | `{v, time, latest, first, last}`: which moment is which version |
 
 ### 3.1 Events
@@ -243,16 +247,17 @@ Each event is JSON in `data:`, with the field `type`:
 |---|---|---|
 | `hello` | `v`, `time` | On connecting |
 | `append` | `v`, `time`, `paths` | Something was written; `paths` such as `sessions.12.turns.40.exit`. Batched, about 10 a second |
-| `live` | `session`, `turn`, `state`, `since`, `received`, `bash` | Byte counters tick, at most 5 a second for each session |
-| `backend` | `name`, `state`, `note` | A backend's status changed |
+| `live` | `session`, `turn`, `state`, `detail`, `since`, `received`, `bash`, `used`, `text` | Byte counters tick, at most 10 a second for each session. `text` is the end (up to 400 bytes) of the reply or output coming in |
+| `backend` | `name`, `state`, `note` | A backend's status changed; `state` as in `api/backends`, or `removed` |
 | `notify` | `session`, `name`, `text` | A session with notify set to `person` stopped: show the notification |
-| `ask` | `id`, `session`, `text`, `secret` | A run context asks for something. `gone: true` when it no longer needs it |
+| `ask` | `id`, `session`, `text`, `secret`, `canRemember`, `held` | A run context asks for something. `gone: true` when it no longer needs it. `held` says where a remembered answer is kept |
+| `beat` | | Every 15 seconds, so that a dead line is noticed |
 
 ### 3.2 Views
 
 `{v, total, from, scanning, columns: [...], rows: [{key, n, cells: {...}}]}`. With `sort`, `q` or `f.` a big list is scanned in the background: `total` counts what is found so far, and `scanning` is the share done, below 1 until it is finished.
 
-A column: `{name, label, kind, editable, hidden, words, desc, width}`; kinds `text, num, bytes, time, duration, enum, state, tokens`.
+A column: `{name, label, kind, editable, hidden, words, desc, width}`; kinds `text, num, bytes, time, duration, since, enum, state, tokens`. `since` is a start time to show as time passed. Filters: numbers take `>`, `<` or `=`; words take a comma-separated choice; text matches any part.
 
 | View | Parameters | Rows |
 |---|---|---|
@@ -262,6 +267,8 @@ A column: `{name, label, kind, editable, hidden, words, desc, width}`; kinds `te
 | `tasks` | `p.session` | `title, status, text, doc, audit, started` |
 | `backends`, `logins` | | Connections; login attempts |
 | `list` | `p.path` any list in the file | Columns from the schema |
+
+In `sessions`, `context` is the run context and `folder` the harness folder. A turn's `state` is `waiting`, `generating`, `approval`, `bash`, `trouble` while it runs, then `refused` (the reply could not be run), `rejected`, `stopped`, `ended`, `killed`, `timeout`, `lost`, `done` or `blocked`; the cell `live` is true while it runs.
 
 Editable cells are written with commands: the table widget does it by itself.
 
@@ -290,7 +297,7 @@ While `client.v` is set, `command` refuses everything.
 | Element | Attributes | Events and properties |
 |---|---|---|
 | `<bittle-table>` | `view`, `p-KEY` (view parameters), `name` (where column choices are kept), `sort`, `search` (shows a search box), `filters` (shows filter boxes), `follow` (sticks to the bottom), `onerow` | Fires `select` `{key, row}`, `activate` (Enter or double-click on a read-only cell). `selected` property. `total` property |
-| `<bittle-tree>` | `selected`: a session id | The session tree: virtual folders from the sessions' paths. Loads and follows the sessions by itself; renames in place, moves by dragging, hides. Fires `select` `{id}` and `folder` `{path}`. Properties `selected`, `folder` |
+| `<bittle-tree>` | `selected`: a session id | `all` shows hidden sessions too. The session tree: virtual folders from the sessions' paths. Loads and follows the sessions by itself; renames in place, moves by dragging, hides. Only rows on screen are in the page. Needs a limited height; it scrolls by itself. Fires `select` `{id}` and `folder` `{path}`. Properties `selected`, `folder` |
 | `<bittle-chat>` | `session`, `open` 0, 1 or 2: how far rows are opened at first. 2 is the full log. `search` | A table of turns |
 | `<bittle-status>` | `session` | The one-row table |
 | `<bittle-timing>` | `session` | Fires `pick` `{time}` on click |
@@ -302,12 +309,18 @@ While `client.v` is set, `command` refuses everything.
 | `<bittle-approval>` | `session` | Hidden until a script waits for approval; then the script, Approve, Reject |
 | `<bittle-warp>` | | The time-warp bar; sets `client.v` |
 
+`<bittle-table>` and `<bittle-chat>` fill the height of their container, which must have one. Inside, every class name of the widgets begins with `b-`, and the elements themselves carry `bittle-table`, `bittle-chat` and so on, so a page's rules for its own classes do not reach in. Rules for plain elements (`button`, `input`) do, so that widgets look like the page.
+
+Updates are gathered: a widget loads and draws at most every 100 ms (lists of sessions: 300 ms), never twice at once, and not at all while it is hidden.
+
+`widgets/test.html` shows all of them, with no application around it; `bittle serve` prints its address.
+
 Changing an attribute moves the element to the new session, scope or view.
 
 ### 4.3 Colours
 
 One scheme, as CSS custom properties on `:root`, with dark values under `prefers-color-scheme: dark`. An application may override them:
-`--bittle-generating`, `--bittle-waiting`, `--bittle-bash`, `--bittle-watchdog`, `--bittle-idle`, `--bittle-user`, `--bittle-auto`, `--bittle-resume`, `--bittle-timeout`, `--bittle-approval`, `--bittle-trouble`, and the neutrals `--bittle-fg`, `--bittle-bg`, `--bittle-dim`, `--bittle-line`, `--bittle-accent`.
+`--bittle-generating`, `--bittle-waiting`, `--bittle-bash`, `--bittle-watchdog`, `--bittle-idle`, `--bittle-user`, `--bittle-auto`, `--bittle-resume`, `--bittle-timeout`, `--bittle-approval`, `--bittle-trouble`, `--bittle-auditing`, `--bittle-compact`, and the neutrals `--bittle-fg`, `--bittle-bg`, `--bittle-dim`, `--bittle-line`, `--bittle-accent`.
 
 Session states, the words used everywhere: `idle`, `waiting` (on the network), `generating`, `bash`, `watchdog` (a check is under way while bash runs), `approval`, `trouble` (quota, login or connection; `detail` says which), `auditing`.
 
@@ -343,3 +356,4 @@ That is 1000 turns that take the scripts in rotation, with `$TURN` (1 to N) and 
 
 * First version.
 * After Joel's update (plan 9.1): `<bittle-tree>`, settings `pace.reply` and `pace.bash`, `Request.Pace`, `NeedsLogin`, the fake backend's loop (section 6).
+* With the widgets: `live` carries `detail`, `used` and `text`; `--json` counts only as the first word, or the last one of commands without free text; `api/text` with `part=all`; `api/kinds`, `api/asks`, `api/waiting`; the `beat` event; `ask` with `canRemember` and `held`; turn states listed; class names begin with `b-`; `<bittle-tree all>`.
