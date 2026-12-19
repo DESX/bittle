@@ -32,7 +32,7 @@ class BittleSettings extends Widget {
 
   cares(paths) {
     const under = /^s\d+$/.test(this.scope) ? `sessions.${this.scope.slice(1)}.settings.` : this.scope + '.';
-    return paths.some((p) => p.startsWith(under));
+    return paths.some((p) => p.startsWith(under) || under.startsWith(p + '.'));
   }
 
   renew(why) {

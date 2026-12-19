@@ -96,6 +96,7 @@ func Dial(ctx context.Context, o Options) (*Conn, error) {
 	}
 	if err != nil {
 		c.Close()
+		c.cmd.Process.Kill() // it may wait for an answer nobody will give
 		return nil, err
 	}
 	return c, nil

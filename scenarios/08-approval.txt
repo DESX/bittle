@@ -1,0 +1,36 @@
+# Each script waits for a person.
+new approval approval=on
+send <<END
+<bash>
+echo "the first version"
+bittle done "Ran it."
+</bash>
+END
+wait approval
+approve
+wait idle 30
+expect text the first version
+
+send <<END
+<bash>
+touch must-not-exist
+bittle done "Ran it."
+</bash>
+END
+wait approval
+reject not this one
+sleep 1
+wait approval
+expect text not this one
+approve
+wait idle 30
+
+send <<END
+<bash>
+echo "before the edit"
+</bash>
+END
+wait approval
+run session approve $S --edit 'bittle start 1 "edited"; echo "after the edit"; bittle done "Edited."'
+wait idle 30
+expect text after the edit

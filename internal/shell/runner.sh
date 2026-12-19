@@ -21,7 +21,7 @@
 # the main loop. The read's timeout only paces live output.
 set -m
 shopt -s nullglob
-declare -a PID OUT SENT SEEN HEAD TAIL KILLAT GONE
+declare -a PID OUT SENT SEEN HEAD TAIL KILLAT
 D= V=
 exec 19>&2
 
@@ -184,7 +184,7 @@ ended() { # id code: send what is left of the output, and the end
     fi
   }
   printf 'X %s %s %s\n' "$id" "$2" "${SEEN[id]}"
-  unset "GONE[id]" "PID[id]" "OUT[id]" "SENT[id]" "SEEN[id]" "HEAD[id]" "TAIL[id]" "KILLAT[id]"
+  unset "PID[id]" "OUT[id]" "SENT[id]" "SEEN[id]" "HEAD[id]" "TAIL[id]" "KILLAT[id]"
 }
 
 jobs_step() {
@@ -195,10 +195,9 @@ jobs_step() {
       if ((KILLAT[id] > 0 && SECONDS >= KILLAT[id])); then
         kill -KILL -- "-${PID[id]}" 2>/dev/null
       fi
-    elif ((KILLAT[id] > 0)); then
-      ended "$id" 137 # killed by force: nobody was left to report it
-    elif ((GONE[id]++)); then
-      ended "$id" 1 # it went without a word, and its report is not on its way
+    else # its report is still on its way, or nobody was left to send one
+      wait "${PID[id]}" 2>/dev/null
+      ended "$id" $?
     fi
   done
 }

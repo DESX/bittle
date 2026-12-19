@@ -91,6 +91,7 @@ type wireChunk struct {
 	Choices []struct {
 		Delta   struct{ Content string }
 		Message struct{ Content string }
+		Finish  string `json:"finish_reason"`
 	}
 	Usage *wireUsage
 	Error json.RawMessage
@@ -149,6 +150,7 @@ func (b *httpBackend) Chat(ctx context.Context, r Request, onText func(string)) 
 	}
 	var text strings.Builder
 	out := Reply{Limit: b.limit}
+	finished, why := false, ""
 	take := func(c *wireChunk) error {
 		if len(c.Error) > 0 && string(c.Error) != "null" {
 			return fmt.Errorf("the endpoint reported: %s", snip(string(c.Error)))
@@ -157,6 +159,9 @@ func (b *httpBackend) Chat(ctx context.Context, r Request, onText func(string)) 
 			out.Used = c.Usage.Total
 		}
 		if len(c.Choices) > 0 {
+			if f := c.Choices[0].Finish; f != "" {
+				finished, why = true, f
+			}
 			s := c.Choices[0].Delta.Content + c.Choices[0].Message.Content
 			if s != "" {
 				text.WriteString(s)
@@ -174,16 +179,15 @@ func (b *httpBackend) Chat(ctx context.Context, r Request, onText func(string)) 
 			return Reply{}, err
 		}
 		out.Text = text.String()
-		return out, nil
+		return out, whole(out.Text, true, why)
 	}
-	finished := false
 	rd := bufio.NewReader(resp.Body)
-	for !finished {
+	for done := false; !done; {
 		line, err := rd.ReadString('\n')
 		if d, ok := strings.CutPrefix(strings.TrimRight(line, "\r\n"), "data:"); ok {
 			d = strings.TrimSpace(d)
 			if d == "[DONE]" {
-				finished = true
+				done, finished = true, true
 			} else if d != "" {
 				var c wireChunk
 				if jerr := json.Unmarshal([]byte(d), &c); jerr != nil {
@@ -201,13 +205,22 @@ func (b *httpBackend) Chat(ctx context.Context, r Request, onText func(string)) 
 			return Reply{}, err
 		}
 	}
-	// Some endpoints close the stream without the closing line. A stream that
-	// broke off has no text or an error above; the script check catches a cut reply.
 	out.Text = text.String()
-	if out.Text == "" {
-		return Reply{}, errors.New("the endpoint sent an empty reply")
+	return out, whole(out.Text, finished, why)
+}
+
+// whole refuses a reply that is not all there: half a script can be valid
+// bash and do something else than the whole one.
+func whole(text string, finished bool, why string) error {
+	switch {
+	case why == "length":
+		return errors.New("the endpoint cut the reply off at its length limit")
+	case text == "":
+		return errors.New("the endpoint sent an empty reply")
+	case !finished:
+		return errors.New("the endpoint ended the reply before it was complete")
 	}
-	return out, nil
+	return nil
 }
 
 func snip(s string) string {

@@ -1,0 +1,24 @@
+# A slow script brings watchdog turns, the second one kills it.
+set watchdog.w1=1 watchdog.check=1
+new watchdog
+send @sleep 3
+wait idle 30
+expect watchdog > 1
+expect timeout = 0
+expect text still running
+
+# A check that hangs is killed at its limit and asked for a shorter one.
+send <<END
+@sleep 4
+@check hang
+END
+wait idle 40
+expect timeout > 0
+
+# A check that kills the script and ends the run.
+send <<END
+@sleep 60
+@check done
+END
+wait idle 30
+expect text Killed by the check.

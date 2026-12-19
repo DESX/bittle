@@ -106,7 +106,7 @@ class BittleTree extends Widget {
         const rows = [];
         for (let total = 1; rows.length < total;) {
           const page = await read(rows.length, PAGE);
-          if (epoch !== this.epoch) return;
+          if (epoch !== this.epoch) { this.#whole = true; return; }
           total = page.total;
           if (!page.rows.length) break;
           rows.push(...page.rows);
@@ -114,7 +114,7 @@ class BittleTree extends Widget {
         this.#rows = rows;
       } else if (some.length) {
         const page = await read(some[0], some[some.length - 1] - some[0] + 1);
-        if (epoch !== this.epoch) return;
+        if (epoch !== this.epoch) { this.#whole = true; return; }
         for (const r of page.rows) this.#rows[r.n] = r;
         // Sessions that began in between would leave a hole.
         if (Object.keys(this.#rows).length !== this.#rows.length) { this.#whole = true; this.stale(); return; }

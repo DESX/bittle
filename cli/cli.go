@@ -27,7 +27,7 @@ import (
 // IsCommand reports whether a word begins a command.
 func IsCommand(word string) bool {
 	switch word {
-	case "scenario", "generate", "serve":
+	case "scenario", "generate", "serve", "--json":
 		return true
 	}
 	for _, c := range bittle.Commands() {

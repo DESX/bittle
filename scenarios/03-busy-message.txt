@@ -1,0 +1,8 @@
+# A message to a busy session is delivered as an early watchdog turn.
+new busy
+send @sleep 3
+wait bash
+send How far are you?
+wait idle 30
+expect watchdog = 1
+expect text While the script runs: How far are you?

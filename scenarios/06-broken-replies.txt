@@ -1,0 +1,23 @@
+# Replies that can't be run go back to the model.
+new syntax
+send @fail syntax 2
+wait idle 30
+expect text bash -n found a syntax error
+expect auto = 2
+
+new nostart
+send @fail nostart
+wait idle 30
+expect text it does not begin with the start call
+
+# Too many in a row end the run.
+new hopeless limits.bad_replies=3
+send @fail syntax 10
+wait idle 30
+expect turns = 3
+
+# Never calling done: the limit on turns ends it.
+new endless limits.turns=10
+send @fail nodone 1000
+wait idle 30
+expect turns = 10

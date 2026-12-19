@@ -1,0 +1,12 @@
+# Remote without a remote. Needs an SSH server on this machine that takes your
+# key; change the target as needed. For a container: context=docker:NAME
+new over-ssh context=ssh:localhost
+run session connect $S
+send <<END
+<bash>
+hostname
+bittle done "This ran over SSH."
+</bash>
+END
+wait idle 60
+expect text This ran over SSH.

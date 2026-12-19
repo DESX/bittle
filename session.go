@@ -188,6 +188,8 @@ func (s *session) liveTail() string {
 	return strings.ToValidUTF8(string(b), "")
 }
 
+const askingDetail = "the run context asks for a login"
+
 // asking shows that the run context waits for a person.
 func (s *session) asking(on bool) {
 	s.mu.Lock()
@@ -197,13 +199,15 @@ func (s *session) asking(on bool) {
 		s.asked--
 	}
 	n, before, turn := s.asked, s.before, s.turn
+	// The session can have been stopped in the meantime.
+	still := s.state == "trouble" && s.detail == askingDetail
 	if on && n == 1 {
 		s.before = s.state
 	}
 	s.mu.Unlock()
 	if on {
-		s.setState("trouble", "the run context asks for a login", turn)
-	} else if n == 0 {
+		s.setState("trouble", askingDetail, turn)
+	} else if n == 0 && still {
 		s.setState(before, "", turn)
 	}
 }
@@ -372,6 +376,9 @@ func (s *session) work() {
 		if out.state == "idle" && s.auditing() {
 			out.state = "auditing"
 		}
+		if s.local() {
+			s.disconnect() // cheap to open again
+		}
 		s.setState(out.state, out.detail, s.lastTurn())
 		// A message may have come since the loop last looked. From here on,
 		// send starts a new goroutine.
@@ -390,9 +397,6 @@ func (s *session) work() {
 		s.mu.Unlock()
 		if again {
 			continue
-		}
-		if s.local() {
-			s.disconnect() // cheap to open again
 		}
 		if s.e.ctx.Err() == nil && out.state != "auditing" {
 			s.notify(out.text)

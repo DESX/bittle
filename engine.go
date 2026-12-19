@@ -173,7 +173,7 @@ func (e *Engine) recover() error {
 	}
 	type found struct{ path, state string }
 	var busy []found
-	err := list.Range(0, list.Len(), func(_ uint64, item any) error {
+	err := list.RangeAll(0, list.Count(), func(_ uint64, item any) error { // hidden ones too
 		o, _ := item.(*trak.Object)
 		if st := store.LastValues(o, "state")["state"]; st != "" && st != "idle" {
 			busy = append(busy, found{o.Path(), st})

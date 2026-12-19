@@ -214,11 +214,11 @@ func (bs *backends) chat(ctx context.Context, name string, r backend.Request, on
 	case err == nil && c.state != "":
 		c.state, c.note = "", ""
 	}
-	now := c.state
+	now, note := c.state, c.note
 	bs.mu.Unlock()
 	if now != was {
 		if now == "expired" {
-			bs.log(name, "", "expired", c.note, time.Time{})
+			bs.log(name, "", "expired", note, time.Time{})
 		}
 		bs.announce(name, false)
 	}

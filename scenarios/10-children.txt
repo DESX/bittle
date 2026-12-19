@@ -1,0 +1,23 @@
+# A child session reports to its parent like a message.
+new parent allow.start=on children.max=1
+send <<END
+<bash>
+bittle session start --name child "Hello from the parent"
+bittle done "Started a child."
+</bash>
+END
+wait turns 2 30
+wait idle 30
+expect text has stopped
+run session list
+
+# Not allowed unless the settings say so.
+new alone
+send <<END
+<bash>
+bittle session start "Hello" || bittle chat "refused"
+bittle done "Tried."
+</bash>
+END
+wait idle 30
+expect text refused

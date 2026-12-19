@@ -1,0 +1,7 @@
+# Slow enough to watch. Meant for a page: bittle serve, then the same steps by
+# hand; here it only shows that the pace can change on the way.
+new slow pace.reply=40 pace.bash=200
+send @output 3000
+wait bash 30
+settings pace.reply=0 pace.bash=0
+wait idle 10
