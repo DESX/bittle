@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bittle test page</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; display: grid; grid-template: auto minmax(0, 1fr) / minmax(220px, 24%) minmax(0, 1fr); font: 14px/1.45 system-ui, sans-serif; color: var(--bittle-fg); background: var(--bittle-bg); }
+  :root { color-scheme: light dark; }
+  header { grid-column: 1 / 3; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; padding: 6px 10px; border-bottom: 1px solid var(--bittle-line); }
+  h1 { font-size: 1em; margin: 0; }
+  aside { display: grid; grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); border-right: 1px solid var(--bittle-line); min-height: 0; }
+  aside > * { min-height: 0; }
+  aside > bittle-table { border-top: 1px solid var(--bittle-line); }
+  main { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+  main > * { flex: none; }
+  #page { flex: 1; min-height: 0; overflow: auto; }
+  form.say { display: flex; gap: 8px; padding: 8px; border-top: 1px solid var(--bittle-line); }
+  form.say textarea { flex: 1; min-width: 0; font: inherit; }
+  nav { display: flex; gap: 6px; padding: 4px 8px; }
+  nav [aria-pressed=true] { font-weight: 600; }
+  #out { white-space: pre-wrap; max-height: 8em; overflow: auto; margin: 0; padding: 0 8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Bittle test page</h1>
+  <span id="state" role="status"></span>
+  <bittle-warp></bittle-warp>
+  <bittle-backends></bittle-backends>
+</header>
+<aside>
+  <bittle-tree all></bittle-tree>
+  <bittle-table view="sessions" name="sessions" p-all="1" search filters></bittle-table>
+</aside>
+<main>
+  <bittle-status></bittle-status>
+  <bittle-timing></bittle-timing>
+  <nav id="tabs"></nav>
+  <div id="page"></div>
+  <bittle-ask></bittle-ask>
+  <bittle-approval></bittle-approval>
+  <pre id="out"></pre>
+  <form class="say">
+    <textarea id="text" rows="3" aria-label="Message" placeholder="Message a new session. Enter sends, Shift+Enter adds a line."></textarea>
+    <button>Send</button>
+    <button type="button" id="stop">Stop</button>
+  </form>
+</main>
+<script type="module">
+import { client } from './bittle.js';
+
+const $ = (q) => document.querySelector(q);
+let session = null;
+const PAGES = {
+  Chat: () => of('bittle-chat', { session, open: 0, search: '' }),
+  'Full log': () => of('bittle-chat', { session, open: 2, search: '' }),
+  Turns: () => of('bittle-table', { view: 'turns', 'p-session': session, search: '', filters: '', follow: '' }),
+  Tasks: () => of('bittle-table', { view: 'tasks', 'p-session': session }),
+  Settings: () => of('bittle-settings', { scope: session }),
+  'New sessions': () => of('bittle-settings', { scope: 'defaults' }),
+  Global: () => of('bittle-settings', { scope: 'global' }),
+  Connections: () => of('bittle-connect', {}),
+};
+let page = 'Chat';
+
+function of(tag, attrs) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) if (v !== null) el.setAttribute(k, v);
+  return el;
+}
+function show(name) {
+  page = name;
+  $('#page').replaceChildren(PAGES[name]());
+  for (const b of $('#tabs').children) b.setAttribute('aria-pressed', String(b.textContent === name));
+}
+function pick(id) {
+  session = id;
+  for (const el of document.querySelectorAll('bittle-status, bittle-timing, bittle-approval')) el.setAttribute('session', id);
+  $('bittle-tree').selected = id;
+  $('bittle-table').selected = id;
+  $('#text').placeholder = `Message ${id}. Enter sends, Shift+Enter adds a line.`;
+  show(page);
+}
+async function run(...args) {
+  try {
+    const out = await client.command(args);
+    $('#out').textContent = out;
+    return out;
+  } catch (err) {
+    $('#out').textContent = err.message;
+    return null;
+  }
+}
+async function send() {
+  const text = $('#text').value;
+  if (!text.trim()) return;
+  const out = session ? await run('session', 'send', session, text) : await run('session', 'start', '--', text);
+  if (out === null) return;
+  $('#text').value = '';
+  if (!session) pick(out.trim());
+}
+
+for (const name of Object.keys(PAGES)) {
+  const b = document.createElement('button');
+  b.textContent = name;
+  b.addEventListener('click', () => show(name));
+  $('#tabs').append(b);
+}
+$('bittle-tree').addEventListener('select', (e) => pick(e.detail.id));
+$('aside bittle-table').addEventListener('select', (e) => pick(e.detail.key));
+$('bittle-backends').addEventListener('open', (e) => {
+  page = 'Connections';
+  $('#page').replaceChildren(of('bittle-login', { backend: e.detail.name }), of('bittle-connect', {}));
+});
+$('form.say').addEventListener('submit', (e) => { e.preventDefault(); send(); });
+$('#text').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
+$('#stop').addEventListener('click', () => session && run('session', 'stop', session));
+client.addEventListener('notify', (e) => { $('#out').textContent = `${e.detail.name || e.detail.session} stopped: ${e.detail.text || ''}`; });
+const state = () => { $('#state').textContent = client.state; };
+client.addEventListener('state', state);
+state();
+show('Chat');
+</script>
+</body>
+</html>
