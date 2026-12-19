@@ -136,7 +136,8 @@ type Backend interface {
 type Request struct {
 	Model, Effort string
 	Messages      []Message // alternating user, assistant; the first is the base prompt and first message
-	Meta          Meta      // which session and turn; real backends ignore it
+	Meta          Meta      // which session and turn. Every backend gets it; only the test kinds use it
+	Pace          func() float64 // characters per second wanted now, 0: full speed. Only the test kinds use it
 }
 type Message struct{ Role, Text string } // Role: "user" or "assistant"
 type Reply   struct{ Text string; Used, Limit int64 } // tokens in the context after the reply; 0: not reported
@@ -145,6 +146,8 @@ type Reply   struct{ Text string; Used, Limit int64 } // tokens in the context a
 type QuotaError struct{ Until time.Time; Msg string }
 type LoginError struct{ Msg string }
 ```
+
+A backend may also implement `NeedsLogin() bool`; without it, a kind with login methods needs a login first. The fake backend is an ordinary kind: it has a login method, a status and errors like any other, and the engine has no special case for it.
 
 To add a login method to the built-in http kind: `k := backend.HTTP(); k.Methods = append(k.Methods, mine); cfg.Kinds = []backend.Kind{k}`.
 
@@ -287,6 +290,7 @@ While `client.v` is set, `command` refuses everything.
 | Element | Attributes | Events and properties |
 |---|---|---|
 | `<bittle-table>` | `view`, `p-KEY` (view parameters), `name` (where column choices are kept), `sort`, `search` (shows a search box), `filters` (shows filter boxes), `follow` (sticks to the bottom), `onerow` | Fires `select` `{key, row}`, `activate` (Enter or double-click on a read-only cell). `selected` property. `total` property |
+| `<bittle-tree>` | `selected`: a session id | The session tree: virtual folders from the sessions' paths. Loads and follows the sessions by itself; renames in place, moves by dragging, hides. Fires `select` `{id}` and `folder` `{path}`. Properties `selected`, `folder` |
 | `<bittle-chat>` | `session`, `open` 0, 1 or 2: how far rows are opened at first. 2 is the full log. `search` | A table of turns |
 | `<bittle-status>` | `session` | The one-row table |
 | `<bittle-timing>` | `session` | Fires `pick` `{time}` on click |
@@ -311,12 +315,31 @@ Session states, the words used everywhere: `idle`, `waiting` (on the network), `
 
 Keys, for `settings set` and the editor. The editor is drawn from `api/settings`, so nothing here needs to be known by the page.
 
-Session settings (scope `defaults` or a session): `backend`, `model`, `effort`, `context`, `workdir`, `approval`, `compact_at`, `output.max`, `output.watchdog`, `output.keep`, `watchdog.w1` to `w4`, `watchdog.check`, `audit`, `audit_rounds`, `retry.wait`, `retry.every`, `allow.start`, `allow.search`, `children.max`, `children.depth`, `limits.bad_replies`, `limits.turns`, `prompts.base`, `prompts.watchdog`, `prompts.timeout`, `prompts.compaction`, `prompts.audit`.
+Session settings (scope `defaults` or a session): `backend`, `model`, `effort`, `context`, `workdir`, `approval`, `compact_at`, `output.max`, `output.watchdog`, `output.keep`, `watchdog.w1` to `w4`, `watchdog.check`, `audit`, `audit_rounds`, `retry.wait`, `retry.every`, `allow.start`, `allow.search`, `children.max`, `children.depth`, `limits.bad_replies`, `limits.turns`, `pace.reply`, `pace.bash`, `prompts.base`, `prompts.watchdog`, `prompts.timeout`, `prompts.compaction`, `prompts.audit`.
 
 Global settings: `bash`, `ssh`, `docker`, `wsl` (the programs to run), `remember` (may answers to run context questions be kept in memory).
 
+`pace.reply` (characters per second) slows the reply of the fake and replay backends so it streams character by character; `pace.bash` (bytes per second) slows the delivery of script output. Both are 0, full speed, by default and act at once when changed, also in the middle of a reply or a script.
+
 `context` is a chain of hops: `local`, `ssh:user@host`, `ssh:user@host:2222`, `docker:container`, `wsl:distribution`, joined by ` > `, such as `ssh:me@box > docker:dev`.
+
+## 6. The fake backend
+
+Connected by default under the name `fake`. Put directives in a message, each on its own line; `backend.FakeHelp` has the full list as text, and so does the command `help fake`.
+
+```
+@repeat 1000
+<bash>
+mkdir -p "work/$TURN" && echo "made by turn $TURN of $TURNS" > "work/$TURN/note.txt"
+</bash>
+<bash>
+ls work | wc -l
+</bash>
+```
+
+That is 1000 turns that take the scripts in rotation, with `$TURN` (1 to N) and `$TURNS` set in each; the last one calls `done`. Without a script, `@repeat` cycles through built-in ones that make folders and files under `fake-work`.
 
 ## Changes
 
 * First version.
+* After Joel's update (plan 9.1): `<bittle-tree>`, settings `pace.reply` and `pace.bash`, `Request.Pace`, `NeedsLogin`, the fake backend's loop (section 6).

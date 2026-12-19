@@ -163,3 +163,11 @@ The build agents write this but do not run it beyond compiling (rule 0.2). It is
 * One clock. Every timer goes through an injectable clock with a time-scale setting, so a 4 minute watchdog can fire in milliseconds.
 * Record and replay: the model replies of any real session, read back from the trak file, can be served again as a backend.
 * Remote without a remote: SSH to localhost and a local container count as run contexts for testing.
+
+### 9.1 Update from Joel (2026-12-19, after the first version)
+
+1. The fake backend is just another model connector: to the engine and to Sophie it must look exactly like a real one, and the trak records it produces must be structurally identical to a real session.
+2. Loop with variation: one prompt can ask for N turns where each turn runs a variation of the script, with a turn counter available to the script and a way to cycle through several scripts, and with real side effects such as creating directories and files.
+3. At full speed 1000 turns must run close to instantly, so no artificial waits anywhere in the engine path.
+4. A pacing control, changeable live in settings: slow the fake model output to a chosen characters per second so it streams character by character, and a matching way to pace bash output, so live byte counters and live views can be watched.
+5. The session tree view belongs in Bittle's widgets, not in Sophie. Sophie's agent wrote one in its repo; Bittle takes it over as a widget and lists it in docs/INTERFACE.md.
