@@ -281,13 +281,12 @@ func (e *Engine) liveSide(path string) *liveCopy {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := &liveCopy{state: s.state, detail: s.detail, since: s.since, turn: s.turn, received: s.received, bash: s.bash, used: s.used, turns: map[int]liveSizes{}}
+	received, bash := s.counts()
+	out := &liveCopy{state: s.state, detail: s.detail, since: s.since, turn: s.turn, received: received, bash: bash, used: s.used, turns: map[int]liveSizes{}}
 	for n, l := range s.liveTurns {
 		x := liveSizes{reply: int64(len(l.reply))}
 		if l.out != nil {
-			l.out.mu.Lock()
-			x.bash = l.out.shown
-			l.out.mu.Unlock()
+			x.bash = l.out.delivered()
 		}
 		out.turns[n] = x
 	}

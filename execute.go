@@ -48,7 +48,7 @@ func (o *output) total() int64 {
 }
 
 // advance shows up to n bytes more; below 0, all there is.
-func (o *output) advance(n int64) (shown int64, all bool) {
+func (o *output) advance(n int64) (all bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if n < 0 || o.shown+n > o.size {
@@ -56,7 +56,13 @@ func (o *output) advance(n int64) (shown int64, all bool) {
 	} else {
 		o.shown += n
 	}
-	return o.shown, o.shown == o.size
+	return o.shown == o.size
+}
+
+func (o *output) delivered() int64 {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.shown
 }
 
 // visible returns the text delivered so far, as far as it was kept.
@@ -216,7 +222,6 @@ func (s *session) launch(ctx context.Context, t *turn, script string, entry map[
 	if l := s.liveTurns[t.n]; l != nil {
 		l.out = r.out
 	}
-	s.bash = 0
 	s.mu.Unlock()
 	entry["file"] = r.file
 	if _, err := s.e.w.Append(t.path+".launch", entry); err != nil {
@@ -250,10 +255,7 @@ func (s *session) launch(ctx context.Context, t *turn, script string, entry map[
 }
 
 func (s *session) showBash(r *run, n int64) bool {
-	shown, all := r.out.advance(n)
-	s.mu.Lock()
-	s.bash = shown
-	s.mu.Unlock()
+	all := r.out.advance(n)
 	s.tick()
 	return all
 }

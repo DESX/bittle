@@ -110,8 +110,8 @@ bittle-backends, bittle-warp { display: inline-flex; align-items: center; gap: 6
 /* Chat */
 .bittle-chat table { table-layout: auto; }
 .bittle-chat td { white-space: normal; vertical-align: top; overflow: visible; }
-.bittle-chat td.b-meta { width: 1%; white-space: pre; color: var(--bittle-dim); font-size: 0.86em; font-variant-numeric: tabular-nums; border-left: 3px solid var(--kind, var(--bittle-auto)); }
-.bittle-chat td.b-content { width: 99%; max-width: 0; } /* the text breaks, the table does not grow */
+.bittle-chat td.b-meta { width: 1%; white-space: pre; color: var(--bittle-dim); font-size: 0.86em; font-variant-numeric: tabular-nums; border-bottom: 0; }
+.bittle-chat td.b-content { border-bottom: 0; width: 99%; max-width: 0; } /* the text breaks, the table does not grow */
 .bittle-chat tr[data-kind=user] { --kind: var(--bittle-user); }
 .bittle-chat tr[data-kind=user] .b-message { font-weight: 600; }
 .bittle-chat tr[data-kind=auto] { --kind: var(--bittle-auto); }
@@ -120,8 +120,8 @@ bittle-backends, bittle-warp { display: inline-flex; align-items: center; gap: 6
 .bittle-chat tr[data-kind=resume] { --kind: var(--bittle-resume); }
 .bittle-chat tr[data-kind=compact] { --kind: var(--bittle-compact); }
 .bittle-chat tr.b-indented td.b-content { padding-left: 34px; }
-.bittle-chat .b-block { position: relative; padding-left: 24px; overflow-wrap: anywhere; }
-.bittle-chat .b-arrow { position: absolute; left: 0; top: 0; width: 20px; padding: 0; border: 0; background: none; color: var(--bittle-dim); cursor: pointer; font: inherit; }
+.bittle-chat .b-block { position: relative; padding: 5px 10px 5px 26px; border-radius: 8px; background: color-mix(in srgb, var(--kind, var(--bittle-auto)) 11%, var(--bittle-bg)); overflow-wrap: anywhere; }
+.bittle-chat .b-arrow { position: absolute; left: 4px; top: 5px; width: 20px; padding: 0; border: 0; background: none; color: var(--bittle-dim); cursor: pointer; font: inherit; }
 .bittle-chat .b-texts > div { white-space: pre-wrap; }
 .bittle-chat .b-summary { color: var(--bittle-dim); }
 .bittle-chat .b-result { border-left: 2px solid var(--bittle-accent); padding-left: 8px; }
@@ -131,7 +131,7 @@ bittle-backends, bittle-warp { display: inline-flex; align-items: center; gap: 6
 .bittle-chat .b-counts .b-state { color: var(--state, inherit); }
 .bittle-chat .b-boxes section { margin: 4px 0; }
 .bittle-chat .b-boxes h4 { margin: 4px 0 2px; font-size: 0.86em; font-weight: 600; color: var(--bittle-dim); }
-.bittle-chat .b-boxes pre { border: 1px solid var(--bittle-line); border-radius: 4px; padding: 6px 8px; }
+.bittle-chat .b-boxes pre { background: var(--bittle-bg); border: 1px solid var(--bittle-line); border-radius: 4px; padding: 6px 8px; }
 .bittle-chat [data-open="1"] .b-boxes pre { max-height: 16em; overflow: auto; }
 .bittle-chat .b-more { margin-top: 2px; }
 

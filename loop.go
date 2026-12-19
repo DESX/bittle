@@ -209,7 +209,6 @@ func (s *session) think(ctx context.Context, t *turn) (*reply, error) {
 		changed := s.e.backends.wait()
 		s.setState(s.busyState(t, "waiting"), "", t.n)
 		s.mu.Lock()
-		s.received = 0
 		live := s.liveTurns[t.n]
 		live.reply = nil
 		s.mu.Unlock()
@@ -229,7 +228,6 @@ func (s *session) think(ctx context.Context, t *turn) (*reply, error) {
 			}
 			s.mu.Lock()
 			live.reply = append(live.reply, text...)
-			s.received += int64(len(text))
 			s.mu.Unlock()
 			s.tick()
 		})

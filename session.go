@@ -164,11 +164,25 @@ func (s *session) tick() {
 		s.liveTimer = time.AfterFunc(100*time.Millisecond, func() {
 			s.mu.Lock()
 			s.liveTimer = nil
-			ev := Event{"type": "live", "session": s.id, "turn": s.turn, "state": s.state, "detail": s.detail, "since": s.since.UnixMilli(), "received": s.received, "bash": s.bash, "used": s.used, "text": s.liveTail()}
+			received, bash := s.counts()
+			ev := Event{"type": "live", "session": s.id, "turn": s.turn, "state": s.state, "detail": s.detail, "since": s.since.UnixMilli(), "received": received, "bash": bash, "used": s.used, "text": s.liveTail()}
 			s.mu.Unlock()
 			s.e.publish(ev)
 		})
 	}
+}
+
+// counts returns the bytes received and printed in the turn the state is
+// about: while a check runs beside a script, two turns are live. The caller
+// holds s.mu.
+func (s *session) counts() (received, bash int64) {
+	if l := s.liveTurns[s.turn]; l != nil {
+		s.received, s.bash = int64(len(l.reply)), 0
+		if l.out != nil {
+			s.bash = l.out.delivered()
+		}
+	}
+	return s.received, s.bash
 }
 
 // liveTail is the end of what the current turn produces: the reply while it
