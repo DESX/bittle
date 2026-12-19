@@ -1,0 +1,6 @@
+/bin/
+/bittle
+/bittle.exe
+*.trak
+*.trak.addr
+.bittle/
