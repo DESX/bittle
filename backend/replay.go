@@ -8,8 +8,8 @@ import (
 
 	trak "github.com/desx/trak/go"
 
-	"bittle/clock"
-	"bittle/internal/store"
+	"github.com/desx/bittle/clock"
+	"github.com/desx/bittle/internal/store"
 )
 
 // Replay is the kind that serves the replies of a recorded session again, in

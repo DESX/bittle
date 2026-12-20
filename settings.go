@@ -7,8 +7,8 @@ import (
 
 	trak "github.com/desx/trak/go"
 
-	"bittle/internal/shell"
-	"bittle/internal/store"
+	"github.com/desx/bittle/internal/shell"
+	"github.com/desx/bittle/internal/store"
 )
 
 // Setting describes one setting. The tables below are the only place that

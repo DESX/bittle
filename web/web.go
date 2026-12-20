@@ -18,7 +18,7 @@ import (
 
 	trak "github.com/desx/trak/go"
 
-	"bittle"
+	"github.com/desx/bittle"
 )
 
 //go:embed widgets

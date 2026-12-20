@@ -6,7 +6,7 @@ import (
 
 	trak "github.com/desx/trak/go"
 
-	"bittle/internal/store"
+	"github.com/desx/bittle/internal/store"
 )
 
 // Span is a stretch of time in one state: from and to in ms since 1970, and

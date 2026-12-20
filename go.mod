@@ -1,7 +1,5 @@
-module bittle
+module github.com/desx/bittle
 
 go 1.22
 
-require github.com/desx/trak/go v0.0.0
-
-replace github.com/desx/trak/go => ../trak/go
+require github.com/desx/trak/go v1.1.1-0.20261220035653-7cd4a56194fa

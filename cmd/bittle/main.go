@@ -6,8 +6,8 @@ package main
 import (
 	"os"
 
-	"bittle"
-	"bittle/cli"
+	"github.com/desx/bittle"
+	"github.com/desx/bittle/cli"
 )
 
 func main() {

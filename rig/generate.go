@@ -12,7 +12,7 @@ import (
 
 	trak "github.com/desx/trak/go"
 
-	"bittle"
+	"github.com/desx/bittle"
 )
 
 // GenerateOptions say what Generate writes.

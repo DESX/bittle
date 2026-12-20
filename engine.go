@@ -22,9 +22,9 @@ import (
 
 	trak "github.com/desx/trak/go"
 
-	"bittle/backend"
-	"bittle/clock"
-	"bittle/internal/store"
+	"github.com/desx/bittle/backend"
+	"github.com/desx/bittle/clock"
+	"github.com/desx/bittle/internal/store"
 )
 
 // Version is the engine's version.

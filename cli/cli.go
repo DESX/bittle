@@ -19,9 +19,9 @@ import (
 	"strings"
 	"time"
 
-	"bittle"
-	"bittle/rig"
-	"bittle/web"
+	"github.com/desx/bittle"
+	"github.com/desx/bittle/rig"
+	"github.com/desx/bittle/web"
 )
 
 // IsCommand reports whether a word begins a command.

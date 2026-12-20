@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"bittle/internal/shell"
+	"github.com/desx/bittle/internal/shell"
 )
 
 // output collects what a script prints: the start, the end, and how much. How

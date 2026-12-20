@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"bittle/backend"
-	"bittle/internal/shell"
-	"bittle/internal/store"
+	"github.com/desx/bittle/backend"
+	"github.com/desx/bittle/internal/shell"
+	"github.com/desx/bittle/internal/store"
 )
 
 // turn is one prompt and what comes of it.

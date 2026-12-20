@@ -9,7 +9,7 @@ import (
 
 	trak "github.com/desx/trak/go"
 
-	"bittle/internal/store"
+	"github.com/desx/bittle/internal/store"
 )
 
 // A view is a table over a trak list. Rows are made when they are asked for,

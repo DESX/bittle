@@ -11,8 +11,8 @@ import (
 
 	trak "github.com/desx/trak/go"
 
-	"bittle/backend"
-	"bittle/internal/store"
+	"github.com/desx/bittle/backend"
+	"github.com/desx/bittle/internal/store"
 )
 
 // One table of commands serves the page, a terminal and the shell of every

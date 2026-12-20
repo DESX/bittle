@@ -10,9 +10,9 @@ import (
 
 	trak "github.com/desx/trak/go"
 
-	"bittle/backend"
-	"bittle/internal/shell"
-	"bittle/internal/store"
+	"github.com/desx/bittle/backend"
+	"github.com/desx/bittle/internal/shell"
+	"github.com/desx/bittle/internal/store"
 )
 
 // session is the live side of one session. The trak file is the truth; this

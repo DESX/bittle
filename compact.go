@@ -5,8 +5,8 @@ import (
 	"strings"
 	"time"
 
-	"bittle/internal/shell"
-	"bittle/internal/store"
+	"github.com/desx/bittle/internal/shell"
+	"github.com/desx/bittle/internal/store"
 )
 
 const (

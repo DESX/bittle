@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"bittle"
+	"github.com/desx/bittle"
 )
 
 // ScenarioHelp describes scenario files.

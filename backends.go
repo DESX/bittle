@@ -13,8 +13,8 @@ import (
 
 	trak "github.com/desx/trak/go"
 
-	"bittle/backend"
-	"bittle/internal/store"
+	"github.com/desx/bittle/backend"
+	"github.com/desx/bittle/internal/store"
 )
 
 // backends holds the connected model backends and their logins. Credentials

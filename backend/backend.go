@@ -9,7 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"bittle/clock"
+	"github.com/desx/bittle/clock"
 )
 
 // Kind is a type of backend. One kind can be connected many times under
