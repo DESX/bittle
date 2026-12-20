@@ -2,10 +2,10 @@
    variables on :root, or with its own rules, which win. */
 :root {
   --bittle-generating: #2563eb;
-  --bittle-waiting: #8b5cf6;
+  --bittle-waiting: #7c3aed;
   --bittle-bash: #15803d;
   --bittle-watchdog: #c2410c;
-  --bittle-idle: #9ca3af;
+  --bittle-idle: #6b7280;
   --bittle-approval: #b45309;
   --bittle-trouble: #dc2626;
   --bittle-auditing: #0e7490;
@@ -26,7 +26,7 @@
     --bittle-waiting: #a78bfa;
     --bittle-bash: #4ade80;
     --bittle-watchdog: #fb923c;
-    --bittle-idle: #6b7280;
+    --bittle-idle: #9ca3af;
     --bittle-approval: #fbbf24;
     --bittle-trouble: #f87171;
     --bittle-auditing: #22d3ee;
