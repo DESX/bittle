@@ -375,6 +375,10 @@ func (s *session) work() {
 		s.mu.Lock()
 		s.cancel, s.stopped = cancel, false
 		s.mu.Unlock()
+		began := uint64(0)
+		if l := store.List(s.e.w.Latest(), s.path+".inbox"); l != nil {
+			began = l.Count()
+		}
 		out := s.loop(ctx)
 		s.mu.Lock()
 		stopped := s.stopped
@@ -402,6 +406,9 @@ func (s *session) work() {
 			at := s.consumed
 			if stopped {
 				at = max(at, s.stopAt) // what came before the stop waits for the next message
+			}
+			if out.state == "trouble" {
+				at = max(at, began) // not delivered, but trying again at once would never end
 			}
 			again = s.loudAfter(at)
 		}
