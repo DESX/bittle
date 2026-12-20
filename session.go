@@ -412,7 +412,11 @@ func (s *session) work() {
 		if again {
 			continue
 		}
-		if s.e.ctx.Err() == nil && out.state != "auditing" {
+		switch {
+		case s.e.ctx.Err() != nil:
+		case out.state == "auditing":
+			s.settle("the audit has ended") // it may have while this run was ending
+		default:
 			s.notify(out.text)
 		}
 		if s.audits != "" {

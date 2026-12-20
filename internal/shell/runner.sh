@@ -84,14 +84,23 @@ exit "$code"
 STUB
   chmod +x "$D/bin/$prefix" || fail "the command $D/bin/$prefix can't be made"
   export BITTLE_DIR=$D BITTLE_RUNNER=$$ PATH=$D/bin:$PATH
+  # Every script begins with the start call, so in bash it starts no program.
+  eval "$prefix() { [ \"\$1\" = start ] || command $prefix \"\$@\"; }" 2>/dev/null &&
+    export -f "$prefix" 2>/dev/null
   printf 'BITTLE-H %s\n' "$(printf '%s\n%s' "$PWD" "$D" | enc)"
 }
 
 check() {
   local out code
   dec "$2"
-  out=$("$BASH" -n <<< "$V" 2>&1)
+  # A copy of the runner reads the script without running it, which starts no
+  # program. Only if it objects, bash -n says what is wrong.
+  out=$(eval "set -n"$'\n'"$V" 2>&1)
   code=$?
+  if ((code)) || [ -n "$out" ]; then
+    out=$("$BASH" -n <<< "$V" 2>&1)
+    code=$?
+  fi
   [ -n "$out" ] && out=$(printf %s "$out" | enc)
   printf 'E %s %s %s\n' "$1" "$code" "$out"
 }

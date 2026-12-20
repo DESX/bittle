@@ -193,9 +193,12 @@ func (e *Engine) giveVerdict(audit *session, state, text string) error {
 // wanted to hear that does.
 func (s *session) settle(text string) {
 	s.mu.Lock()
-	waiting := !s.running && s.state == "auditing"
+	waiting := !s.running && s.state == "auditing" && !s.auditing()
+	if waiting {
+		s.state = "idle" // only one caller settles it
+	}
 	s.mu.Unlock()
-	if waiting && !s.auditing() {
+	if waiting {
 		s.setState("idle", text, s.lastTurn())
 		s.notify(text)
 	}

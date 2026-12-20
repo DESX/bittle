@@ -207,16 +207,25 @@ var sessionColumns = []Column{
 	{Name: "pending", Label: "Messages waiting", Kind: "num", Hidden: true, Width: 64},
 }
 
-// pendingOf counts messages not yet delivered.
+// pendingOf counts messages not yet delivered. Quiet ones don't count: they
+// wait for the next prompt, however long that takes.
 func pendingOf(o *trak.Object) int {
+	l := store.List(o, "inbox")
+	if l == nil {
+		return 0
+	}
+	from := uint64(0)
+	if last := store.Last(o, "turns"); last != nil {
+		from = uint64(store.Num(last, "inbox"))
+	}
 	n := 0
-	if l := store.List(o, "inbox"); l != nil {
-		n = int(l.Count())
+	for i := from; i < l.Count(); i++ {
+		x, err := l.Item(int64(i))
+		if m, ok := x.(*trak.Object); err == nil && ok && store.Text(m, "quiet") != "on" {
+			n++
+		}
 	}
-	if t := store.Last(o, "turns"); t != nil {
-		n -= int(store.Num(t, "inbox"))
-	}
-	return max(n, 0)
+	return n
 }
 
 func (e *Engine) sessionRow(o *trak.Object) (string, map[string]any) {
