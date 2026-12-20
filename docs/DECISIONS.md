@@ -60,3 +60,12 @@ Where the plan was silent, the simplest thing that fits. Each can be changed.
 * A scenario without `--file` works in a new temporary folder.
 * `pace.bash` delays delivery, not the script: a paced script counts as running until its output was shown, so the watchdog sees it.
 * `serve` listens on this machine only, since it has no access control.
+
+## From the first test round
+
+* After trouble a session does not try again by itself, also if the message was not delivered yet: the message goes out with the next one.
+* Quiet messages, such as the news of an accepted audit, are not counted as waiting.
+* The syntax check reads the script in a copy of the runner with `set -n`; `bash -n` runs only if that objects.
+* In bash, the command is also a function that answers `start` at once; everything else goes to the program in the session's `bin`.
+* A pixel of the timing strip shows the state with the largest share, and idle only if there was nothing else.
+* While text is selected in a list that follows, the list stands still.

@@ -1,13 +1,62 @@
 # Status, 2026-12-19
 
-Everything in the plan's sections 3, 4, 7 and 9 (with 9.1) is written, plus what sections 1 and 5 need from Bittle. **Nothing has been run.** No session, no scenario, no generator, no page in a browser.
+Everything in the plan's sections 3, 4, 7 and 9 (with 9.1) is written and has now been run on Linux. 13 of the 14 scenarios pass; number 12 (a real SSH server) was not run. The last pass was made on the code as it is now, against trak's working tree, which had uncommitted changes at the time.
 
-Checked:
+## Run and passed
 
-* `gofmt`, `go vet` for Linux and Windows, static builds for both.
-* One small test: the generated trak schema parses and every default setting fits its own rule.
-* `bash -n` on the runner, `node --check` on every widget module and the test page's script.
-* The code was read against the plan. That reading found and fixed, among others: wrong exit codes over a slow SSH link, a stopped session that could go on showing "waiting", a local connection closed under a new run, and half replies that could have been run as scripts.
+| What | How |
+|---|---|
+| Loop with variation, 1000 turns with real files | scenario 01 |
+| Watchdog tiers, a hanging check, a check that kills | scenario 02; also at `--scale 100`, with tiers of 200 ms |
+| Message to a busy session | scenario 03; two in a row as well |
+| Compaction, the missing marker and its one retry, going on after it failed twice | scenario 04 |
+| Output cut for the model, the full file on disk | scenario 05; 3 MB of output checked to the byte, output with a zero byte and bad UTF-8 ran without trouble |
+| Syntax errors, the missing start call, limits on bad replies and turns | scenario 06 |
+| Quota, expired login | scenario 07 |
+| Approve, reject, edit | scenario 08 |
+| Audits: no verdict, returned and mended, fixed by the auditor, rounds used up | scenarios 09 and 14 |
+| Children, their limit, notify on idle to a parent and to another session | scenario 10 |
+| Pace, changed on the way | scenario 11; through the event stream: 183 characters/s at a setting of 200, 985 bytes/s at 1000 |
+| A run context that can't be reached | scenario 13 |
+| Stop of a script that ignores the polite signal, with a child | gone by force after about 3 s |
+| `kill -9` of the engine in the middle of a script | no script left; after a restart the session goes on and is told |
+| Web API, all widgets and tabs of the test page, sending from the page | Chromium, no page errors |
+| Hop chains (`ssh`, `docker`, `ssh > docker`) | only with small stand-in scripts for `ssh` and `docker`: the quoting and the runner work, no real remote was used |
+
+`go vet` and the build pass for Windows too, but nothing was run there.
+
+## Measured
+
+4 cores, with other work on the machine (load 4 to 7), so the times vary between runs.
+
+| What | Time |
+|---|---|
+| 1000 turns at full speed, before | 11.9 s and 13.8 s |
+| 1000 turns at full speed, now | **8.3 s** |
+| The same 1000 scripts in a plain bash loop, no engine | 4.1 s |
+| Opening a file with a million turns in one session | 8 ms |
+| A page of 100 turns anywhere in that million | under 10 ms |
+| Generating 10,000 full turns | 1.2 s |
+| Generating a million turns, `--full 0.01` / `--full 0` | 7.9 s / 6.6 s |
+
+Where the 8.3 ms of a turn go: 6.4 ms from starting the script to its recorded end, 1.7 ms getting the reply and checking its syntax, under 0.2 ms the engine's own work between those. No timer is waited for. Two process starts per turn were removed: the syntax check runs in a copy of the runner, and `bittle start` is a shell function. What is left on top of plain bash is mostly two forks per turn, one for the check and one that reports the exit code. So 1000 turns are not instant: about half of the time is bash and the commands in the scripts.
+
+## Fixed in this round
+
+* A session whose run context could not be reached tried again without end, at full speed, and filled the file. It now stops once; the message goes out with the next one. The same held for a compaction that failed while a message waited.
+* An audit that ended in the moment its owner stopped could leave the owner on "auditing" for good. Found by reading; not reproduced.
+* Quiet messages counted as waiting messages.
+* All four reports in Sophie's `docs/NEEDS.md` (strip colours, "For" in the past, selecting while following, the moving left column) and its remark on the context size in the past. Each was checked in Chromium.
+* The test page's left column covered the tabs.
+
+## Not tested, or unsure
+
+* **SSH and containers for real.** `ssh localhost` has no known host key here and docker is not installed; nothing was set up for it. Scenario 12 and the questions of a run context (passwords, `bittle answer`) have never run.
+* **Windows.** Named pipes and process groups under Git Bash are unseen, and process starts are much slower there.
+* **Real model endpoints.** Only the fake backend was used.
+* **A million turns with `--full 1`.** By the rate above about two minutes.
+* **In the widgets:** dragging in the tree, the approval and question panels, the login form and dark colours were not tried.
+* **Pace and watchdog.** With `pace.bash` set, a script counts as running until its output was shown, so slow pacing brings watchdog turns for quick scripts.
 
 ## Done
 
@@ -24,22 +73,6 @@ Checked:
 | 4 Widgets | `web/widgets/`, served by `web/web.go` |
 | 9 Test rig | `backend/fake.go`, `backend/replay.go`, `clock/`, `rig/`, `scenarios/` |
 | 9.1 Update from Joel | the fake backend as an ordinary kind, `@repeat` with several scripts, `pace.reply` and `pace.bash`, `<bittle-tree>` |
-
-## Try first
-
-1. `go build ./cmd/bittle && ./bittle scenario scenarios/02-watchdog.txt`, then the others in order.
-2. `./bittle serve`, open the address it prints, and send a message.
-3. `./bittle generate --out big.trak --sessions 1000 --turns 1000`, then `./bittle serve --file big.trak`.
-
-## Unsure
-
-* **Speed of 1000 turns.** No wait is left in the path, but every turn starts a few processes (`bash -n`, the script, its commands) and writes about seven events. My estimate is 5 to 10 ms a turn, so 5 to 10 seconds for 1000, not "instantly". It is not measured. Process starts are much slower on Windows, so expect more there.
-* **A million generated rows in seconds.** With `--full 1` a turn is about eight events, so a million turns is eight million. That may take much longer than seconds; `--full 0.01` is far lighter. Not measured.
-* **Windows.** Local scripts need a `bash` program. The one first in the path may be the Linux subsystem's, where paths look different; the setting `bash` picks another. The runner uses named pipes and process groups, which I have not seen working under Git Bash.
-* **SSH questions.** Asking for a password through this same program depends on the version of `ssh`; older ones may insist on a terminal.
-* **The widgets in a browser.** Scrolling through the window of rows, the jump with the bar, and selecting text while rows arrive are written carefully but unseen. Looks will need adjusting.
-* **Pace and watchdog.** With `pace.bash` set, a script counts as running until its output was shown, so slow pacing brings watchdog turns for quick scripts.
-* **Two scenarios depend on timing** (08 sleeps a second after `reject`; 02 counts checks), so a very slow machine can fail them. 12 needs an SSH server on the machine.
 
 ## Left out
 
