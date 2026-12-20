@@ -3,7 +3,6 @@
 import { client, Widget, make, button, setText, format } from './client.js';
 
 class BittleWarp extends Widget {
-  #asked = 0;
   #frame = 0;
   #next = null;
 
@@ -48,13 +47,10 @@ class BittleWarp extends Widget {
     this.#place();
     this.classList.toggle('b-past', client.v !== null);
     if (client.v === null) { setText(this.label, 'Now'); return; }
-    const mine = ++this.#asked;
-    const v = client.v;
-    const m = await client.get('version', { v });
-    if (mine !== this.#asked || client.v !== v) return;
-    client.pastTime = m.time;
-    setText(this.label, format.time(m.time));
-    const d = new Date(m.time);
+    const time = client.pastTime;
+    if (time === null) { this.stale(); return; } // moved on in the meantime
+    setText(this.label, format.time(time));
+    const d = new Date(time);
     this.when.value = new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
   }
 }

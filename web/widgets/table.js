@@ -30,6 +30,8 @@ export class BittleTable extends Widget {
   #selected = null;
   #editing = null;
   #dragging = false;
+  #pressed = false; // a button is down in the rows
+  #waiting = false; // something new came while held
   #headFor = '';
   nodes = new Map(); // key -> tr
 
@@ -99,6 +101,14 @@ export class BittleTable extends Widget {
     this.scroller.addEventListener('keydown', (e) => this.#key(e));
     this.track.addEventListener('pointerdown', (e) => this.#drag(e));
     this.track.addEventListener('wheel', (e) => { this.scroller.scrollTop += e.deltaY; e.preventDefault(); });
+    this.body.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      this.#pressed = true;
+      const up = () => { this.#pressed = false; off.abort(); setTimeout(() => this.#letGo()); };
+      const off = new AbortController();
+      for (const t of ['pointerup', 'pointercancel']) window.addEventListener(t, up, { signal: off.signal });
+    });
+    document.addEventListener('selectionchange', () => this.#letGo());
     this.body.addEventListener('click', (e) => this.#click(e));
     this.body.addEventListener('dblclick', (e) => this.#dblclick(e));
   }
@@ -116,6 +126,7 @@ export class BittleTable extends Widget {
     if (!this.ready()) { this.#show({ columns: [], rows: [], total: 0, from: 0, scanning: 1 }, null); return; }
     const epoch = this.epoch;
     const target = this.#target;
+    if (!target && this.#follow && this.#held()) { this.#waiting = true; return; }
     const n = this.rowsAtOnce;
     let from = this.#lo;
     if (target?.end || (!target && this.#follow)) from = -n;
@@ -133,6 +144,17 @@ export class BittleTable extends Widget {
     if (this.#target === target) this.#target = null;
     this.#show(page, target);
     if (page.scanning < 1) setTimeout(() => this.stale(), 300);
+  }
+
+  // While a person selects text in the rows, a table that follows stands still.
+  #held() {
+    const s = getSelection();
+    return this.#pressed || !s.isCollapsed && this.body.contains(s.anchorNode);
+  }
+  #letGo() {
+    if (!this.#waiting || this.#held()) return;
+    this.#waiting = false;
+    this.stale();
   }
 
   // prepare lets a subclass load more before the rows are drawn.
@@ -174,7 +196,7 @@ export class BittleTable extends Widget {
   // The top of the rows' area: below the header, which stays in place.
   #topEdge() { return this.scroller.getBoundingClientRect().top + (this.head.hidden ? 0 : this.head.offsetHeight); }
 
-  toEnd() { this.scroller.scrollTop = this.scroller.scrollHeight; }
+  toEnd() { if (!this.#held()) this.scroller.scrollTop = this.scroller.scrollHeight; }
 
   #patch() {
     const keep = new Set();

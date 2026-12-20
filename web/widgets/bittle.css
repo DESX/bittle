@@ -108,10 +108,9 @@ bittle-backends, bittle-warp { display: inline-flex; align-items: center; gap: 6
 .bittle-table.b-onerow .b-scroller { scrollbar-width: thin; }
 
 /* Chat */
-.bittle-chat table { table-layout: auto; }
 .bittle-chat td { white-space: normal; vertical-align: top; overflow: visible; }
-.bittle-chat td.b-meta { width: 1%; white-space: pre; color: var(--bittle-dim); font-size: 0.86em; font-variant-numeric: tabular-nums; border-bottom: 0; }
-.bittle-chat td.b-content { border-bottom: 0; width: 99%; max-width: 0; } /* the text breaks, the table does not grow */
+.bittle-chat td.b-meta { width: 9.5em; box-sizing: border-box; white-space: pre-wrap; color: var(--bittle-dim); font-size: 0.86em; font-variant-numeric: tabular-nums; border-bottom: 0; }
+.bittle-chat td.b-content { border-bottom: 0; }
 .bittle-chat tr[data-kind=user] { --kind: var(--bittle-user); }
 .bittle-chat tr[data-kind=user] .b-message { font-weight: 600; }
 .bittle-chat tr[data-kind=auto] { --kind: var(--bittle-auto); }

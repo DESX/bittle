@@ -102,7 +102,7 @@ func loadSession(e *Engine, n int) (*session, error) {
 	if last := store.Last(o, "turns"); last != nil {
 		s.turn = store.Index(last.Path())
 		s.consumed = uint64(store.Num(last, "inbox"))
-		s.used = store.ParseNum(store.LastValues(last, "reply")["used"])
+		s.used = usedOf(o)
 	}
 	return s, nil
 }

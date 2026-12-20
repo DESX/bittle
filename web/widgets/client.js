@@ -22,6 +22,7 @@ class Client extends EventTarget {
   pastTime = null; // the time of v, in ms, once known
   colours = Object.fromEntries(['generating', 'waiting', 'bash', 'watchdog', 'idle', 'user', 'auto', 'resume',
     'timeout', 'approval', 'trouble', 'auditing', 'compact'].map((k) => [k, '--bittle-' + k]));
+  settled = null; // while a moment is looked up: a promise
   #v = null;
   #offset = 0;
   #source = null;
@@ -44,6 +45,10 @@ class Client extends EventTarget {
     if (Number.isNaN(v) || v === this.#v) return;
     this.#v = v;
     this.pastTime = null;
+    // Widgets wait for this before they draw, so that now() is right.
+    this.settled = v === null ? null : this.#fetch('version', { v }).then((m) => {
+      if (this.#v === v) this.pastTime = m.time;
+    }, () => {});
     this.#tell('warp', { v });
   }
 
@@ -196,6 +201,7 @@ export class Widget extends HTMLElement {
         const began = performance.now();
         if (client.state === 'live') {
           try {
+            await client.settled;
             await this.refresh();
             this.fail(null);
           } catch (err) {

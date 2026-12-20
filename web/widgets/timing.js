@@ -93,15 +93,36 @@ class BittleTiming extends Widget {
       const [from, to] = this.#range();
       const x = (t) => ((t - from) / (to - from)) * w;
       const spans = this.#data.spans;
+      // Each column of pixels gets one state, so that short spans don't blend
+      // into the colour of another one: the state with the largest share, and
+      // idle only where nothing was done.
+      const columns = Math.round(w * dpr);
+      const best = new Array(columns).fill(null), most = new Float64Array(columns);
+      let share = new Map(), column = -1;
+      const settle = () => {
+        for (const [k, n] of share) {
+          const rank = k === 'idle' ? n / 1e9 : n;
+          if (rank > most[column]) { most[column] = rank; best[column] = k; }
+        }
+        share = new Map();
+      };
       const live = client.v === null;
       spans.forEach(([a, b, state], i) => {
         if (live && i === spans.length - 1 && b >= this.#data.end) b = Math.max(b, this.#end()); // it goes on
-        const l = Math.max(0, x(a)), r = Math.min(w, x(b));
-        if (r < 0 || l > w || r <= l) return;
-        g.fillStyle = colour[state] || 'gray';
-        const thin = state === 'idle';
-        g.fillRect(l, thin ? h * 0.75 : 0, Math.max(r - l, 0.5), thin ? h * 0.25 : h);
+        const l = Math.max(0, x(a) * dpr), r = Math.min(columns, x(b) * dpr);
+        for (let p = Math.floor(l); p < r; p++) {
+          if (p !== column) { settle(); column = p; }
+          share.set(state, (share.get(state) || 0) + Math.min(r, p + 1) - Math.max(l, p));
+        }
       });
+      settle();
+      for (let p = 0, q; p < columns; p = q) {
+        for (q = p + 1; q < columns && best[q] === best[p]; q++);
+        if (!best[p]) continue;
+        const thin = best[p] === 'idle';
+        g.fillStyle = colour[best[p]] || 'gray';
+        g.fillRect(p / dpr, thin ? h * 0.75 : 0, (q - p) / dpr, thin ? h * 0.25 : h);
+      }
     }
     this.#say();
   }

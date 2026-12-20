@@ -433,6 +433,28 @@ var statusColumns = []Column{
 	{Name: "name", Label: "Name", Kind: "text", Editable: true, Hidden: true, Width: 160},
 }
 
+// usedOf returns how full the model's context was after the last reply. A
+// turn that still waits for its reply changes nothing; a compaction empties it.
+func usedOf(o *trak.Object) int64 {
+	l := store.List(o, "turns")
+	if l == nil {
+		return 0
+	}
+	first := int64(0)
+	if c := store.Last(o, "contexts"); c != nil {
+		first = store.Num(c, "first")
+	}
+	for i := int64(l.Count()) - 1; i >= first; i-- {
+		x, err := l.Item(i)
+		if t, ok := x.(*trak.Object); err == nil && ok {
+			if r := store.Last(t, "reply"); r != nil {
+				return store.Num(r, "used")
+			}
+		}
+	}
+	return 0
+}
+
 // statusPage is the one-row view of a session.
 func (e *Engine) statusPage(view *trak.View, q Query) (*Page, error) {
 	path, err := e.sessionPath(q.Params["session"])
@@ -451,7 +473,7 @@ func (e *Engine) statusPage(view *trak.View, q Query) (*Page, error) {
 		c["turn"] = store.Index(t.Path())
 		r, x := store.Last(t, "reply"), store.Last(t, "exit")
 		c["received"], c["bash"] = sizeOf(r, "text"), store.Num(x, "bytes")
-		c["used"] = store.Num(r, "used")
+		c["used"] = usedOf(o)
 	}
 	if q.V == 0 {
 		if l := e.liveSide(path); l != nil {
