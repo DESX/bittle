@@ -89,6 +89,21 @@ The models are qwen2.5-coder:1.5b, qwen3.5:4b with `-reasoning none`, and qwen2.
 
 So the rename does not cure early stops, and the confusion it was meant to prevent shows up as a visible error now, in one of three models.
 
+**Then one line was added to the watchdog prompt:** `For example: echo "It goes on."; bittle-ok`. Only the long task was run again, three times on each model. "Before" here is the "after" column above, the same runs.
+
+| | 1.5B before | 1.5B after | 4B before | 4B after | 14B before | 14B after |
+|---|---|---|---|---|---|---|
+| Watchdog programs that let the job go on | none ran | 3 of 8 | 1 of 11 | 3 of 5 | 8 of 8 | 3 of 3 |
+| `bittle-done` in a watchdog program | 0 | 0 | 6 of 11 | **0 of 5** | 0 of 8 | 0 of 3 |
+| Early stops: went idle before the job had run (3 runs) | 0 | 0 | 0 | 1 | 1 | 2 |
+| Runs in which a long job was started | 0 of 3 | 2 of 3 | 3 of 3 | 2 of 3 | 2 of 3 | 1 of 3 |
+
+* **4B: the example helped.** It no longer called `bittle-done` in watchdog turns, and three of its five watchdog programs let the job go on, against one of eleven. Two of its programs did nothing of the kind: one only set the next look, one ran `cat /dev/zero` and hit the limit.
+* **14B: no difference.** It used the right command before and after. Its early stops come from leaving out the `sleep`: then there is no job to watch, and it calls `bittle-done` at once. It also called `bittle-kill` in a job twice, which is refused.
+* **1.5B:** it copied the example word for word and let a job go on three times. In another run it put `bittle-ok` in a job 15 times in a row, each refused.
+
+**A disk filled quickly.** In one 4B run the job was `echo start | { sleep 60; cat /dev/zero; }` and a watchdog program ran `cat /dev/zero` again. Within about 90 seconds the two output files held 20 GB. Nothing limits that (see Known gaps). The files were deleted after the run.
+
 Other things seen: the 4B model made up its own input data in three of six fix runs and gave the total of that; the 14B model left out the `sleep` in three of six long runs, and once printed "Command ended after 60 seconds" without having waited. The 14B model writes runnable bash in every program and the 4B model nearly always, with some prose in front. An earlier single run in which the 14B model ignored the typed question was not typical.
 
 A longer explanation of `bittle-stop` in the system prompt was tried on 2026-12-20. The 14B model still stopped too early, and in watchdog turns it now called `bittle-kill`, four times out of four. That prompt was dropped.
@@ -106,5 +121,5 @@ With its thinking on, the 4B model needed 36 s to say hello, and used up 400 tok
 ## Known gaps
 
 * A program that outlives a killed harness is ended, not taken up again.
-* Nothing limits the disk space a program's output takes, except the watchdog.
+* Nothing limits the disk space a program's output takes, except the watchdog. A real model wrote 20 GB in about 90 seconds with `cat /dev/zero`.
 * The programs run with the user's rights, and can find the key if they look for it (DECISIONS.md).

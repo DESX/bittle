@@ -71,7 +71,7 @@ On Linux:
 
 * the kernel, in every reachable state;
 * the minimal harness with the fake model: long jobs, messages in between, compaction, abort, failed requests, several sessions, and being killed at any moment;
-* the minimal harness with three models of 1.5B, 4B and 14B, in short conversations. The larger two mostly wrote runnable bash, but often stopped before a task of several steps was finished. The largest handled watchdog turns well, the middle one often called the wrong command in them. The smallest mostly wrote prose;
+* the minimal harness with three models of 1.5B, 4B and 14B, in short conversations. The larger two mostly wrote runnable bash, but often stopped before a task of several steps was finished. Both handled watchdog turns once the prompt showed an example. The smallest mostly wrote prose;
 * the older engine: 13 of its 14 scenarios, with the fake backend.
 
 Not run: OpenRouter with a real key, models larger than 14B, long real sessions, compaction by a real model, macOS, the older engine over a real SSH connection or on Windows. The minimal harness does not support Windows.

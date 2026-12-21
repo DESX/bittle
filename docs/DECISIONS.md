@@ -91,4 +91,5 @@ Where the plan was silent, the simplest thing that fits. Each can be changed.
 * One harness for one trak file; trak's lock sees to it.
 * Terminal output that comes faster than it can be shown is skipped, with the name of the file.
 * README.md names other tools because the task asks for that table. Rule 7 of the plan holds everywhere else.
+* The watchdog prompt ends with one example, `echo "It goes on."; bittle-ok`. Without it the 4B test model called `bittle-done` in watchdog turns (STATUS.md).
 * The system prompt's text on ending a task stays short. A longer one, when there was one command for both meanings, made the 14B test model kill jobs it should have left alone (STATUS.md).
