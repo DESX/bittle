@@ -112,7 +112,7 @@ func (s *session) infer(kind int) {
 	s.waiting = s.waiting || len(s.inbox) > 0
 	s.fresh, s.inbox = append(s.fresh, s.inbox...), nil
 	if kind == WATCHDOG && s.job != nil {
-		s.fresh = append(s.fresh, fmt.Sprintf("Watchdog turn: program %d has been running for %d s and goes on. Reply with a short program that may run for %d s. Call bittle-ok in it to let program %d go on, bittle-kill to end it.",
+		s.fresh = append(s.fresh, fmt.Sprintf("Watchdog turn: program %d has been running for %d s and goes on. Reply with a short program that may run for %d s. Call bittle-ok in it to let program %d go on, bittle-kill to end it.\nFor example: echo \"It goes on.\"; bittle-ok",
 			s.job.n, s.h.now()-s.job.began, s.kernel.config.watchdog_program_seconds, s.job.n))
 	}
 	if s.asked != "" {
