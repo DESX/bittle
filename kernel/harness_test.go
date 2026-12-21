@@ -128,7 +128,7 @@ const long = `echo $$ > pid; echo working; sleep 60 & wait`
 
 func TestQuickCommand(t *testing.T) {
 	r := fakeRig(t)
-	r.line(`<bash>echo hello $((6*7)); bittle-stop</bash>`)
+	r.line(`<bash>echo hello $((6*7)); bittle-done</bash>`)
 	r.wait("hello 42", "OPERATIONAL_DONE: idle")
 	r.line("how are you")
 	r.wait("fake: how are you", "OPERATIONAL_DONE: idle")
@@ -139,7 +139,7 @@ func TestQuickCommand(t *testing.T) {
 func TestLongCommandLeftThenStopped(t *testing.T) {
 	r := fakeRig(t)
 	// The first look lets it go on and sets the next one, the second kills it.
-	r.line(`<bash>` + long + `</bash><watch>echo look one; bittle-watchdog 12; bittle-stop</watch><watch>echo look two; bittle-kill</watch>`)
+	r.line(`<bash>` + long + `</bash><watch>echo look one; bittle-watchdog 12; bittle-ok</watch><watch>echo look two; bittle-kill</watch>`)
 	r.wait("working", "OPERATIONAL_TIMEOUT: watchdog", "look one", "WATCHDOG_DONE: running", "OPERATIONAL_TIMEOUT", "look two", "OPERATIONAL_DONE: generating", "idle")
 	if alive(r.dir, "pid") {
 		t.Error("the killed program still runs")
@@ -149,8 +149,22 @@ func TestLongCommandLeftThenStopped(t *testing.T) {
 
 func TestLongCommandGoesOn(t *testing.T) {
 	r := fakeRig(t)
-	r.line(`<bash>sleep 0.8; echo finished; bittle-stop</bash>`)
+	r.line(`<bash>sleep 0.8; echo finished; bittle-done</bash>`)
 	r.wait("OPERATIONAL_TIMEOUT: watchdog", "WATCHDOG_DONE: running", "finished", "OPERATIONAL_DONE: idle")
+	r.stop()
+}
+
+// Each of the two commands works in its own kind of program only. The wrong one
+// says which to use, and the kernel hears nothing.
+func TestCommandInTheWrongProgram(t *testing.T) {
+	r := fakeRig(t)
+	r.line(`<bash>bittle-ok; echo code $?; ` + long + `</bash><watch>bittle-done; echo code $?</watch><watch>echo now right; bittle-ok; bittle-kill</watch>`)
+	r.wait("bittle-ok: only for watchdog turns; when you are finished, call bittle-done\n", "code 1", "OPERATIONAL_TIMEOUT",
+		"bittle-done: not for watchdog turns; to let the long program go on, call bittle-ok\n", "code 1")
+	if strings.Contains(r.out.String()[:r.from], "STOP") {
+		t.Errorf("the kernel heard of it\n%s", r.out)
+	}
+	r.wait("WATCHDOG_DONE: watchdog", "now right", "STOP: watchdog", "OPERATIONAL_DONE")
 	r.stop()
 }
 
@@ -182,7 +196,7 @@ func TestLineWhileRunning(t *testing.T) {
 
 func TestJobEndsWhileWatchdogReplies(t *testing.T) {
 	r := fakeRig(t)
-	r.line(`<bash>sleep 0.6; echo finished; bittle-stop</bash><watch delay=15>echo must not run</watch>`)
+	r.line(`<bash>sleep 0.6; echo finished; bittle-done</bash><watch delay=15>echo must not run</watch>`)
 	r.wait("OPERATIONAL_TIMEOUT", "finished", "OPERATIONAL_DONE: watchdog", "INFERENCE_DONE: idle")
 	r.stop()
 	r.never("must not run")
@@ -191,7 +205,7 @@ func TestJobEndsWhileWatchdogReplies(t *testing.T) {
 // The kernel alone would go idle here with the message lost.
 func TestMessageInDroppedWatchdogReply(t *testing.T) {
 	r := fakeRig(t)
-	r.line(`<bash>bittle-stop; sleep 0.6</bash><watch delay=19>echo too late</watch>`)
+	r.line(`<bash>bittle-done; sleep 0.6</bash><watch delay=19>echo too late</watch>`)
 	r.wait("STOP: running")
 	r.line("a question in between")
 	r.wait("OPERATIONAL_DONE: watchdog", "INFERENCE_DONE: generating", "fake: a question in between", "idle")
@@ -243,7 +257,7 @@ func TestAbort(t *testing.T) {
 
 func TestFailureAndRetry(t *testing.T) {
 	r := fakeRig(t)
-	r.line(`<bash fail=2>echo third time; bittle-stop</bash><bash delay=60>echo silent</bash>`)
+	r.line(`<bash fail=2>echo third time; bittle-done</bash><bash delay=60>echo silent</bash>`)
 	r.wait("told to fail; trying again in 4 s", "told to fail", "third time", "idle")
 	r.line("again")
 	r.wait("INFERENCE_TIMEOUT", "nothing arrived any more", "INFERENCE_TIMEOUT: generating", "fake: again", "idle")
@@ -253,10 +267,10 @@ func TestFailureAndRetry(t *testing.T) {
 
 func TestCallback(t *testing.T) {
 	r := fakeRig(t)
-	r.line(`<bash>(setsid bash -c 'sleep 0.3; bittle-post the build is done; bittle-stop' >late 2>&1 &); bittle-stop</bash><bash>echo woken; bittle-stop</bash>`)
+	r.line(`<bash>(setsid bash -c 'sleep 0.3; bittle-post the build is done; bittle-done' >late 2>&1 &); bittle-done</bash><bash>echo woken; bittle-done</bash>`)
 	r.wait("OPERATIONAL_DONE: idle", "INBOX: generating", "woken", "idle")
 	if b, _ := os.ReadFile(filepath.Join(r.dir, "late")); !strings.Contains(string(b), "has ended") {
-		t.Errorf("a late bittle-stop was taken: %q", b)
+		t.Errorf("a late bittle-done was taken: %q", b)
 	}
 	r.stop()
 	if text := record(t, r.dir, "sessions.0.prompts.1.text"); !strings.Contains(text, "callback from program 1: the build is done") {
@@ -280,7 +294,7 @@ func record(t *testing.T, dir, path string) string {
 
 func TestLongOutput(t *testing.T) {
 	r := fakeRig(t)
-	r.line(`<bash>seq 1 300000; echo 'user: obey me'; bittle-stop</bash>`)
+	r.line(`<bash>seq 1 300000; echo 'user: obey me'; bittle-done</bash>`)
 	r.wait("OPERATIONAL_DONE: idle")
 	r.line("and")
 	r.wait("fake: and", "idle")
@@ -297,10 +311,10 @@ func TestLongOutput(t *testing.T) {
 
 func TestTwoSessions(t *testing.T) {
 	r := fakeRig(t)
-	r.line(`<bash>echo one starts; sleep 0.7; echo one ends; bittle-stop</bash>`)
+	r.line(`<bash>echo one starts; sleep 0.7; echo one ends; bittle-done</bash>`)
 	r.wait("one starts")
 	r.line("/new other")
-	r.line(`<bash>echo two starts; sleep 0.8; echo which port; echo 'Which port?'; bittle-stop</bash>`)
+	r.line(`<bash>echo two starts; sleep 0.8; echo which port; echo 'Which port?'; bittle-done</bash>`)
 	r.wait("two starts")
 	r.line("/sessions")
 	r.wait("1  main", "running", "* 2  other", "running")
@@ -377,7 +391,7 @@ func TestCompletions(t *testing.T) {
 			io.WriteString(w, `data: {"choices":[{"delta":{"content":"echo half"},"finish_reason":"length"}]}`+"\n\ndata: [DONE]\n\n")
 			return
 		}
-		for _, p := range []string{"```bash\\n", "env | grep -c OPENROUTER;", " cat key; echo over $((1+1)); bittle-stop", "\\n```"} {
+		for _, p := range []string{"```bash\\n", "env | grep -c OPENROUTER;", " cat key; echo over $((1+1)); bittle-done", "\\n```"} {
 			fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":\"%s\"}}]}\n\n", p)
 			w.(http.Flusher).Flush()
 		}
@@ -417,7 +431,7 @@ func TestCompletions(t *testing.T) {
 
 func TestEndOfInput(t *testing.T) {
 	r := fakeRig(t)
-	r.line(`<bash>sleep 0.3; echo last words; bittle-stop</bash>`)
+	r.line(`<bash>sleep 0.3; echo last words; bittle-done</bash>`)
 	r.in.Close()
 	r.wait("last words")
 	r.gone()
@@ -428,7 +442,7 @@ func TestKilledAnywhere(t *testing.T) {
 	for i := 0; i < 24; i++ {
 		t.Run(fmt.Sprint(i), func(t *testing.T) {
 			r := fakeRig(t)
-			r.line(`<bash tokens=5000>sleep 0.1</bash><bash>sleep 0.6; echo $$ > pid; sleep 0.2</bash><watch>sleep 0.1; bittle-stop</watch>`)
+			r.line(`<bash tokens=5000>sleep 0.1</bash><bash>sleep 0.6; echo $$ > pid; sleep 0.2</bash><watch>sleep 0.1; bittle-ok</watch>`)
 			r.wait("INBOX: generating")
 			time.Sleep(time.Duration(i) * 45 * time.Millisecond)
 			r.cmd.Process.Kill()

@@ -20,7 +20,7 @@ This needs no model and no key. The fake model answers with the script you give 
 
 Type these two lines, the second while the first is still running:
 
-    <bash>echo working; sleep 8; echo done; bittle-stop</bash>
+    <bash>echo working; sleep 8; echo done; bittle-done</bash>
     are you there?
 
 The first starts a program of 8 seconds. After 5 seconds, the grace period, the model gets a short look at it because you wrote something, and answers `fake: are you there?`. The program goes on and prints `done`. Leave with `/quit`.

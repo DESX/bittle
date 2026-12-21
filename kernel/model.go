@@ -171,7 +171,11 @@ func (f *fake) read(messages []message) {
 
 func (f *fake) chat(ctx context.Context, kind int, messages []message, part func(string)) (string, int, error) {
 	f.read(messages)
-	r := fakeReply{text: "bittle-stop"}
+	end := "bittle-done"
+	if kind == WATCHDOG {
+		end = "bittle-ok"
+	}
+	r := fakeReply{text: end}
 	at := -1
 	for i := range f.replies {
 		if f.replies[i].kind == kind {
@@ -190,7 +194,7 @@ func (f *fake) chat(ctx context.Context, kind int, messages []message, part func
 	case kind == COMPACTION:
 		r.text = fmt.Sprintf("Notes of the fake model on %d messages.", len(messages))
 	case len(f.heard) > 0:
-		r.text = "cat <<'END'\nfake: " + strings.Join(f.heard, "\nfake: ") + "\nEND\nbittle-stop"
+		r.text = "cat <<'END'\nfake: " + strings.Join(f.heard, "\nfake: ") + "\nEND\n" + end
 		f.heard = nil
 	}
 	if r.delay > 0 {

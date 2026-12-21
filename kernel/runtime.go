@@ -161,7 +161,7 @@ func unfence(s string) string {
 // The commands programs call. They are this same binary under other names, and
 // talk to the harness over a socket.
 
-var commandNames = []string{"bittle-watchdog", "bittle-stop", "bittle-kill", "bittle-post"}
+var commandNames = []string{"bittle-watchdog", "bittle-done", "bittle-ok", "bittle-kill", "bittle-post"}
 
 type request struct {
 	Run, Command, Text string
@@ -226,8 +226,14 @@ func (h *harness) command(req request) string {
 	}
 	e := Event{from_watchdog: watchdog}
 	switch req.Command {
-	case "bittle-stop":
-		e.kind = STOP
+	case "bittle-done":
+		if e.kind = STOP; watchdog {
+			return "not for watchdog turns; to let the long program go on, call bittle-ok"
+		}
+	case "bittle-ok":
+		if e.kind = STOP; !watchdog {
+			return "only for watchdog turns; when you are finished, call bittle-done"
+		}
 	case "bittle-kill":
 		if e.kind = KILL; !watchdog {
 			return "only for watchdog turns; a program ends itself with exit"

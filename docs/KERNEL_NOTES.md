@@ -2,7 +2,7 @@
 
 What the exhaustive check (`kernel/explore_test.go`) and the harness showed. `kernel.go` was not changed for any of it.
 
-Checked with grace 2, silence 2, retry 1, watchdog default 3, minimum 1, maximum 5, watchdog program 3 (seconds), from the zero `Session`, under every event a host that keeps the contract can deliver. The three commands are delivered at any moment, also late ones from programs that have ended. A done event only comes if something is in flight, and a timeout only if its timer passed.
+Checked with grace 2, silence 2, retry 1, watchdog default 3, minimum 1, maximum 5, watchdog program 3 (seconds), from the zero `Session`, under every event a host that keeps the contract can deliver. In the harness, `STOP` is `bittle-done` when a job calls it and `bittle-ok` when a watchdog program does; "calls stop" below means either. The three commands are delivered at any moment, also late ones from programs that have ended. A done event only comes if something is in flight, and a timeout only if its timer passed.
 
 ## 1. A message can be lost with a dropped watchdog inference
 
