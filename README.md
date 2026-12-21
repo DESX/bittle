@@ -71,10 +71,10 @@ On Linux:
 
 * the kernel, in every reachable state;
 * the minimal harness with the fake model: long jobs, messages in between, compaction, abort, failed requests, several sessions, and being killed at any moment;
-* the minimal harness with two small local models, in short conversations. A 4B model did well; a 1.5B model often answered in prose instead of bash;
+* the minimal harness with three models of 1.5B, 4B and 14B, in short conversations. The larger two wrote runnable bash and handled watchdog turns, but stopped too early in tasks of several steps. The smallest mostly wrote prose;
 * the older engine: 13 of its 14 scenarios, with the fake backend.
 
-Not run: OpenRouter with a real key, large models, long real sessions, compaction by a real model, macOS, the older engine over a real SSH connection or on Windows. The minimal harness does not support Windows.
+Not run: OpenRouter with a real key, models larger than 14B, long real sessions, compaction by a real model, macOS, the older engine over a real SSH connection or on Windows. The minimal harness does not support Windows.
 
 `go test ./kernel` repeats the first two in about 10 seconds. Details are in [docs/STATUS.md](docs/STATUS.md) for the kernel and the minimal harness, and in [docs/STATUS-engine.md](docs/STATUS-engine.md) for the older engine.
 

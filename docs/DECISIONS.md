@@ -90,3 +90,4 @@ Where the plan was silent, the simplest thing that fits. Each can be changed.
 * One harness for one trak file; trak's lock sees to it.
 * Terminal output that comes faster than it can be shown is skipped, with the name of the file.
 * README.md names other tools because the task asks for that table. Rule 7 of the plan holds everywhere else.
+* The system prompt's text on `bittle-stop` stays short. A longer one made the 14B test model kill jobs it should have left alone (STATUS.md).

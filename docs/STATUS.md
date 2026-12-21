@@ -34,7 +34,7 @@ The traces are in [KERNEL_NOTES.md](KERNEL_NOTES.md).
 
 1. **The lost message.** Either contract (c) says that a message waits again when its inference is dropped, or the kernel remembers that the dropped inference carried one and doesn't go idle. The first needs no change to the text.
 2. **A timer after `kill_operational`.** Now a job that can't be killed hangs the session for good.
-3. **A limit on the length of a reply and on watchdog turns in a row.** A model that streams forever, or never calls stop, is not bounded.
+3. **A limit on the length of a reply and on turns in a row.** A model that streams forever, or never calls stop, is not bounded. A real one repeated the same broken reply at least 16 times.
 4. **A growing retry pause.** A wrong key is tried every 10 s until the user aborts.
 
 The wait of a message is also longer than "grace plus inference": a watchdog program under way and one monitor run come on top. The README says so.
@@ -57,23 +57,30 @@ All pass, on a clock 20 times faster; also with Go's race detector (before the l
 
 ## Ran, with real models
 
-No OpenRouter key was in the environment, so OpenRouter was **not** tried. These were short conversations with the local server.
+Three models, all without a key: two small ones on this machine, a larger one on another machine through a tunnel. No OpenRouter key was in the environment, so OpenRouter was **not** tried. These are single runs of each task, not statistics.
 
-**qwen2.5-coder:1.5b**, four conversations, 2 to 7 s for a reply:
+| | qwen2.5-coder:1.5b | qwen3.5:4b, `-reasoning none` | qwen2.5-coder:14b |
+|---|---|---|---|
+| Runnable bash | seldom: only when the request named the commands. Mostly prose, or made-up output | yes, apart from one line of prose | yes, every program |
+| Code fence | often | no | in one of seven conversations; stripped |
+| Called stop | sometimes, by copying it | yes, often too early | yes, always too early when the task had steps |
+| Watchdog turn: let a 60 s job go on | came on time, but its script (`sleep 5; bittle-stop`) mostly hit the limit. Later it never got a long job started | yes, 3 of 4 looks; the job ended during the fourth. In a second run it left out the `sleep`, so there was no job | yes, 4 of 4 looks with one line, `bittle-stop` |
+| Answered a question typed during the job | no | yes, after 15 s: "2+3 is 5" | **no**: it let the job go on and ignored the question |
+| Fix a small Python bug (three user lines at most) | no: "The total is 0." over and over until the time was up | yes, on the third line, which named the cause | no: both its fixes were wrong, though the third line named the cause |
+| Three steps in three programs, on its own | not tried | two of three, then stop | one of three, then stop |
+| Seconds for a reply | 2 to 10 | 5 to 36 | 1 to 23 |
 
-* Runnable bash: yes when the request named the commands (in a code fence, which was stripped). No for "print hello and the date": it answered in prose, bash complained, and it commented on the errors in prose until the time was up. The loop kept going.
-* Stop: it called it when it copied the request, and in watchdog turns.
-* Watchdog turns: each came on time and got a script, `sleep 5; bittle-stop`, that was as long as the limit. The limit ended most of them before the stop. No harm to the job.
+**No model finished a task of several turns without another line from the user.** The two larger ones put `bittle-stop` at the end of nearly every program, also when they had to see its output first. The session then goes idle, as it should.
 
-**qwen3.5:4b**, three conversations:
+I tried a longer explanation of `bittle-stop` in the system prompt. The 14B model still stopped too early, and in watchdog turns it now called `bittle-kill`, four times out of four, and began the job again each time. That prompt was dropped. My guess at the cause: one command means "I am done" in a job and "let it run" in a watchdog turn, and the example in the prompt ends with it. Two names would be the next thing to try. That is the host's side; the kernel's `STOP` can stay.
 
-* "Say hello": right at once, `echo "Hello!"` and `bittle-stop`, after 36 s, nearly all of it thinking.
-* A job of 100 s with 400 tokens for a reply: failed. All three replies were cut off while it was thinking, so nothing ran.
-* With `-reasoning none`, 7 to 26 s for a reply: **everything worked.** It ran a job of 60 s. "What is 2+3?", typed after 25 s, was answered 15 s later in a watchdog turn, "2+3 is 5", with a `bittle-stop` that let the job go on. Two more looks did the same. At the end it reported and stopped. One line of prose got into the last script.
+**The loop coped with all of it:** broken scripts, prose, cut-off replies, needless kills and early stops never left a session stuck. But nothing ends a model that repeats the same broken reply; the 1.5B model did so until its time was up. It ends when the user aborts.
+
+With its thinking on, the 4B model needed 36 s to say hello, and used up 400 tokens without a program when it was given a job.
 
 ## Did not run
 
-* OpenRouter, large models, long real sessions, compaction by a real model.
+* OpenRouter, models larger than 14B, long real sessions, compaction by a real model.
 * macOS (it compiles). Windows is not supported by the minimal harness.
 * Many sessions with real models at once.
 
