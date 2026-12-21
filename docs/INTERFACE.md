@@ -4,21 +4,21 @@ What Bittle delivers to an application (Sophie). Code against this file. Changes
 
 Three surfaces: a **Go library**, a **command language** (the same in the page, in a terminal and in a session's shell), and **widgets** served over HTTP.
 
-Module `bittle`, not published. Use it from a sibling checkout:
+This is the older engine, not the kernel; for that see [KERNEL.md](KERNEL.md).
+
+Module `github.com/desx/bittle`. In an application's module:
 
 ```
-require bittle v0.0.0
-replace bittle => ../bittle
-replace github.com/desx/trak/go => ../trak/go
+go get github.com/desx/bittle@main
 ```
 
 | Package | Holds |
 |---|---|
-| `bittle` | `Open`, `Config`, `Engine`: the loop, sessions, tasks, audits, run contexts, settings |
-| `bittle/backend` | The model backend interface, login methods, and the built-in kinds: `fake`, `http`, `replay` |
-| `bittle/web` | `Handler`: the HTTP API, the live event stream and the widget files |
-| `bittle/cli` | `Main`: the command line, for `sophie <command>` |
-| `bittle/rig` | Scenario files and the generator |
+| `github.com/desx/bittle` | `Open`, `Config`, `Engine`: the loop, sessions, tasks, audits, run contexts, settings |
+| `github.com/desx/bittle/backend` | The model backend interface, login methods, and the built-in kinds: `fake`, `http`, `replay` |
+| `github.com/desx/bittle/web` | `Handler`: the HTTP API, the live event stream and the widget files |
+| `github.com/desx/bittle/cli` | `Main`: the command line, for `sophie <command>` |
+| `github.com/desx/bittle/rig` | Scenario files and the generator |
 
 ## 1. Go library
 
