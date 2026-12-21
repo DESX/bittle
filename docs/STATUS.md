@@ -1,4 +1,4 @@
-# Status of the kernel and the minimal harness, 2026-12-20
+# Status of the kernel and the minimal harness, 2026-12-21
 
 The older engine and widgets were not changed for this; their status is in [STATUS-engine.md](STATUS-engine.md).
 
@@ -57,22 +57,41 @@ All pass, on a clock 20 times faster; also with Go's race detector (before the l
 
 ## Ran, with real models
 
-Three models, all without a key: two small ones on this machine, a larger one on another machine through a tunnel. No OpenRouter key was in the environment, so OpenRouter was **not** tried. These are single runs of each task, not statistics.
+Three models, all without a key: two small ones on this machine, a larger one on another machine through a tunnel. No OpenRouter key was in the environment, so OpenRouter was **not** tried.
 
-| | qwen2.5-coder:1.5b | qwen3.5:4b, `-reasoning none` | qwen2.5-coder:14b |
-|---|---|---|---|
-| Runnable bash | seldom: only when the request named the commands. Mostly prose, or made-up output | yes, apart from one line of prose | yes, every program |
-| Code fence | often | no | in one of seven conversations; stripped |
-| Called stop | sometimes, by copying it | yes, often too early | yes, always too early when the task had steps |
-| Watchdog turn: let a 60 s job go on | came on time, but its script (`sleep 5; bittle-stop`) mostly hit the limit. Later it never got a long job started | yes, 3 of 4 looks; the job ended during the fourth. In a second run it left out the `sleep`, so there was no job | yes, 4 of 4 looks with one line, `bittle-stop` |
-| Answered a question typed during the job | no | yes, after 15 s: "2+3 is 5" | **no**: it let the job go on and ignored the question |
-| Fix a small Python bug (three user lines at most) | no: "The total is 0." over and over until the time was up | yes, on the third line, which named the cause | no: both its fixes were wrong, though the third line named the cause |
-| Three steps in three programs, on its own | not tried | two of three, then stop | one of three, then stop |
-| Seconds for a reply | 2 to 10 | 5 to 36 | 1 to 23 |
+On 2026-12-21 one command, `bittle-stop`, was split: `bittle-done` ends a task, `bittle-ok` lets a job go on from a watchdog turn. The system prompt's line on ending a task changed with it: only in the last program, after the needed output was seen. **Before** is the version with `bittle-stop`, **after** the one with the two commands. Each model did each task three times with each version, 54 runs in all. The before runs were made anew, because the older ones were not equal in number. Three runs show large differences only.
 
-**No model finished a task of several turns without another line from the user.** The two larger ones put `bittle-stop` at the end of nearly every program, also when they had to see its output first. The session then goes idle, as it should.
+The tasks, the same in both versions except for the command name in the third:
 
-I tried a longer explanation of `bittle-stop` in the system prompt. The 14B model still stopped too early, and in watchdog turns it now called `bittle-kill`, four times out of four, and began the job again each time. That prompt was dropped. My guess at the cause: one command means "I am done" in a job and "let it run" in a watchdog turn, and the example in the prompt ends with it. Two names would be the next thing to try. That is the host's side; the kernel's `STOP` can stay.
+* **fix**: a small Python program fails on an empty line. Run it, fix it, tell the total. Up to two more user lines help, the last one names the cause.
+* **long**: `echo start; sleep 60; echo end`, with a look every 15 s, and a question typed meanwhile.
+* **steps**: three steps in three programs, one for each reply.
+
+| | 1.5B before | 1.5B after | 4B before | 4B after | 14B before | 14B after |
+|---|---|---|---|---|---|---|
+| **Early stops**: went idle with the task unfinished (fix and steps, 6 runs) | 1 | 0 | 4 | 2 | 5 | 6 |
+| **Wrong command**: `bittle-done` in a watchdog program | not possible | 0 | not possible | **6 of 11 programs** | not possible | 0 of 8 |
+| **Wrong command**: `bittle-ok` in a job | not possible | 2, both in one job | not possible | 0 | not possible | 0 |
+| fix: right total without another user line | 0 of 3 | 0 of 3 | 0 of 3 | 1 of 3 | 0 of 3 | 0 of 3 |
+| fix: right total in the end | 0 of 3 | 0 of 3 | 0 of 3 | 1 of 3 | 1 of 3 | 1 of 3 |
+| steps: all three, one for each reply | 0 of 3 | 0 of 3 | 0 of 3 | 1 of 3 | 0 of 3, once all in one program | 0 of 3 |
+| long: runs in which a long job was started | 1 of 3 | 0 of 3 | 3 of 3 | 3 of 3 | 1 of 3 | 2 of 3 |
+| long: watchdog programs that let the job go on | 0 of 4, all hit the limit | none ran | 4 of 5, one kill | **1 of 11** | 4 of 4 | 8 of 8 |
+| long: the question answered during the job, where it was asked during it | 0 of 1 | no job | 3 of 3 | 2 of 2 | 1 of 1 | 1 of 2 |
+
+The models are qwen2.5-coder:1.5b, qwen3.5:4b with `-reasoning none`, and qwen2.5-coder:14b.
+
+**What the split did:**
+
+* **14B: no difference.** It always used the right command, but it had never mixed up the two meanings before either. It stops early as often as before: the first program of nearly every task still ends with the command, also when its output is needed.
+* **4B: better at ending tasks, worse in watchdog turns.** It stopped early half as often, and twice finished a task of several turns alone, which no model had done before. Names and wording changed together, so this does not tell which of them helped. But it now calls `bittle-done` in watchdog turns. In one run it did so five times in a row, although the error named the right command each time; in another it corrected itself two turns later. The job is not harmed by it: it goes on, and the model is asked again at once, which costs a model turn each time.
+* **1.5B: nothing to conclude.** Most of its replies are not bash.
+
+So the rename does not cure early stops, and the confusion it was meant to prevent shows up as a visible error now, in one of three models.
+
+Other things seen: the 4B model made up its own input data in three of six fix runs and gave the total of that; the 14B model left out the `sleep` in three of six long runs, and once printed "Command ended after 60 seconds" without having waited. The 14B model writes runnable bash in every program and the 4B model nearly always, with some prose in front. An earlier single run in which the 14B model ignored the typed question was not typical.
+
+A longer explanation of `bittle-stop` in the system prompt was tried on 2026-12-20. The 14B model still stopped too early, and in watchdog turns it now called `bittle-kill`, four times out of four. That prompt was dropped.
 
 **The loop coped with all of it:** broken scripts, prose, cut-off replies, needless kills and early stops never left a session stuck. But nothing ends a model that repeats the same broken reply; the 1.5B model did so until its time was up. It ends when the user aborts.
 
