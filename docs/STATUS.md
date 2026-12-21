@@ -1,6 +1,6 @@
-# Status of the branch `kernel`, 2026-12-20
+# Status of the kernel and the minimal harness, 2026-12-20
 
-The older engine and widgets are unchanged; their status is in [STATUS-engine.md](STATUS-engine.md).
+The older engine and widgets were not changed for this; their status is in [STATUS-engine.md](STATUS-engine.md).
 
 ## Built
 

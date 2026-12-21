@@ -1,62 +1,82 @@
 # Bittle
 
-Bittle is a small kernel for agent harnesses. It is one step function that decides, for one session, what runs next: a request to the model, the program the model wrote, or a short look at a program that takes long. Everything else is the host's: the model API, the processes, the clock, the text, the user interface.
+Bittle is a small kernel for agent harnesses: one step function that decides, for one session, what runs next. Around it, this repository has a minimal terminal harness that uses the kernel, and an older, larger engine that does not use it yet.
 
-The model has no tools to pick from. Every reply is one bash program, and the model gets its output.
+The model has no tools to pick from. Every reply is run as one bash program, and the model gets its output.
 
-## What it guarantees
+## Install
 
-Each holds if the host keeps the [contract](docs/KERNEL.md).
+You need Linux, bash and Go 1.22 or newer.
+
+    git clone https://github.com/DESX/bittle
+    cd bittle
+    go build ./cmd/bittle-min
+
+## Quick start
+
+This needs no model and no key. The fake model answers with the script you give it:
+
+    ./bittle-min -fake
+
+Type these two lines, the second while the first is still running:
+
+    <bash>echo working; sleep 8; echo done; bittle-stop</bash>
+    are you there?
+
+The first starts a program of 8 seconds. After 5 seconds, the grace period, the model gets a short look at it because you wrote something, and answers `fake: are you there?`. The program goes on and prints `done`. Leave with `/quit`.
+
+With a real model, give the name of one your server has:
+
+    ./bittle-min -base-url http://127.0.0.1:11434/v1 -model NAME    # a local server with an OpenAI-compatible API
+    ./bittle-min -model NAME                                        # OpenRouter; set OPENROUTER_API_KEY first
+
+**The programs run as you, with your rights, without asking.** Use a container or an account of its own for a model you don't trust.
+
+Several sessions can run at once: `/new`, `/sessions`, `/switch`. `/help` lists all commands, `-h` all flags. Ctrl-C stops what runs, a second one leaves. Everything is kept in `.bittle/` in the working directory, and the next start goes on from there.
+
+## The kernel
+
+[`kernel/kernel.go`](kernel/kernel.go) is 253 lines: a `Session` struct and `step(event, now)`, with 12 events and 3 timers. It calls its host to ask the model and to start and kill programs. The host reports each end as another event. The kernel itself does no waiting and no input or output. After a crash, a host loads the last struct and reports what was in flight as over.
+
+It guarantees three things, if the host keeps the [contract](docs/KERNEL.md):
 
 1. **A message is seen soon, also while a program runs.** The model gets it within the grace period, plus any inference or watchdog program already out and one quick look at the program's output.
 2. **No job runs past the watchdog maximum without the model looking.** The job goes on during the look.
 3. **Nothing in a watchdog context outlives its timeout.** For a program that is its running time. For a model reply it is the time without a new piece, not the total length.
 
-A test walks through every state the kernel can reach with small timer values, 64,504 of them, and checks this and more. It found one gap in the contract, which the host has to close; see [the notes](docs/KERNEL_NOTES.md).
+A test goes through every state the kernel can reach with small timer values, 64,504 of them. It found one gap in the contract, which the host has to close. [The notes](docs/KERNEL_NOTES.md) describe it.
 
-## The kernel
+## trak and Sophie
 
-[`kernel/kernel.go`](kernel/kernel.go) is 253 lines: a `Session` struct and `step(event, now)`. There are 12 events and 3 timers. The step function changes the struct and calls the host, which starts and kills things and reports each end as another event. It does not wait, start goroutines or read the clock. A saved struct is all a host needs to go on after a crash: it reports what was in flight as over. The contract is in [docs/KERNEL.md](docs/KERNEL.md).
-
-## Try it
-
-The minimal harness is a line-based chat in the terminal, for Linux. It needs Go 1.22 and bash.
-
-    go build ./cmd/bittle-min
-
-    ./bittle-min -fake                                                       # no model; -h says what it understands
-    ./bittle-min -base-url http://127.0.0.1:11434/v1 -model NAME             # a local server with an OpenAI-compatible API
-    OPENROUTER_API_KEY=... ./bittle-min -model NAME                          # OpenRouter
-
-A line you type is a message. `/new`, `/sessions` and `/switch` handle several sessions, which run at the same time. `/help` lists the rest. Ctrl-C stops what runs, a second one leaves. Everything is kept in `.bittle/` in the working directory, and the next start goes on from there.
-
-**The programs run as you, with your rights, without asking.** Use a container or an account of its own for anything you don't trust a model with.
-
-## Status
-
-Early. Checked so far, on Linux:
-
-* the kernel, in every reachable state;
-* the minimal harness, in scenarios with a fake model: long jobs, messages in between, compaction, abort, failed requests, several sessions, and being killed at any moment;
-* short conversations with two small local models.
-
-Not checked: OpenRouter with a real key, large models, long real sessions, macOS. The minimal harness does not run on Windows.
-
-This repository also holds an older, larger engine (a Go library, the command `bittle` and web widgets). It does not use this kernel. See [docs/INTERFACE.md](docs/INTERFACE.md).
+* [trak](https://github.com/DESX/trak) is the file format and library Bittle keeps its sessions in: append-only, readable as text, with the whole history.
+* [Sophie](https://github.com/DESX/sophie) is an application that shows agent sessions in the browser. It uses the older engine in this repository: the Go library at the top level, the `bittle` command and the web widgets. Their interface is in [docs/INTERFACE.md](docs/INTERFACE.md).
 
 ## Comparison
 
-What happens to a command that takes long, and to a message typed meanwhile:
+What happens to a command that takes long, and to a message typed meanwhile. The links are the sources.
 
 | | Runs each command as | A command that outlives its limit | A message typed mid-command |
 |---|---|---|---|
 | Bittle | a fresh process | keeps running; the model is given a short watchdog turn to look, then lets it run, or kills it | pulls the watchdog in to a short grace period |
 | mini-swe-agent | [a fresh `subprocess.run` call, no kept shell](https://github.com/SWE-agent/mini-swe-agent) | is killed at a per-command timeout, [30 s by default in its adapter docs](https://docs.nvidia.com/nemo/fabric/integrations/harness-integrations/mini-swe-agent) | not checked here |
-| Codex CLI | a session the model can poll and write to | control returns to the model after a bounded wait with the output so far; the model polls again, each poll a full model turn, [empty polls at least 5 s apart](https://upd.dev/openai/codex/issues/13733) | not checked here |
-| Pi | its bash tool | runs until done: [the timeout is optional with no default](https://pi.dev/packages/@cad0p/pi-bash-timeout) | [delivered after the running tool calls finish, before the next model call](https://docs.openclaw.ai/concepts/queue-steering) |
-| Claude Code | its Bash tool | [2 minute default timeout, up to 10 minutes on request; commands can also be run in the background](https://code.claude.com/docs/en/tools-reference) | not checked here |
+| Codex CLI | a session the model can poll and write to | control returns to the model after a bounded wait with the output so far; the model polls again, [each poll a full model turn, empty polls at least 5 s apart](https://upd.dev/openai/codex/issues/13733) | not checked here |
+| Pi | its bash tool | runs until done: [the timeout is optional with no default](https://pi.dev/packages/@cad0p/pi-bash-timeout) | [waits until the current response and its tool calls finish, then guides the next response](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/usage.md) |
+| Claude Code | its Bash tool | [times out after 2 minutes by default, up to 10 on request; it can then be moved to the background, where it goes on](https://code.claude.com/docs/en/tools-reference) | not checked here |
 
 The table was checked on 2026-12-20. These tools change quickly.
+
+## What has been run
+
+On Linux:
+
+* the kernel, in every reachable state;
+* the minimal harness with the fake model: long jobs, messages in between, compaction, abort, failed requests, several sessions, and being killed at any moment;
+* the minimal harness with two small local models, in short conversations. A 4B model did well; a 1.5B model often answered in prose instead of bash;
+* the older engine: 13 of its 14 scenarios, with the fake backend.
+
+Not run: OpenRouter with a real key, large models, long real sessions, compaction by a real model, macOS, the older engine over a real SSH connection or on Windows. The minimal harness does not support Windows.
+
+`go test ./kernel` repeats the first two in about 10 seconds. Details are in [docs/STATUS.md](docs/STATUS.md) for the kernel and the minimal harness, and in [docs/STATUS-engine.md](docs/STATUS-engine.md) for the older engine.
 
 ## Licence
 
