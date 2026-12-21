@@ -69,3 +69,24 @@ Where the plan was silent, the simplest thing that fits. Each can be changed.
 * In bash, the command is also a function that answers `start` at once; everything else goes to the program in the session's `bin`.
 * A pixel of the timing strip shows the state with the largest share, and idle only if there was nothing else.
 * While text is selected in a list that follows, the list stands still.
+
+## The minimal harness (`cmd/bittle-min`, branch kernel)
+
+* The host is in package `kernel`, as it has to be: the kernel's interface has only private names. `cmd/bittle-min` is one line. Linux and other Unix systems only, because of process groups.
+* The commands are `bittle-watchdog`, `bittle-stop`, `bittle-kill` and `bittle-post`: links to the same binary. Plain `kill` and `watchdog` exist already.
+* The socket and the links are in a temporary folder, not in `.bittle`, because the path of a socket is limited to about 100 bytes. A harness killed by force leaves that small folder behind.
+* A command from a program that has ended is refused, except `bittle-post`. `bittle-kill` outside a watchdog turn is refused with a hint.
+* `inbox_empty` is false until a program answered the message. Why: KERNEL_NOTES.md, 1.
+* A message that went into a compaction prompt is put, word for word, after the notes in the new context, together with everything else that prompt told.
+* In a prompt only the harness writes in the first column. Output, callbacks and notes are indented, so none of it can pass for a `user:` line.
+* A reply cut off by a length limit, and a stream that breaks off, count as failed: half a program can be valid bash.
+* Kills are polite first and by force after one second, for the whole process group.
+* The notes are in `.bittle/turnover-N.md`, one for each session, since one `turnover.md` would be overwritten by the others.
+* Output is in `.bittle/<name of the trak file>-output/`, next to the script that made it.
+* The key is taken out of the environment of programs, and replaced in all that is recorded, shown or sent to the model. The environment's key is sent to OpenRouter's address only; with another `-base-url` it must come from `-env-file`. Two gaps: a program that prints the key itself has it in its output file, and a program that looks for it can find it, in the harness's `/proc` entry or in the file given with `-env-file`. Only a separate account or a container prevents that.
+* A harness that starts again kills jobs that outlived the last one, since it can't follow them. Sessions that were busy go on by themselves, as the kernel is meant to.
+* After the end of the input the harness leaves when all sessions are idle, so it can be used in a pipe.
+* A background session "asks something" if the last line it printed ends with a question mark. There is no other sign.
+* One harness for one trak file; trak's lock sees to it.
+* Terminal output that comes faster than it can be shown is skipped, with the name of the file.
+* README.md names other tools because the task asks for that table. Rule 7 of the plan holds everywhere else.
