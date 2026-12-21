@@ -39,7 +39,11 @@ func (s *session) start(kind, program string) *run {
 	if s.job != nil {
 		r.cmd.Env = append(r.cmd.Env, "BITTLE_OUTPUT="+s.job.output, fmt.Sprintf("BITTLE_PID=%d", s.job.group()))
 	}
-	err := os.WriteFile(path+".sh", []byte(unfence(program)+"\n"), 0o600)
+	script := program
+	if s.h.unfence {
+		script = unfence(program)
+	}
+	err := os.WriteFile(path+".sh", []byte(script+"\n"), 0o600)
 	if err == nil {
 		var out *os.File
 		if out, err = os.OpenFile(r.output, os.O_CREATE|os.O_TRUNC|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {

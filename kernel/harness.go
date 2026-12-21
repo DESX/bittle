@@ -40,8 +40,8 @@ type harness struct {
 	base    int // the clock's first second
 	scale   float64
 
-	terminal, dim, inLine, eof, quit, aborted, trace bool
-	code                                             int
+	terminal, dim, inLine, eof, quit, aborted, trace, unfence bool
+	code                                                      int
 }
 
 // The clock, in whole seconds. A scale above 1 makes them shorter, for tests.
@@ -49,6 +49,8 @@ func (h *harness) now() int { return h.base + int(time.Since(h.started).Seconds(
 func (h *harness) real(seconds int) time.Duration {
 	return time.Duration(float64(seconds) / h.scale * float64(time.Second))
 }
+
+const openRouter = "https://openrouter.ai/api/v1"
 
 // Main runs the harness, or one of the commands that programs call.
 func Main() int {
@@ -73,8 +75,11 @@ func Main() int {
 	flag.Float64Var(&h.scale, "scale", 1, "run the clock this many times faster, for tests")
 	flag.BoolVar(&h.trace, "trace", false, "print every event but INFERENCE_PET on stderr")
 	model := flag.String("model", os.Getenv("BITTLE_MODEL"), "model name (or set BITTLE_MODEL)")
-	url := flag.String("url", "https://openrouter.ai/api/v1", "address of the chat completions API")
-	envFile := flag.String("env-file", "", "read OPENROUTER_API_KEY from this file")
+	url := flag.String("base-url", openRouter, "address of an OpenAI-compatible API")
+	most := flag.Int("max-tokens", 0, "most tokens in a reply; 0 leaves it to the server")
+	effort := flag.String("reasoning", "", "reasoning effort to ask for, such as none or low")
+	envFile := flag.String("env-file", "", "read OPENROUTER_API_KEY from this file, for whatever -base-url says; the environment's is sent to OpenRouter only")
+	flag.BoolVar(&h.unfence, "strip-fence", true, "take off a code fence around a whole reply before it is run")
 	useFake := flag.Bool("fake", false, "use the fake model, which needs no key")
 	system := flag.String("system", "", "file with a system prompt that replaces the built-in one")
 	path := flag.String("trak", filepath.Join(".bittle", "bittle.trak"), "the file that keeps all sessions")
@@ -84,18 +89,21 @@ func Main() int {
 		fmt.Fprintln(flag.CommandLine.Output(), "\n"+fakeHelp)
 	}
 	flag.Parse()
-	if err := h.setUp(*model, *url, *envFile, *useFake, *system, *path); err != nil {
+	if err := h.setUp(*model, *url, *most, *effort, *envFile, *useFake, *system, *path); err != nil {
 		fmt.Fprintln(os.Stderr, h.scrub(err.Error()))
 		return 1
 	}
 	return h.run()
 }
 
-func (h *harness) setUp(model, url, envFile string, useFake bool, system, path string) error {
+func (h *harness) setUp(model, url string, most int, effort, envFile string, useFake bool, system, path string) error {
 	if h.scale <= 0 || h.tail <= 0 || flag.NArg() > 0 {
 		return errors.New("bad arguments; -h lists the flags")
 	}
-	h.key = os.Getenv("OPENROUTER_API_KEY")
+	url = strings.TrimRight(url, "/")
+	if url == openRouter {
+		h.key = os.Getenv("OPENROUTER_API_KEY")
+	}
 	if envFile != "" {
 		key, err := keyFrom(envFile)
 		if err != nil {
@@ -103,11 +111,11 @@ func (h *harness) setUp(model, url, envFile string, useFake bool, system, path s
 		}
 		h.key = key
 	}
-	h.model = func() adapter { return openRouter{strings.TrimRight(url, "/"), h.key, model} }
+	h.model = func() adapter { return completions{url, h.key, model, most, effort} }
 	if useFake {
 		h.model = func() adapter { return &fake{h: h} }
-	} else if h.key == "" {
-		return errors.New("no key: set OPENROUTER_API_KEY or give -env-file; -fake works without one")
+	} else if h.key == "" && url == openRouter {
+		return errors.New("no key: set OPENROUTER_API_KEY or give -env-file; -fake and most local servers work without one")
 	} else if model == "" {
 		return errors.New("no model: give -model or set BITTLE_MODEL")
 	}

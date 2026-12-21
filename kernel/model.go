@@ -23,11 +23,23 @@ type adapter interface {
 	chat(ctx context.Context, kind int, messages []message, part func(string)) (text string, tokens int, err error)
 }
 
-// openRouter speaks chat completions, streamed.
-type openRouter struct{ url, key, model string }
+// completions speaks the OpenAI-compatible chat completions API, streamed. The
+// key is optional, as is a limit on the tokens of a reply.
+type completions struct {
+	url, key, model string
+	most            int
+	effort          string // of reasoning, if the model has that
+}
 
-func (o openRouter) chat(ctx context.Context, _ int, messages []message, part func(string)) (string, int, error) {
-	body, err := json.Marshal(map[string]any{"model": o.model, "messages": messages, "stream": true, "usage": map[string]bool{"include": true}})
+func (o completions) chat(ctx context.Context, _ int, messages []message, part func(string)) (string, int, error) {
+	ask := map[string]any{"model": o.model, "messages": messages, "stream": true, "stream_options": map[string]bool{"include_usage": true}}
+	if o.most > 0 {
+		ask["max_tokens"] = o.most
+	}
+	if o.effort != "" {
+		ask["reasoning_effort"] = o.effort
+	}
+	body, err := json.Marshal(ask)
 	if err != nil {
 		return "", 0, err
 	}
@@ -35,7 +47,9 @@ func (o openRouter) chat(ctx context.Context, _ int, messages []message, part fu
 	if err != nil {
 		return "", 0, err
 	}
-	req.Header.Set("Authorization", "Bearer "+o.key)
+	if o.key != "" {
+		req.Header.Set("Authorization", "Bearer "+o.key)
+	}
 	req.Header.Set("Content-Type", "application/json")
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {

@@ -358,8 +358,8 @@ func TestSecondHarness(t *testing.T) {
 	r.stop()
 }
 
-// The OpenRouter adapter against a server of ours, and where the key goes.
-func TestOpenRouter(t *testing.T) {
+// The model adapter against a server of ours, and where the key goes.
+func TestCompletions(t *testing.T) {
 	t.Parallel()
 	const key = "sk-test-12345"
 	calls := 0
@@ -387,7 +387,7 @@ func TestOpenRouter(t *testing.T) {
 	dir, elsewhere := t.TempDir(), t.TempDir()
 	os.WriteFile(filepath.Join(elsewhere, "env"), []byte("A=b\nexport OPENROUTER_API_KEY='"+key+"'\n"), 0o600)
 	os.WriteFile(filepath.Join(dir, "key"), []byte(key+"\n"), 0o600)
-	r := launch(t, dir, []string{"OPENROUTER_API_KEY="}, "-trace", "-scale", "20", "-retry", "2", "-url", server.URL, "-model", "m", "-env-file", filepath.Join(elsewhere, "env"))
+	r := launch(t, dir, []string{"OPENROUTER_API_KEY="}, "-trace", "-scale", "20", "-retry", "2", "-base-url", server.URL, "-model", "m", "-env-file", filepath.Join(elsewhere, "env"))
 	r.line("go")
 	r.wait("busy, [key]; trying again", "not complete: length", "0\n", "[key]\n", "over 2", "idle")
 	r.never(key)
@@ -410,7 +410,7 @@ func TestOpenRouter(t *testing.T) {
 	}))
 	defer stalls.Close()
 	ctx, cancel := context.WithCancel(context.Background())
-	if text, _, err := (openRouter{stalls.URL, key, "m"}).chat(ctx, OPERATIONAL, nil, func(string) { cancel() }); err == nil {
+	if text, _, err := (completions{url: stalls.URL, model: "m"}).chat(ctx, OPERATIONAL, nil, func(string) { cancel() }); err == nil {
 		t.Errorf("a stopped request gave %q", text)
 	}
 }
