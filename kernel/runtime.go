@@ -25,6 +25,7 @@ type run struct {
 	began  int
 	cmd    *exec.Cmd
 	killed bool
+	why    string        // why the harness killed it, if it did
 	ended  chan struct{} // closed when bash has exited
 }
 
@@ -94,10 +95,21 @@ func (s *session) follow(r *run, err error) {
 			}
 		}
 	}
+	capped := false
 	for tick := time.NewTicker(50 * time.Millisecond); ; {
 		select {
 		case <-tick.C:
 			show(false)
+			if why := s.h.tooBig(r.output); why != "" && !capped {
+				capped = true
+				s.h.do <- func() {
+					if !r.killed {
+						r.why = why
+						s.h.say(s, "[program %d killed: %s]", r.n, why)
+						r.kill()
+					}
+				}
+			}
 			continue
 		case <-r.ended:
 		}
@@ -113,6 +125,9 @@ func (s *session) follow(r *run, err error) {
 			how = r.cmd.ProcessState.String()
 			if r.killed {
 				how = "killed"
+			}
+			if r.why != "" {
+				how = "killed by the harness: " + r.why
 			}
 		}
 		s.ended(r, how)
@@ -133,6 +148,44 @@ func (r *run) kill() {
 		}
 		syscall.Kill(-r.group(), syscall.SIGKILL)
 	}()
+}
+
+// tooBig says why a program must end because of its output, if it must.
+func (h *harness) tooBig(path string) string {
+	if info, err := os.Stat(path); err == nil && info.Size() > int64(h.maxOut) {
+		return fmt.Sprintf("its output passed %v, the most a program may write", h.maxOut)
+	}
+	var fs syscall.Statfs_t
+	if syscall.Statfs(filepath.Dir(path), &fs) == nil && int64(fs.Bavail)*int64(fs.Bsize) < int64(h.minFree) {
+		return fmt.Sprintf("less than %v is free on the disk", h.minFree)
+	}
+	return ""
+}
+
+// size is a number of bytes, written with K, M, G or T.
+type size int64
+
+func (n size) String() string {
+	for _, u := range []string{"T", "G", "M", "K"} {
+		if m := size(1) << (10 * (strings.Index("KMGT", u) + 1)); n >= m && n%m == 0 {
+			return fmt.Sprintf("%d %sB", n/m, u)
+		}
+	}
+	return fmt.Sprintf("%d bytes", int64(n))
+}
+
+func (n *size) Set(s string) error {
+	s = strings.ToUpper(strings.TrimSuffix(strings.TrimSpace(s), "B"))
+	shift := 0
+	if i := strings.Index("KMGT", s[max(len(s)-1, 0):]); s != "" && i >= 0 {
+		shift, s = 10*(i+1), s[:len(s)-1]
+	}
+	v, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || v < 0 || v > (1<<62)>>shift {
+		return fmt.Errorf("give a size such as 500M or 100G")
+	}
+	*n = size(v << shift)
+	return nil
 }
 
 // tail returns the last n bytes of a file, and its size.

@@ -81,6 +81,7 @@ Where the plan was silent, the simplest thing that fits. Each can be changed.
 * A message that went into a compaction prompt is put, word for word, after the notes in the new context, together with everything else that prompt told.
 * In a prompt only the harness writes in the first column. Output, callbacks and notes are indented, so none of it can pass for a `user:` line.
 * A reply cut off by a length limit, and a stream that breaks off, count as failed: half a program can be valid bash.
+* A program is killed when its output file passes 100 GB, or while less than 10 GB is free on the disk of the output. 100 GB lets real work through, such as a big build log; the floor keeps a full disk from reaching other people, whatever the limit. Both are flags; the tests set small values. The size is checked every 50 ms, so a fast writer gets a little past it.
 * Kills are polite first and by force after one second, for the whole process group.
 * The notes are in `.bittle/turnover-N.md`, one for each session, since one `turnover.md` would be overwritten by the others.
 * Output is in `.bittle/<name of the trak file>-output/`, next to the script that made it.

@@ -464,3 +464,47 @@ func TestKilledAnywhere(t *testing.T) {
 		})
 	}
 }
+
+// A program that writes too much is killed, and so is any program while the
+// disk is nearly full. The tests use small limits: the default is 100 GB.
+func TestOutputCap(t *testing.T) {
+	t.Parallel()
+	r := launch(t, t.TempDir(), nil, append(quick, "-max-output", "1M")...)
+	r.line(`<bash>echo $$ > pid; while :; do head -c 100000 /dev/zero; sleep 0.01; done</bash>`)
+	r.wait("[program 1 killed: its output passed 1 MB, the most a program may write]", "OPERATIONAL_DONE", "idle")
+	if alive(r.dir, "pid") {
+		t.Error("the program still runs")
+	}
+	info, err := os.Stat(filepath.Join(r.dir, ".bittle", "bittle-output", "1-0001.out"))
+	if err != nil || info.Size() < 1<<20 || info.Size() > 10<<20 {
+		t.Errorf("output file: %v %v", info, err)
+	}
+	r.stop()
+	if text := record(t, r.dir, "sessions.0.prompts.1.text"); !strings.Contains(text, "killed by the harness: its output passed 1 MB") {
+		t.Errorf("prompt: %.300s", text)
+	}
+
+	r = launch(t, t.TempDir(), nil, append(quick, "-min-free", "1000T")...)
+	r.line(`<bash>sleep 30; echo never</bash>`)
+	r.wait("[program 1 killed: less than 1000 TB is free on the disk]", "OPERATIONAL_DONE", "idle")
+	r.stop()
+	r.never("never\n")
+}
+
+func TestSize(t *testing.T) {
+	for in, want := range map[string]string{"100G": "100 GB", "1m": "1 MB", "1536K": "1536 KB", "2TB": "2 TB", "77": "77 bytes"} {
+		var n size
+		if err := n.Set(in); err != nil || n.String() != want {
+			t.Errorf("%s: %v %v", in, n, err)
+		}
+	}
+	for _, bad := range []string{"", "G", "-1M", "1.5G", "9000000T"} {
+		var n size
+		if n.Set(bad) == nil {
+			t.Errorf("%q was taken", bad)
+		}
+	}
+	if s := size(100 << 30).String(); s != "100 GB" {
+		t.Error(s)
+	}
+}

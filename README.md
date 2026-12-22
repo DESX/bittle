@@ -30,6 +30,8 @@ With a real model, give the name of one your server has:
     ./bittle-min -base-url http://127.0.0.1:11434/v1 -model NAME    # a local server with an OpenAI-compatible API
     ./bittle-min -model NAME                                        # OpenRouter; set OPENROUTER_API_KEY first
 
+A program is killed if its output passes 100 GB or the disk has less than 10 GB free (`-max-output`, `-min-free`).
+
 **The programs run as you, with your rights, without asking.** Use a container or an account of its own for a model you don't trust.
 
 Several sessions can run at once: `/new`, `/sessions`, `/switch`. `/help` lists all commands, `-h` all flags. Ctrl-C stops what runs, a second one leaves. Everything is kept in `.bittle/` in the working directory, and the next start goes on from there.

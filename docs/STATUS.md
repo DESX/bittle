@@ -51,6 +51,7 @@ All pass, on a clock 20 times faster; also with Go's race detector (before the l
 * two failed requests, then success; a silent model
 * a background job that posts back; a late command from an ended program is refused
 * 2 MB of output, cut for the model, complete on disk; a printed `user:` line does not pass for the user
+* a program that writes past the output limit is killed, and so is one that runs while too little is free on the disk (tested with a limit of 1 MB and a floor above any disk's size)
 * two sessions at once, a switch, the recap, the notice of a question
 * `kill -9` in the middle of a job, and at 24 different moments: the sessions go on, the leftover process is ended, the trak file is valid
 * the model adapter against a test server: errors, a cut-off reply, a request ended in the middle, a code fence, and the key in no file but the output of the program that printed it
@@ -102,7 +103,7 @@ So the rename does not cure early stops, and the confusion it was meant to preve
 * **14B: no difference.** It used the right command before and after. Its early stops come from leaving out the `sleep`: then there is no job to watch, and it calls `bittle-done` at once. It also called `bittle-kill` in a job twice, which is refused.
 * **1.5B:** it copied the example word for word and let a job go on three times. In another run it put `bittle-ok` in a job 15 times in a row, each refused.
 
-**A disk filled quickly.** In one 4B run the job was `echo start | { sleep 60; cat /dev/zero; }` and a watchdog program ran `cat /dev/zero` again. Within about 90 seconds the two output files held 20 GB. Nothing limits that (see Known gaps). The files were deleted after the run.
+**A disk filled quickly.** In one 4B run the job was `echo start | { sleep 60; cat /dev/zero; }` and a watchdog program ran `cat /dev/zero` again. Within about 90 seconds the two output files held 20 GB. The files were deleted after the run. Since then a program is killed when its output passes 100 GB, or when less than 10 GB is free on that disk (`-max-output`, `-min-free`). With `cat /dev/zero` and a 1 GB limit the file reached 1.13 GB before the kill, since the size is checked every 50 ms.
 
 Other things seen: the 4B model made up its own input data in three of six fix runs and gave the total of that; the 14B model left out the `sleep` in three of six long runs, and once printed "Command ended after 60 seconds" without having waited. The 14B model writes runnable bash in every program and the 4B model nearly always, with some prose in front. An earlier single run in which the 14B model ignored the typed question was not typical.
 
@@ -121,5 +122,4 @@ With its thinking on, the 4B model needed 36 s to say hello, and used up 400 tok
 ## Known gaps
 
 * A program that outlives a killed harness is ended, not taken up again.
-* Nothing limits the disk space a program's output takes, except the watchdog. A real model wrote 20 GB in about 90 seconds with `cat /dev/zero`.
 * The programs run with the user's rights, and can find the key if they look for it (DECISIONS.md).

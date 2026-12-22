@@ -29,8 +29,10 @@ type harness struct {
 	config   Config
 	model    func() adapter
 	system   string
-	limit    int // tokens
-	tail     int // bytes
+	limit    int  // tokens
+	tail     int  // bytes
+	maxOut   size // of one program's output file
+	minFree  size // on the disk of the output files
 	key      string
 
 	work, dir, outputs, record string
@@ -72,6 +74,9 @@ func Main() int {
 	flag.IntVar(&c.watchdog_program_seconds, "watchdog-program", 20, "seconds a watchdog program may run")
 	flag.IntVar(&h.limit, "limit", 100000, "tokens in the context before it is replaced by notes; 0 for never")
 	flag.IntVar(&h.tail, "tail", 8000, "bytes of a program's output the model is shown")
+	h.maxOut, h.minFree = 100<<30, 10<<30
+	flag.Var(&h.maxOut, "max-output", "a program whose output file grows past this is killed (K, M, G, T)")
+	flag.Var(&h.minFree, "min-free", "programs are killed while less than this is free on the disk of their output")
 	flag.Float64Var(&h.scale, "scale", 1, "run the clock this many times faster, for tests")
 	flag.BoolVar(&h.trace, "trace", false, "print every event but INFERENCE_PET on stderr")
 	model := flag.String("model", os.Getenv("BITTLE_MODEL"), "model name (or set BITTLE_MODEL)")
@@ -97,7 +102,7 @@ func Main() int {
 }
 
 func (h *harness) setUp(model, url string, most int, effort, envFile string, useFake bool, system, path string) error {
-	if h.scale <= 0 || h.tail <= 0 || flag.NArg() > 0 {
+	if h.scale <= 0 || h.tail <= 0 || h.maxOut <= 0 || flag.NArg() > 0 {
 		return errors.New("bad arguments; -h lists the flags")
 	}
 	url = strings.TrimRight(url, "/")
