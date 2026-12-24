@@ -291,7 +291,19 @@ It supplies `host.Options.Spec`, built from those values with the `shell` and `b
 
 **cli.** The `bittle` command line as a client of a running `web`: start, send, list, show and stop. Sophie uses it for its own command line. It finds the server and its token in a file only this user can read.
 
-**table** (f). The standard table: sortable, scrollable, responsive and virtualised, with the same look everywhere. It reads pages from any endpoint that answers `?offset=&limit=&sort=&q=` with `{total, rows}`. The page holds a bounded number of rows.
+**table** (f). The standard table: sortable, scrollable, responsive and virtualised, with the same look everywhere. The page holds a bounded number of rows. It reads pages from any endpoint on the page's own origin (it refuses another, so its token stays there) that answers `GET src?offset=O&limit=L&sort=S&q=Q` with this JSON:
+
+```
+{"total": N,
+ "columns": [{"name": "turns", "label": "Turns", "kind": "num", "sortable": true, "priority": 3}],
+ "rows": [{"id": "s1", "cells": {"turns": 12}}]}
+```
+
+- `total` is the number of rows the query has; `rows` holds at most `L` of them, from `O` on, each with an `id` (what `select` reports) and its `cells` by column name. A page short of what `total` promises means the rows changed under the table, which reads the screen again once.
+- `columns` may be left out when the page gives the element its columns (its `columns` property, or attribute as JSON); the element's win. In a column only `name` is needed: `kind` is `text` (the default), `num`, `time` or `state`.
+- `S` is a column's name, or `-name` for the other way round; `q` is the search box's text. Both are left out when empty.
+
+A page that fails or does not answer in time is tried again, later each time, and a page that leaves the screen is no longer waited for.
 
 **chat** (g). The chat view, virtualised: a bounded DOM, with pages of history fetched ahead from `history`'s endpoints. It shows the person's and the agent's messages. With the full log it shows every kind, and a watchdog turn stays under the job it looked at. It also holds the compose box:
 
@@ -314,7 +326,8 @@ Few, quick, and aimed at real risk. The owner prefers reasoning through the code
 - secret leakage: a known password goes through `secret` into a real ssh login. Then trak, the logs, the events, the environment, ssh's stderr and the disk are searched for it;
 - the tunnel's isolation: a proxied page tries to reach the application, its cookies and another tunnel, in headless Chromium;
 - `history` and the chat widget at 10,000 turns, timed against the targets above;
-- each example host builds and runs once.
+- each example host builds and runs once;
+- the table widget in headless Chromium at 10,000 and 1,000,000 rows (`examples/table/browser.mjs`): a drag down the scrollbar, follow mode over a hung endpoint, retries, the keys and aria.
 
 The scenario rig and its scenarios go (section 6). What they checked is the host's, and the host has these tests.
 

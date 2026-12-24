@@ -7,16 +7,17 @@
 package main
 
 import (
+	"cmp"
 	"embed"
 	"encoding/json"
 	"flag"
-	"fmt"
 	"log"
 	"math/rand"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,9 +36,18 @@ type column struct {
 }
 
 type row struct {
-	ID    string         `json:"id"`
-	Cells map[string]any `json:"cells"`
-	text  string         // what a search looks in, in lower case
+	id, name, state, folder string
+	turns                   int
+	updated                 int64
+	text                    string // what a search looks in, in lower case
+}
+
+// MarshalJSON gives a row as table.js reads it: {id, cells: {name: value}}.
+func (r row) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		ID    string         `json:"id"`
+		Cells map[string]any `json:"cells"`
+	}{r.id, map[string]any{"name": r.name, "state": r.state, "folder": r.folder, "turns": r.turns, "updated": r.updated}})
 }
 
 var columns = []column{
@@ -48,6 +58,15 @@ var columns = []column{
 	{"updated", "Updated", "time", true, 2},
 }
 
+// compare orders two rows by one column.
+var compare = map[string]func(a, b *row) int{
+	"name":    func(a, b *row) int { return cmp.Compare(a.name, b.name) },
+	"state":   func(a, b *row) int { return cmp.Compare(a.state, b.state) },
+	"folder":  func(a, b *row) int { return cmp.Compare(a.folder, b.folder) },
+	"turns":   func(a, b *row) int { return cmp.Compare(a.turns, b.turns) },
+	"updated": func(a, b *row) int { return cmp.Compare(a.updated, b.updated) },
+}
+
 var states = []string{"idle", "generating", "bash", "watchdog", "approval", "waiting", "done", "trouble", "failing", "stopped"}
 var words = []string{"alpha", "bravo", "cedar", "delta", "ember", "fjord", "grove", "harbor", "iris", "juniper", "kelp", "lumen"}
 
@@ -56,44 +75,26 @@ func generate(n int) []row {
 	now := time.Now().UnixMilli()
 	rows := make([]row, n)
 	for i := range rows {
-		name := fmt.Sprintf("%s %s %d", words[r.Intn(len(words))], words[r.Intn(len(words))], i+1)
+		name := words[r.Intn(len(words))] + " " + words[r.Intn(len(words))] + " " + strconv.Itoa(i+1)
 		folder := "/work/" + words[r.Intn(len(words))]
 		rows[i] = row{
-			ID: "s" + strconv.Itoa(i+1),
-			Cells: map[string]any{
-				"name": name, "state": states[r.Intn(len(states))], "folder": folder,
-				"turns": r.Intn(5000), "updated": now - r.Int63n(30*24*3600*1000),
-			},
+			id: "s" + strconv.Itoa(i+1), name: name, state: states[r.Intn(len(states))], folder: folder,
+			turns: r.Intn(5000), updated: now - r.Int63n(30*24*3600*1000),
 			text: strings.ToLower(name + " " + folder),
 		}
 	}
 	return rows
 }
 
-// less compares two cells of one column.
-func less(a, b any) bool {
-	switch a := a.(type) {
-	case int:
-		return a < b.(int)
-	case int64:
-		return a < b.(int64)
-	}
-	return a.(string) < b.(string)
-}
-
 // table answers ?offset=&limit=&sort=&q= from rows. The order of each column is
-// worked out once; the last search is kept, so scrolling through it is cheap.
+// worked out the first time it is asked for, and kept; the last search is kept
+// too, so scrolling through it is cheap.
 func table(rows []row) http.HandlerFunc {
 	all := make([]int, len(rows))
 	for i := range all {
 		all[i] = i
 	}
 	orders := map[string][]int{"": all}
-	for _, c := range columns {
-		o := append([]int(nil), all...)
-		sort.SliceStable(o, func(i, j int) bool { return less(rows[o[i]].Cells[c.Name], rows[o[j]].Cells[c.Name]) })
-		orders[c.Name] = o
-	}
 	var mu sync.Mutex
 	var lastKey string
 	var last []int
@@ -104,12 +105,19 @@ func table(rows []row) http.HandlerFunc {
 		limit = max(0, min(limit, 10000))
 		by, q := v.Get("sort"), strings.ToLower(v.Get("q"))
 		desc := strings.HasPrefix(by, "-")
-		order, ok := orders[strings.TrimPrefix(by, "-")]
-		if !ok {
+		name := strings.TrimPrefix(by, "-")
+		less, ok := compare[name]
+		if !ok && name != "" {
 			http.Error(w, "no such column: "+by, http.StatusBadRequest)
 			return
 		}
 		mu.Lock()
+		order, ok := orders[name]
+		if !ok {
+			order = append([]int(nil), all...)
+			slices.SortFunc(order, func(i, j int) int { return cmp.Or(less(&rows[i], &rows[j]), cmp.Compare(i, j)) }) // ties keep their place
+			orders[name] = order
+		}
 		if key := by + "\x00" + q; key != lastKey {
 			last = make([]int, 0, len(order))
 			for k := range order {
@@ -154,6 +162,10 @@ func main() {
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
 		mux.ServeHTTP(w, r)
 	})
-	log.Printf("http://%s/", *addr)
-	log.Fatal(http.ListenAndServe(*addr, strict))
+	l, err := net.Listen("tcp", *addr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	log.Printf("http://%s/", l.Addr()) // the e2e test reads this line; with -addr 127.0.0.1:0 the port is free
+	log.Fatal(http.Serve(l, strict))
 }
