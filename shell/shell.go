@@ -42,6 +42,12 @@ type Options struct {
 	// its known hosts.
 	SSHEnv     func(hop, of int) []string
 	SSHOptions func(hop int) []string
+	// SSHStarted, if set, is told the pid of the outermost ssh of a chain
+	// once it has started, and all that SSHEnv gave for its hops, so the
+	// application can tie its askpass tokens to that process (secret.Bind).
+	// The function it returns is called once: true when the run context
+	// is ready, so every login worked, false when the dial failed.
+	SSHStarted func(pid int, env []string) (done func(ok bool))
 	MaxOutput  int64 // a program is killed past this; default 100 GB
 	MinFree    int64 // or when the disk has less free; default 10 GB
 }
@@ -167,9 +173,9 @@ type conn struct {
 	lost   chan struct{} // closed when the connection ends
 }
 
-// environ is the clean environment of the first program in the chain.
-func environ(o Options) []string {
-	var env []string
+// environ is the clean environment of the first program in the chain, and
+// of it what SSHEnv gave.
+func environ(o Options) (env, ask []string) {
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
 		switch strings.ToUpper(k) {
@@ -182,11 +188,11 @@ func environ(o Options) []string {
 			env = append(env, "SSH_AUTH_SOCK="+v)
 		}
 		for hop := 1; hop <= n && o.SSHEnv != nil; hop++ {
-			env = append(env, o.SSHEnv(hop, n)...)
+			ask = append(ask, o.SSHEnv(hop, n)...)
 		}
-		env = append(env, fmt.Sprintf("%s=%d", hopEnv, n))
+		env = append(append(env, ask...), fmt.Sprintf("%s=%d", hopEnv, n))
 	}
-	return env
+	return env, ask
 }
 
 // lines escapes a list for the runner, one item a line; items with a line
@@ -206,7 +212,8 @@ func dial(o Options, cfg host.RunnerConfig, stop <-chan struct{}) (*conn, error)
 	argv := command(o.Hops, o.Programs, o.SSHOptions)
 	c := &conn{o: o, cfg: cfg, jobs: map[int]*job{}, asks: map[string]*ask{}, lost: make(chan struct{}), wake: make(chan struct{}, 1)}
 	c.cmd = exec.Command(argv[0], argv[1:]...)
-	c.cmd.Env = environ(o)
+	var ask []string
+	c.cmd.Env, ask = environ(o)
 	stdin, err1 := c.cmd.StdinPipe()
 	stdout, err2 := c.cmd.StdoutPipe()
 	stderr, err3 := c.cmd.StderrPipe()
@@ -216,6 +223,12 @@ func dial(o Options, cfg host.RunnerConfig, stop <-chan struct{}) (*conn, error)
 	c.stdin = stdin
 	if err := c.cmd.Start(); err != nil {
 		return nil, fmt.Errorf("can't start the run context: %w", err)
+	}
+	done := func(bool) {}
+	if o.SSHStarted != nil && len(ask) > 0 {
+		if d := o.SSHStarted(c.cmd.Process.Pid, ask); d != nil {
+			done = d
+		}
 	}
 	ready := make(chan error, 1)
 	errDone := make(chan struct{})
@@ -233,6 +246,7 @@ func dial(o Options, cfg host.RunnerConfig, stop <-chan struct{}) (*conn, error)
 	case <-stop:
 		err = errClosed
 	}
+	done(err == nil)
 	if err != nil {
 		c.stdin.Close()
 		c.cmd.Process.Kill() // it may wait for an answer nobody will give

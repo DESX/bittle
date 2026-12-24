@@ -80,7 +80,13 @@ func TestRealLogin(t *testing.T) {
 		cmd.Env = append(os.Environ(), env...)
 		var errs bytes.Buffer
 		cmd.Stderr = &errs
-		err := cmd.Run()
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.Bind(env, cmd.Process.Pid); err != nil {
+			t.Fatal(err)
+		}
+		err := cmd.Wait()
 		done(err == nil)
 		stderrs = append(stderrs, errs.String())
 		return err == nil
