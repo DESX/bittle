@@ -158,7 +158,7 @@ Where the plan was silent, the simplest thing that fits. Each can be changed.
 * The answer is `{total, columns?, rows: [{id, cells}]}` (ARCHITECTURE section 4). Rows carry their cells under `cells`, apart from `id`, so a column may be called `id`. `columns` is optional because a page that knows its columns can give them to the element, and an endpoint like history's need not repeat them in every page.
 * While scrolling, pages are asked for once the scroll rests 60 ms, or every 250 ms of a long one, and a page that leaves the window is aborted. A drag across a million rows used to queue dozens of requests (65 in the browser test) and the page it stopped on waited behind them; now two or three are in flight.
 * Each request has a timeout (15 s, the `timeout` property), so a hung endpoint can't stop follow mode. A failed page is tried again after 1, 2, 4, 8, then every 15 s, and its error stays until it comes or leaves the screen.
-* `src` must be on the page's origin: the bearer token is never sent elsewhere. web's `client.js` does not exist yet (the old `web/widgets/client.js` opens the old engine's event stream on import, so it doesn't fit); until it does, `BittleTable.request` is the one place it will plug in.
+* `src` must be on the page's origin: the bearer token is never sent elsewhere. `BittleTable.request` is the one seam: web's `client.js` sets it to its own `request` once the element is defined, without either importing the other.
 * Within its budget of 500: about 450 lines of code, 560 with comments.
 
 ## shell
@@ -191,3 +191,19 @@ Where the plan was silent, the simplest thing that fits. Each can be changed.
 * Open reads only what resume needs: the last kernel state and event, the replies back to the last notes and the prompts they answer, what came after the last prompt (`List.After`), and the programs back to the last job before the last prompt. A watchdog program never runs across a prompt, since the kernel asks the model only while none runs. On 10 sessions of 2,000 turns Open takes 14 ms, against 820 ms to read every item.
 * A `Spec` without a `Model` or a `Runner` is refused, at start and at load.
 * With `Limits.Same` at 3 or less the stop comes first; the warning is for the third program only when the stop is later.
+
+## web
+
+* Over budget: 610 Go lines without comments and blank lines (web.go 299, events.go 190, output.go 121) against 350. The event hub (ids, the ring for Last-Event-ID, cutting off slow streams, starting over after `lost`) is about 130 of it, and the output stream, which must join a program's live parts to its file without a gap and stay bounded, about 100. client.js is 147 lines of 250; status.js is 77 more.
+* The old engine's package moved to `legacy/web` (`github.com/desx/bittle/legacy/web`) with its widgets, which it still embeds and serves at `widgets/`. An outside application that imported `github.com/desx/bittle/web` changes that import.
+* The lists are `web_name`, `web_folder` and `web_hidden`, named after the module so they can't meet another module's. The host's own `name` is the first name; `web_name` wins once set, and a session with neither is "Session N". web keeps them in memory, read from the record the first time a session is seen, and writes each with `Session.Append` under one lock, so memory and record agree.
+* No Spec in `web.Options`: `host.Start` asks `host.Options.Spec`, which `settings` will supply.
+* The event stream is web's one `Host.Subscribe`, numbered by web: ids are `epoch-seq`, the epoch new at each start and after `lost`, so an id from before a restart or a cut can't resume, and the stream opens with `resumed: false`. When host's events carry the record's version, the id can become that version and a stream that can't resume from the ring can be told what changed since; until then the client reads everything again.
+* `output` events are left out of the stream: they carry all of a program's output, and a UI follows that through the output endpoint. Event text is cut at 4 KB.
+* The heartbeat is a real `beat` event, not a comment, so a client can see it; client.js reconnects when nothing came for 2.5 beats. Each write has a deadline of two beats, so a dead peer ends its stream.
+* client.js reads the stream with fetch, not EventSource: it controls the backoff (half a second, doubling, at most 15 s, with jitter), sends Last-Event-ID itself, and sees an HTTP error such as guard's 401, which it shows through `connection`.
+* The base path is `<meta name="bittle-base">` or `setBase`, so a page with nothing inline can still say where web is mounted.
+* An ended program's output is read from the file its runner named, through `Options.Open` (default `os.Open`, and only a regular file). That is right for programs on this machine; a remote runner's file is at the far end, so an application with remote run contexts gives its own `Open`, or one that refuses. A running program's output comes from `Session.Output` wherever it runs; if the file can't be read here, the stream starts where the host is, and `X-Bittle-Offset` says so. `Session.Output`'s offset is approximate by what the program wrote while web began to follow it.
+* The output stream ends at the program's end (the `programs.P-1.end` event: host's `Event.Program` counts from 1 and the record's paths from 0), at `limit`, after 5 minutes, or when it falls 256 parts behind; the client asks again from where it got to. Each answer is bounded, so nothing is held whole.
+* Send to a broken session is refused with its error, since host would drop it with only a note.
+* The sessions list is built in memory for each page: fine for thousands of sessions, and the cost of reading every page again is a sort of N rows.
