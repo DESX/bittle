@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -176,7 +175,8 @@ func Open(o Options, ho host.Options) (*Settings, *host.Host, error) {
 	if o.Runner == nil {
 		o.Runner = Shell
 	}
-	s := &Settings{o: o, byName: map[string]*Setting{}, global: map[string]string{}, defaults: map[string]string{}, own: map[int]map[string]string{}}
+	s := &Settings{o: o, defs: make([]Setting, 0, len(o.Settings)), byName: map[string]*Setting{}, // byName points into defs, which never grows past this
+		global: map[string]string{}, defaults: map[string]string{}, own: map[int]map[string]string{}}
 	for _, d := range o.Settings {
 		b := slices.IndexFunc(builtIn, func(x Setting) bool { return x.Name == d.Name })
 		switch {
@@ -214,10 +214,11 @@ func Open(o Options, ho host.Options) (*Settings, *host.Host, error) {
 // longer valid, or of a setting no longer declared, is left out.
 func (s *Settings) load(file string, logf func(string, ...any)) error {
 	f, err := trak.Open(file)
-	if errors.Is(err, os.ErrNotExist) {
+	if err != nil {
+		// None yet, or the file's first lines were cut by a crash as it was
+		// made, which the host repairs; a file damaged anywhere else the
+		// host refuses too.
 		return nil
-	} else if err != nil {
-		return fmt.Errorf("settings: %w", err)
 	}
 	defer f.Close()
 	if f.Schema().Field("settings") == nil {
