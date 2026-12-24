@@ -33,8 +33,8 @@ func parse(reply, p string) (st start, problem string) {
 	}
 	body := strings.Join(lines[i:], "\n")
 	words, rest, sep, closed := command(body)
-	if closed && len(words) >= 2 && words[0] == p && (words[1] == "done" || words[1] == "blocked") &&
-		(sep == 0 || sep == '\n' || sep == ';') && blank(rest) {
+	if rest, ok := heredoc(words, rest); ok && closed && len(words) >= 2 && words[0] == p &&
+		(words[1] == "done" || words[1] == "blocked") && (sep == 0 || sep == '\n' || sep == ';') && blank(rest) {
 		return start{only: true}, ""
 	}
 	if len(words) < 2 || words[0] != p || words[1] != "start" {
@@ -71,6 +71,28 @@ func blank(text string) bool {
 		}
 	}
 	return true
+}
+
+// heredoc takes the body of a heredoc that words open off rest, the text
+// after their command. ok is false if the body has no end.
+func heredoc(words []string, rest string) (after string, ok bool) {
+	for i, w := range words {
+		if !strings.HasPrefix(w, "<<") || strings.HasPrefix(w, "<<<") {
+			continue
+		}
+		end := strings.TrimPrefix(w[2:], "-")
+		if end == "" && i+1 < len(words) {
+			end = words[i+1]
+		}
+		lines := strings.Split(rest, "\n")
+		for j, l := range lines {
+			if strings.TrimLeft(l, "\t") == end {
+				return strings.Join(lines[j+1:], "\n"), true
+			}
+		}
+		return "", false
+	}
+	return rest, true
 }
 
 // command splits the first command of src into words as bash would: quotes

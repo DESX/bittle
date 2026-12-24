@@ -6,7 +6,6 @@ package messaging
 
 import (
 	"fmt"
-	"io"
 	"strings"
 	"sync"
 
@@ -51,7 +50,7 @@ const prompt = `The user talks with you in a chat window. They read only your me
 The message tells the user in one line what this program does. It is read before the program runs, so write it plainly, without $ or $(...). LEVEL says how long the program may take: 1 up to %d s, 2 up to %d s, 3 up to %d s, 4 up to %d s. A program still running then is not stopped; you get a watchdog turn. A reply without the start call on its first line is not run, and you are told why.
 
 More messages:
-  {P} chat TEXT     a message to the user from the middle of a program; any number. With - as TEXT it is read from standard input.
+  {P} chat TEXT     a message to the user from the middle of a program; any number. A TEXT of - is read from standard input, such as a heredoc.
   {P} done TEXT     you are finished: TEXT is your last message, the result.
   {P} blocked TEXT  you can't go on without the user: TEXT is your question. The task ends with it, as with done.
 A reply that is only {P} done TEXT or {P} blocked TEXT needs no start call. To "how many files are here?" a whole reply would be:
@@ -111,7 +110,13 @@ func (m *state) started(s *host.Session, n int, kind, program string) {
 
 // event records the start message once its program is recorded, and done's
 // or blocked's text as the last message.
+// It runs for every event, pieces of replies and output too, so it returns
+// at once for those. done means STOP was asked for: the program may still run.
 func (m *state) event(e host.Event) {
+	end := strings.HasPrefix(e.Kind, "programs.") && strings.HasSuffix(e.Kind, ".end")
+	if e.Kind != "replies" && e.Kind != "programs" && e.Kind != "done" && !end {
+		return
+	}
 	k := key{e.Session, e.Program}
 	var kind, text string // a message to add
 	m.mu.Lock()
@@ -131,12 +136,12 @@ func (m *state) event(e host.Event) {
 			kind = "blocked"
 		}
 		delete(m.blocked, k)
-	case strings.HasPrefix(e.Kind, "programs.") && strings.HasSuffix(e.Kind, ".end"):
+	case end:
 		delete(m.programs, k)
 		delete(m.blocked, k)
 	}
 	m.mu.Unlock()
-	if strings.TrimSpace(text) != "" {
+	if text = strings.TrimRight(text, "\n"); strings.TrimSpace(text) != "" {
 		m.add(s, k, kind, text, false)
 	}
 }
@@ -153,19 +158,14 @@ func (m *state) add(s *host.Session, k key, kind, text string, watchdog bool) er
 	return s.Append("messages", Message{"agent", kind, text, k.program, p, watchdog})
 }
 
-// text is a command's TEXT: its words, or with - standard input.
-func text(c host.Call) string {
-	if len(c.Args) == 1 && c.Args[0] == "-" {
-		b, _ := io.ReadAll(io.LimitReader(c.Stdin, 1<<20))
-		return strings.TrimRight(string(b), "\n")
-	}
-	return strings.Join(c.Args, " ")
-}
+// text is a command's TEXT. shell gives standard input's text for an
+// argument that is -, as from a heredoc, so its last newline goes.
+func text(c host.Call) string { return strings.TrimRight(strings.Join(c.Args, " "), "\n") }
 
 func (m *state) chat(c host.Call) int {
 	t := text(c)
 	if strings.TrimSpace(t) == "" {
-		fmt.Fprintf(c.Out, "usage: %s chat TEXT, or %s chat - to read it from standard input\n", c.Session.Prefix(), c.Session.Prefix())
+		fmt.Fprintf(c.Out, "usage: %s chat TEXT\n", c.Session.Prefix())
 		return 2
 	}
 	m.mu.Lock()

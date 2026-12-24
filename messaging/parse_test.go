@@ -29,6 +29,8 @@ func TestParse(t *testing.T) {
 		{"done only, no text", "bittle done\n", 0, "", true, ""},
 		{"done with substitution", `bittle done There are $(ls | wc -l) files`, 0, "", true, ""},
 		{"blocked only", "# no more\nbittle blocked 'Which branch?';\n\n", 0, "", true, ""},
+		{"done from a heredoc", "bittle done - <<'END'\nTwo\nlines\nEND\n", 0, "", true, ""},
+		{"done from a heredoc, then more", "bittle done - <<END\nTwo\nEND\nls", 0, "", false, "must open with the start call"},
 		{"done and more", "bittle done ok\nls", 0, "", false, "must open with the start call"},
 		{"done in a pipe", "bittle done ok | tee x", 0, "", false, "must open with the start call"},
 		{"no start call", "ls -la", 0, "", false, `bittle start 1 "Looking at the build files"`},
