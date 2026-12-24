@@ -344,14 +344,11 @@ func (s *Session) load(v *trak.View) error {
 	if err != nil {
 		return err
 	}
-	// Only the last job and the last watchdog program before the prompt can
-	// have ended after it, or run still.
-	var job, dog bool
+	// Of the programs before the last prompt only the last job can have ended
+	// after it, or run still: the kernel asks the model only while no
+	// watchdog program runs.
 	row, programs, err := back(v, at+".programs", func(p item) bool {
-		if p.Created.Version <= sent {
-			job, dog = job || p.Kind == "job", dog || p.Kind != "job"
-		}
-		return !job || !dog
+		return p.Created.Version > sent || p.Kind != "job"
 	})
 	if err != nil {
 		return err
