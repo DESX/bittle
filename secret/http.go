@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"time"
 )
 
 //go:embed secret.js
@@ -15,7 +14,6 @@ var widget []byte
 // with the prefix stripped:
 //
 //	GET  /            the waiting questions, as JSON
-//	GET  /events      server-sent events: a question started or stopped waiting
 //	GET  /secret.js   the widget
 //	POST /answer?id=  the body, as it is, is the answer
 //	POST /accept?id=  trust the host key
@@ -30,8 +28,6 @@ func (s *Server) Handler() http.Handler {
 			case "", "/":
 				w.Header().Set("Content-Type", "application/json")
 				json.NewEncoder(w).Encode(s.Pending())
-			case "/events":
-				s.stream(w, r)
 			case "/secret.js":
 				w.Header().Set("Content-Type", "text/javascript")
 				w.Write(widget)
@@ -76,37 +72,4 @@ func (s *Server) Handler() http.Handler {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
-}
-
-func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
-	f, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "no streaming", http.StatusInternalServerError)
-		return
-	}
-	ch := make(chan Event, 16)
-	s.mu.Lock()
-	s.subs[ch] = true
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		delete(s.subs, ch)
-		s.mu.Unlock()
-	}()
-	w.Header().Set("Content-Type", "text/event-stream")
-	beat := time.NewTicker(15 * time.Second)
-	defer beat.Stop()
-	w.Write([]byte(": hello\n\n"))
-	for {
-		f.Flush()
-		select {
-		case e := <-ch:
-			b, _ := json.Marshal(e)
-			w.Write([]byte("data: " + string(b) + "\n\n"))
-		case <-beat.C:
-			w.Write([]byte(": beat\n\n"))
-		case <-r.Context().Done():
-			return
-		}
-	}
 }

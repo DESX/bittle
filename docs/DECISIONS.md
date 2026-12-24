@@ -95,3 +95,11 @@ Where the plan was silent, the simplest thing that fits. Each can be changed.
 * README.md names other tools because the task asks for that table. Rule 7 of the plan holds everywhere else.
 * The watchdog prompt ends with one example, `echo "It goes on."; bittle-ok`. Without it the 4B test model called `bittle-done` in watchdog turns (STATUS.md).
 * The system prompt's text on ending a task stays short. A longer one, when there was one command for both meanings, made the 14B test model kill jobs it should have left alone (STATUS.md).
+
+## secret
+
+* Over budget: about 600 Go lines with comments (500 without), against 350. ask.go's 249 had no host-key replacement (`AskReplaceKey`, `ChangedKey`, `SSHOptions`: 113), no peer check (61) and no HTTP side (75); what is left is ask.go's job with the fixes. Nothing seemed worth cutting.
+* A token serves one secret question, and before it at most one host-key question, since ssh asks about an unknown key and then for the password in one process. So a login that asks two secrets (a password, then a code) fails; `SSHOptions` sets `NumberOfPasswordPrompts=1` to match. A refusal, a cancel, a timeout (5 minutes) or `done` voids the token.
+* The answer is the raw body of `POST /answer?id=`, not JSON, so it lands in one byte slice that is zeroed after use. A POST needs `X-Bittle: 1`.
+* The widget imports nothing and asks for the list every second; web's new `client.js` doesn't exist yet. A page can call its `load()` on the events of `Options.Events`.
+* `AskReplaceKey` removes ssh-keygen's `known_hosts.old`, which holds the old key.

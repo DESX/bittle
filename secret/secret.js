@@ -15,18 +15,19 @@ const where = (t) => `${t.user}@${t.host}${t.port && t.port !== 22 ? ':' + t.por
 
 class BittleSecret extends HTMLElement {
   #shown = null;
-  #source = null;
+  #timer = null;
 
+  // It looks every second; a page can call load() at once on web's
+  // "a question is waiting" event.
   connectedCallback() {
     this.hidden = true;
     this.base = new URL(this.getAttribute('src') || 'api/secret/', document.baseURI);
-    this.#source = new EventSource(new URL('events', this.base));
-    this.#source.onmessage = () => this.#load();
-    this.#source.onopen = () => this.#load();
+    this.#timer = setInterval(() => this.load(), 1000);
+    this.load();
   }
 
   disconnectedCallback() {
-    this.#source?.close();
+    clearInterval(this.#timer);
     this.#clear();
   }
 
@@ -35,11 +36,11 @@ class BittleSecret extends HTMLElement {
     this.replaceChildren(); // the password box goes with its value
   }
 
-  async #load() {
+  async load() {
     try {
       const r = await fetch(this.base, { cache: 'no-store' });
       this.#show((await r.json())[0] || null);
-    } catch { /* the event stream calls again */ }
+    } catch { /* the next look tries again */ }
   }
 
   #show(q) {
@@ -97,7 +98,7 @@ class BittleSecret extends HTMLElement {
       await fetch(new URL(what + '?id=' + encodeURIComponent(id), this.base),
         { method: 'POST', headers: { 'X-Bittle': '1', 'Content-Type': 'text/plain' }, body, cache: 'no-store' });
     } catch { /* the question stays, or ended */ }
-    this.#load();
+    this.load();
   }
 }
 customElements.define('bittle-secret', BittleSecret);

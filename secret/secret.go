@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -84,10 +85,7 @@ type Target struct {
 }
 
 func (t Target) String() string {
-	s := t.User + "@" + t.Host
-	if t.Port != 0 && t.Port != 22 {
-		s += fmt.Sprintf(":%d", t.Port)
-	}
+	s := t.User + "@" + knownName(t)
 	if t.Purpose != "" {
 		s += " (" + t.Purpose + ")"
 	}
@@ -128,7 +126,7 @@ type Options struct {
 	Dir     string                           // where the socket's folder is made; "" is the temp dir
 	Timeout time.Duration                    // how long a question waits; 0 is 5 minutes
 	Logf    func(format string, args ...any) // never given a value
-	Events  func(Event)
+	Events  func(Event)                      // for web's event stream; the widget polls without it
 }
 
 type ticket struct {
@@ -151,7 +149,6 @@ type Server struct {
 	next    int
 	tickets map[string]*ticket
 	pending map[string]*Question
-	subs    map[chan Event]bool
 }
 
 // New listens on a unix socket, mode 0600, in a fresh folder of mode 0700.
@@ -171,7 +168,7 @@ func New(o Options) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{o: o, dir: dir, path: filepath.Join(dir, "s"), self: self,
-		tickets: map[string]*ticket{}, pending: map[string]*Question{}, subs: map[chan Event]bool{}}
+		tickets: map[string]*ticket{}, pending: map[string]*Question{}}
 	if len(s.path) > 100 {
 		err = fmt.Errorf("socket path too long for unix sockets: %s", s.path)
 	} else if s.ln, err = net.Listen("unix", s.path); err == nil {
@@ -345,7 +342,7 @@ func (s *Server) reply(id string, v []byte) bool {
 	}
 }
 
-// Pending lists the questions that wait for the person.
+// Pending lists the questions that wait for the person, oldest first.
 func (s *Server) Pending() []Question {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -353,6 +350,9 @@ func (s *Server) Pending() []Question {
 	for _, q := range s.pending {
 		out = append(out, *q)
 	}
+	sort.Slice(out, func(i, j int) bool {
+		return len(out[i].ID) < len(out[j].ID) || len(out[i].ID) == len(out[j].ID) && out[i].ID < out[j].ID
+	})
 	return out
 }
 
@@ -360,12 +360,4 @@ func (s *Server) tell(e Event) {
 	if s.o.Events != nil {
 		s.o.Events(e)
 	}
-	s.mu.Lock()
-	for ch := range s.subs {
-		select {
-		case ch <- e:
-		default: // a slow reader refetches the list anyway
-		}
-	}
-	s.mu.Unlock()
 }
