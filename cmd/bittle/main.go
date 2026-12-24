@@ -7,7 +7,7 @@ import (
 	"os"
 
 	"github.com/desx/bittle"
-	"github.com/desx/bittle/cli"
+	cli "github.com/desx/bittle/legacy/cli"
 )
 
 func main() {

@@ -1,4 +1,5 @@
-// Package cli is the command line. Most commands go to the running engine;
+// Package cli is the old engine's command line, kept for applications that
+// still run the engine. Most commands go to the running engine;
 // a few work on their own.
 package cli
 
