@@ -138,7 +138,8 @@ func TestHandler(t *testing.T) {
 	for _, c := range []struct {
 		query string
 		code  int
-	}{{"session=1", 200}, {"session=9", 404}, {"", 404}, {"session=1&lists=notes", 400}, {"session=x", 400}, {"session=1&q=a&turn=2", 400}} {
+	}{{"session=1", 200}, {"session=9", 404}, {"", 404}, {"session=1&lists=notes", 400}, {"session=x", 400}, {"session=1&q=a&turn=2", 400},
+		{"session=1&text=all", 200}, {"session=9&text=all", 404}, {"session=1&text=notes", 400}, {"session=1&text=all&last=x", 400}} {
 		r, err := http.Get(srv.URL + "/?" + c.query)
 		if err != nil {
 			t.Fatal(err)
@@ -177,6 +178,21 @@ func TestHandler(t *testing.T) {
 	}
 	if job["kind"] != "script" || job["program"] != 1.0 || job["how"] != "exit code 0" || !strings.HasSuffix(job["output"].(string), ":\nhi\n") {
 		t.Errorf("%v", job)
+	}
+
+	// text=KIND is the command's own lines.
+	var want bytes.Buffer
+	if _, err := Write(f, 1, Query{Kind: "user", Grep: "HELLO"}, &want); err != nil || want.Len() == 0 {
+		t.Fatal(err, want.String())
+	}
+	r, err = http.Get(srv.URL + "/?session=1&text=user&grep=HELLO")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(r.Body)
+	r.Body.Close()
+	if string(got) != want.String() || !strings.HasPrefix(r.Header.Get("Content-Type"), "text/plain") {
+		t.Errorf("text: %q, want %q", got, want.String())
 	}
 }
 

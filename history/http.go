@@ -1,6 +1,7 @@
 package history
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -70,10 +71,16 @@ var columns = []Column{{"turn", "Turn", "num"}, {"time", "Time", "time"}, {"kind
 //	                     waits up to S seconds (60 at most) for one
 //	q=TEXT               only items whose text or output holds TEXT, in
 //	                     any case, with offset and limit: it reads them all
+//	text=KIND            plain text instead, as `history KIND` prints it,
+//	                     with last=N, range=A:B, grep=TEXT and full=1
 func Handler(f *trak.File) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			http.Error(w, "GET only", http.StatusMethodNotAllowed)
+			return
+		}
+		if r.URL.Query().Has("text") {
+			text(w, f, r.URL.Query().Get)
 			return
 		}
 		p, err := serve(r.Context(), f, r.URL.Query().Get)
@@ -93,6 +100,44 @@ func Handler(f *trak.File) http.Handler {
 }
 
 var errAsk = errors.New("bad request")
+
+// text answers text=KIND with the command's lines, as they are read. Nothing
+// found is an empty answer.
+func text(w http.ResponseWriter, f *trak.File, get func(string) string) {
+	args := []string{get("text")}
+	for _, flag := range []string{"last", "range", "grep"} {
+		if v := get(flag); v != "" {
+			args = append(args, "--"+flag+"="+v)
+		}
+	}
+	if get("full") == "1" {
+		args = append(args, "--full")
+	}
+	q, _, err := parse(args)
+	n, nerr := strconv.Atoi(get("session"))
+	if err == nil && nerr != nil {
+		err = errors.New("session is not a number")
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if _, err := open(f, n); err != nil {
+		code := http.StatusInternalServerError
+		if errors.Is(err, errNoSession) {
+			code = http.StatusNotFound
+		}
+		http.Error(w, err.Error(), code)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	b := bufio.NewWriterSize(w, 16<<10)
+	if _, err := Write(f, n, q, b); err != nil {
+		fmt.Fprintf(b, "history: %v\n", err)
+	}
+	b.Flush()
+}
 
 // ask is a request's numbers.
 type ask struct {
