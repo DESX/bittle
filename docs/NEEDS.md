@@ -1,14 +1,10 @@
 # What Bittle needs from trak
 
-Nothing is open. trak 2.0 as described in its `docs/INTERFACE.md` covers what the engine uses: lists with removal, opening at any version or time, subscriptions, search, defaults in the schema, and `Bulk` for the generator.
+Nothing is open. trak at plateau-1 (`341c3cd`) covers what the host and the modules use: groups that survive a crash whole (`Together`), defaults left out of objects, `List.After`, waits and subscriptions.
 
-To look at when things run for the first time, since it was only read and compiled so far:
+## From the minimal harness, 2026-12-20
 
-* The cost of `Latest()`: the engine calls it often, several times in each turn.
-
-## From the minimal harness (kernel branch), 2026-12-20
-
-Nothing blocks. These made it longer than it had to be:
+Nothing blocks. These made it longer than it had to be; the first was answered since by trak's groups (`Together`), which `host` uses:
 
 * **No way to append several items as one.** An event and the state after it belong together, but a crash can fall between two appends. `Bulk` groups the writing, but as documented does not promise all or nothing. Recovery copes: 24 kills at different moments all came back.
 * **No flag type.** `enum(no, yes)` works. The kernel's state has nine of them.

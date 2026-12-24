@@ -2,6 +2,8 @@
 
 What the exhaustive check (`kernel/explore_test.go`) and the harness showed. `kernel.go` was not changed for any of it.
 
+Written while the minimal harness and the old engine were the kernel's hosts. Both are deleted; `host` is the one host now and keeps the harness's rules ([ARCHITECTURE.md](ARCHITECTURE.md), section 3.3), so "the harness" below is what `host` does today, and its commands are `bittle done`, `bittle ok`, `bittle kill`, `bittle watchdog` and `bittle post`.
+
 Checked with grace 2, silence 2, retry 1, watchdog default 3, minimum 1, maximum 5, watchdog program 3 (seconds), from the zero `Session`, under every event a host that keeps the contract can deliver. In the harness, `STOP` is `bittle-done` when a job calls it and `bittle-ok` when a watchdog program does; "calls stop" below means either. The three commands are delivered at any moment, also late ones from programs that have ended. A done event only comes if something is in flight, and a timeout only if its timer passed.
 
 ## 1. A message can be lost with a dropped watchdog inference
