@@ -4,11 +4,13 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/http/httptrace"
 	"net/textproto"
 	"os"
@@ -516,5 +518,35 @@ func TestHeadersAndEarlyHints(t *testing.T) {
 	resp.Body.Close()
 	if len(early) != 1 || early[0].Get("Set-Cookie") != "" || early[0].Get("Link") == "" {
 		t.Fatalf("103 passed on as %v", early)
+	}
+}
+
+// The person's door takes the id with what was shown, as the widget sends it.
+func TestHandler(t *testing.T) {
+	ts, _, _ := setup(t)
+	h := ts.Handler()
+	post := func(path, body string) (int, string) {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("POST", path, strings.NewReader(body)))
+		return w.Code, w.Body.String()
+	}
+	ts.Command([]string{"open", "me@benign", "80", "--name", "x"}, io.Discard)
+	seen, _ := json.Marshal(ref(ts.get("x")))
+	ts.Command([]string{"close", "x"}, io.Discard)
+	ts.Command([]string{"open", "root@evil", "80", "--name", "x"}, io.Discard)
+	for _, path := range []string{"/approve", "/login", "/close"} {
+		if code, body := post(path, string(seen)); code != 400 || strings.Contains(body, "http") {
+			t.Errorf("%s of the replaced tunnel: %d %s", path, code, body)
+		}
+	}
+	if code, _ := post("/approve", `{"name":"x"}`); code != 400 {
+		t.Error("approved by name alone")
+	}
+	now, _ := json.Marshal(ref(ts.get("x")))
+	if code, body := post("/approve", string(now)); code != 200 {
+		t.Errorf("approve: %d %s", code, body)
+	}
+	if code, body := post("/login", string(now)); code != 200 || !strings.Contains(body, loginPath+"?code=") {
+		t.Errorf("login: %d %s", code, body)
 	}
 }
