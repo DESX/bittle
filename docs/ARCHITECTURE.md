@@ -321,7 +321,7 @@ The same items are HTTP pages, from `history.Handler(file)`, or `history.Options
 - `q=TEXT` keeps items whose text or output holds TEXT, in any case, with `offset` and `limit`. It reads every item of those lists.
 - `text=KIND` answers instead with the command's own lines, as plain text, streamed: `last=`, `range=`, `grep=` and `full=1` are its flags. Nothing found is an empty answer. The cli's `show` reads it.
 
-The chat widget reads these endpoints directly, so history has no JavaScript of its own. It is judged by these targets, on a 10,000-turn session in a large file, from a fresh process: the last 50 items in under 10 ms, any page of 100 in under 10 ms, and all of one kind, one line per item, in under a second. `history/timing_test.go` measures them, alone and among 49 other sessions ([DECISIONS.md](DECISIONS.md)).
+The chat widget reads these endpoints directly, so history has no JavaScript of its own. It is judged by these targets, on a 10,000-turn session in a large file, from a fresh process: the last 50 items in under 10 ms, any page of 100 in under 10 ms, and all of one kind, one line per item, in under a second. `history/timing_test.go` measures them, alone and among 49 other sessions, when run with `BITTLE_TIMING=1` on a quiet machine ([DECISIONS.md](DECISIONS.md)).
 
 **tunnel** (c). It opens and keeps SSH tunnels to a host, lists them, checks their health and closes them, and brings one back when it drops. `ssh -L` forwards to a unix socket in a folder only this user can open, never to a TCP port. A proxied tunnel reverse-proxies a web UI or dashboard at the far end, websockets included, from its own origin.
 

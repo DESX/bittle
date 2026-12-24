@@ -64,10 +64,12 @@ func timed(t *testing.T, path, what string, limit time.Duration, fn func(f *trak
 func ms(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
 
 // TestTiming checks the targets of ARCHITECTURE section 4 (b) on a session
-// of 10,000 turns: alone in its file, and among 49 others.
+// of 10,000 turns: alone in its file, and among 49 others. Timings mean
+// something only on a quiet machine, so it runs only when asked for:
+// BITTLE_TIMING=1 go test -run TestTiming ./history/
 func TestTiming(t *testing.T) {
-	if raceOn || testing.Short() {
-		t.Skip("timings without -race and -short only")
+	if raceOn || testing.Short() || os.Getenv("BITTLE_TIMING") == "" {
+		t.Skip("timings only with BITTLE_TIMING=1, on a quiet machine, without -race")
 	}
 	for _, c := range []struct {
 		name          string

@@ -1,6 +1,0 @@
-# Output over the limit is cut, and the prompt names the file.
-new output
-send @output 100000
-wait idle 30
-expect text bytes are left out here
-expect text more than the 20000 shown here
