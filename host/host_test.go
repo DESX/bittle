@@ -295,11 +295,15 @@ func TestFailingModel(t *testing.T) {
 	})
 	s, _ := h.Start("one")
 	s.Send("user", "go")
-	time.Sleep(20 * time.Millisecond)
+	stopped := func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(notes) > 0 && strings.Contains(notes[len(notes)-1], "5 failed requests")
+	}
+	for end := time.Now().Add(5 * time.Second); !stopped() && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+	}
 	r.until(s, "idle")
-	mu.Lock()
-	defer mu.Unlock()
-	if len(notes) == 0 || !strings.Contains(notes[len(notes)-1], "5 failed requests") {
+	if !stopped() {
 		t.Errorf("notes: %q", notes)
 	}
 }

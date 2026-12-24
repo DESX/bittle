@@ -253,6 +253,7 @@ func TestDroppedReplyKeepsMessage(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("no third request")
 	}
+	waitFor(t, "the dropped reply's record", func() bool { return count(h, "replies") >= 2 })
 	l, _ := h.File().Latest().List("sessions.0.replies")
 	items, _ := trak.Items[item](l, 0, l.Len())
 	if len(items) < 2 || items[1].Use != "not_run" {
