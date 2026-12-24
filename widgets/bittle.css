@@ -65,7 +65,7 @@
 [data-state="waiting to retry"], [data-state=stopping] { --state: var(--bittle-approval); }
 :is([data-state=trouble], [data-state=timeout], [data-state=killed], [data-state=lost], [data-state=blocked], [data-state=refused],
   [data-state=rejected], [data-state=broken], [data-state=expired], [data-state=failing]) { --state: var(--bittle-trouble); }
-:is([data-state=login], [data-state=quota], [data-state=stopped]) { --state: var(--bittle-approval); }
+:is([data-state=login], [data-state="needs login"], [data-state=quota], [data-state=stopped]) { --state: var(--bittle-approval); }
 
 /* Tables. A row is var(--bittle-row) high, whatever it holds. */
 bittle-table { display: flex; flex-direction: column; min-height: 0; height: 100%; position: relative;
