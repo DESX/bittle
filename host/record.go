@@ -135,7 +135,9 @@ func (s *Session) record(use, text string) {
 		map[string]any{"prompt": s.prompts - 1, "use": use, "tokens": s.tokens, "text": text})
 }
 
-// Reading it back.
+// Reading it back. Open reads only what resume needs, whatever the size of
+// the record: the last kernel state, the conversation since the last notes,
+// what came after the last prompt, and the programs that may still run.
 
 type item struct {
 	Created  trak.Append `trak:",created"`
@@ -150,12 +152,55 @@ type item struct {
 	End      *trak.List
 }
 
-func list[T any](v *trak.View, path string) ([]T, error) {
+// last reads the last item of a list, if there is one.
+func last[T any](v *trak.View, path string) (x T, ok bool, err error) {
+	l, err := v.List(path)
+	if err != nil || l.Len() == 0 {
+		return x, false, err
+	}
+	xs, err := trak.Items[T](l, l.Len()-1, l.Len())
+	if err != nil || len(xs) == 0 {
+		return x, false, err
+	}
+	return xs[0], true, nil
+}
+
+// since reads the rows appended after version.
+func since[T any](v *trak.View, path string, version uint64) ([]T, error) {
 	l, err := v.List(path)
 	if err != nil {
 		return nil, err
 	}
-	return trak.Items[T](l, 0, l.Len())
+	lo, err := l.After(version)
+	if err != nil {
+		return nil, err
+	}
+	return trak.Items[T](l, lo, l.Len())
+}
+
+// back reads a list from its end, in pieces, until more says no; it returns
+// the row of the first item read and what was read, in order.
+func back[T any](v *trak.View, path string, more func(x T) bool) (uint64, []T, error) {
+	l, err := v.List(path)
+	if err != nil {
+		return 0, nil, err
+	}
+	hi := l.Len()
+	var got []T
+	for hi > 0 {
+		lo := hi - min(hi, 64)
+		xs, err := trak.Items[T](l, lo, hi)
+		if err != nil {
+			return 0, nil, err
+		}
+		for i := len(xs) - 1; i >= 0; i-- {
+			if !more(xs[i]) {
+				return lo + uint64(i), append(xs[i:], got...), nil
+			}
+		}
+		got, hi = append(xs, got...), lo
+	}
+	return 0, got, nil
 }
 
 // load builds the sessions again from the file.
@@ -185,12 +230,11 @@ func (s *Session) load(v *trak.View) error {
 		s.machine()
 		s.h.logf("session %d: %v", s.n, s.err)
 	}
-	states, err := list[kstate](v, at+".kernel")
+	k, ok, err := last[kstate](v, at+".kernel")
 	if err != nil {
 		return err
 	}
-	if len(states) > 0 {
-		k := states[len(states)-1]
+	if ok {
 		st := kernel.State{Aborted: k.Aborted, InferenceTimeout: k.InferenceTimeout, RetryPending: k.RetryPending,
 			OperationalRunning: k.OperationalRunning, OperationalStartTime: k.OperationalStartTime, OperationalTimeout: k.OperationalTimeout,
 			OutputWaiting: k.OutputWaiting, StopRequested: k.StopRequested, WatchdogRunning: k.WatchdogRunning,
@@ -204,44 +248,51 @@ func (s *Session) load(v *trak.View) error {
 		s.m.Restore(st)
 		s.seen = st
 	}
-	events, err := list[struct {
-		Now int
-	}](v, at+".events")
+	e, ok, err := last[struct{ Now int }](v, at+".events")
 	if err != nil {
 		return err
 	}
-	if len(events) > 0 {
-		s.h.base = max(s.h.base, events[len(events)-1].Now) // the clock never goes back
+	if ok {
+		s.h.base = max(s.h.base, e.Now) // the clock never goes back
 	}
 
 	// The conversation: answered prompts since the last notes.
-	prompts, err := list[item](v, at+".prompts")
+	_, replies, err := back(v, at+".replies", func(r item) bool { return r.Use != "notes" })
 	if err != nil {
 		return err
 	}
-	replies, err := list[item](v, at+".replies")
+	pl, err := v.List(at + ".prompts")
 	if err != nil {
 		return err
 	}
+	s.prompts = int(pl.Len())
+	first := max(s.prompts-1, 0) // the last prompt, and those the replies answer
+	for _, r := range replies {
+		first = min(first, max(r.Prompt, 0))
+	}
+	prompts, err := trak.Items[item](pl, uint64(first), pl.Len())
+	if err != nil {
+		return err
+	}
+	prompt := func(i int) item { return prompts[i-first] }
 	answered := -1
 	for _, r := range replies {
 		s.tokens = r.Tokens
-		if r.Prompt < 0 || r.Prompt >= len(prompts) {
+		if r.Prompt < first || r.Prompt >= s.prompts {
 			continue
 		}
 		switch r.Use {
 		case "run", "not_run", "refused":
-			s.history = append(s.history, Message{"user", prompts[r.Prompt].Text}, Message{"assistant", r.Text})
+			s.history = append(s.history, Message{"user", prompt(r.Prompt).Text}, Message{"assistant", r.Text})
 			answered, s.asked = r.Prompt, ""
 		case "notes":
-			answered, s.asked = r.Prompt, opening(r.Text, prompts[r.Prompt].Text)
+			answered, s.asked = r.Prompt, opening(r.Text, prompt(r.Prompt).Text)
 			s.history, s.tokens = nil, 0
 		}
 	}
-	s.prompts = len(prompts)
 	var sent uint64 // what came later is in no prompt yet
 	if s.prompts > 0 {
-		p := prompts[s.prompts-1]
+		p := prompt(s.prompts - 1)
 		sent = p.Created.Version
 		if answered < s.prompts-1 {
 			s.asked, s.waiting = p.Text, p.Messages
@@ -252,24 +303,21 @@ func (s *Session) load(v *trak.View) error {
 			}
 		}
 	}
-	err = s.h.file.Changes(sent, v.Version(), at+".events", func(a trak.Append) error {
-		kind, err := v.Text(a.Path + ".kind")
-		if kind == "ABORT" {
-			s.waiting = false
-		}
-		return err
-	})
+	events, err := since[struct{ Kind string }](v, at+".events", sent)
 	if err != nil {
 		return err
 	}
-	inbox, err := list[item](v, at+".inbox")
+	for _, e := range events {
+		if e.Kind == "ABORT" {
+			s.waiting = false
+		}
+	}
+	inbox, err := since[item](v, at+".inbox", sent)
 	if err != nil {
 		return err
 	}
 	for _, m := range inbox {
-		if m.Created.Version > sent {
-			s.inbox = append(s.inbox, m.Source+": "+strings.TrimLeft(indent(m.Text), " "))
-		}
+		s.inbox = append(s.inbox, m.Source+": "+strings.TrimLeft(indent(m.Text), " "))
 	}
 
 	// Notes and ends that no prompt has told yet, in their order; and the
@@ -283,23 +331,38 @@ func (s *Session) load(v *trak.View) error {
 	if err != nil {
 		return err
 	}
-	err = notes.Range(0, notes.Len(), func(_ uint64, x any) error {
+	lo, err := notes.After(sent)
+	if err != nil {
+		return err
+	}
+	err = notes.Range(lo, notes.Len(), func(_ uint64, x any) error {
 		leaf, _ := x.(trak.Leaf)
 		a, err := leaf.Created()
-		if a.Version > sent {
-			untold = append(untold, told{a.Version, leaf.String()})
-		}
+		untold = append(untold, told{a.Version, leaf.String()})
 		return err
 	})
 	if err != nil {
 		return err
 	}
-	programs, err := list[item](v, at+".programs")
+	// Only the last job and the last watchdog program before the prompt can
+	// have ended after it, or run still.
+	var job, dog bool
+	row, programs, err := back(v, at+".programs", func(p item) bool {
+		if p.Created.Version <= sent {
+			job, dog = job || p.Kind == "job", dog || p.Kind != "job"
+		}
+		return !job || !dog
+	})
 	if err != nil {
 		return err
 	}
-	s.programs = len(programs)
+	pg, err := v.List(at + ".programs")
+	if err != nil {
+		return err
+	}
+	s.programs = int(pg.Len())
 	for i, p := range programs {
+		n := int(row) + i + 1
 		files, err := trak.Items[string](p.Output, 0, p.Output.Len())
 		if err != nil {
 			return err
@@ -319,14 +382,14 @@ func (s *Session) load(v *trak.View) error {
 			return err
 		}
 		if len(ends) == 0 {
-			r := &program{n: i + 1, kind: p.Kind, file: file, began: s.seen.OperationalStartTime}
+			r := &program{n: n, kind: p.Kind, file: file, began: s.seen.OperationalStartTime}
 			if p.Kind == "job" {
 				s.job = r
 			} else {
 				s.dog = r
 			}
 		} else if e := ends[len(ends)-1]; e.Created.Version > sent {
-			untold = append(untold, told{e.Created.Version, result(p.Kind, i+1, e.How, e.Seconds, file, e.Tail, e.Bytes)})
+			untold = append(untold, told{e.Created.Version, result(p.Kind, n, e.How, e.Seconds, file, e.Tail, e.Bytes)})
 		}
 	}
 	sort.Slice(untold, func(i, j int) bool { return untold[i].version < untold[j].version })
