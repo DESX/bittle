@@ -28,7 +28,7 @@ Imports go only downward. `kernel` uses only the standard library. `host` import
 
 ### 3.1 kernel (417 lines: kernel.go 253, machine.go 164)
 
-`kernel.go` decides, for one session, what runs next: one `Session`, one `step(event, now)`, 12 events and 3 timers. `machine.go` exports it as `Machine`, with a `Driver` interface and its state for a restart. Nothing else is in this folder. The minimal harness that lived here moves out (section 6).
+`kernel.go` decides, for one session, what runs next: one `Session`, one `step(event, now)`, 12 events and 3 timers. `machine.go` exports it as `Machine`, with a `Driver` interface and its state for a restart. Nothing else is in this folder, besides their tests and the exhaustive check. The minimal harness that lived here is deleted: its host became `host`, its terminal `term`, and the rules its tests proved are `host`'s and `term`'s tests now (section 6).
 
 ### 3.2 host (budget 1,800)
 
@@ -274,7 +274,7 @@ Each module has a tiny example host under `examples/<module>/`. The example uses
 | `cli` | nothing: it talks to `web` over HTTP | 200 |
 | `table` | client.js | 500 JS |
 | `chat` | client.js | 600 JS + 150 CSS, and 120 JS for the compose box |
-| `term` | an application: host, shell, backend | 300 |
+| `term` | an application: host, shell, backend; messaging, to show the agent's messages | 300 |
 
 **shell.** It runs a session's programs where its run context says: on this machine, over SSH, in a container, in WSL, or through a chain of those. Its far end is one ordinary bash process, `runner.sh`, which needs nothing installed. Prefix commands from a program travel back over the same connection, so they work at the far end too, and their answers stream back in chunks. The full output stays in a file there. The runner kills a program whose output passes a limit (100 GB by default) or whose disk falls below a floor (10 GB free); it checks the disk at the far end, every few seconds. Each program's process group is kept in a file, so a restart kills what is left. Programs start with a clean environment: no API key and no token of the person's door, only what the application names. The SSH hops at the start of a chain each run on this machine as their own ssh, each the `ProxyCommand` (with `-W`) of the next, so each gets the application's own options (`Options.SSHOptions(hop)`, such as `secret`'s pinned host-key checks) and its own askpass (`Options.SSHEnv(hop, of)`, usually `secret.Env` for that hop), and every one of them can ask for a password or a host key. Hop n's ssh runs with `BITTLE_SSH_HOP=n`. An SSH hop after a container or WSL runs over there, in batch mode: it needs a key or an agent there. `shell.Local()` is the runner with no hops.
 
@@ -565,7 +565,18 @@ A page that fails or does not answer in time is tried again, later each time, an
 
 It is judged by these measures, at 10,000 turns in headless Chromium on this machine (`examples/chat/browser.mjs`): it opens showing the latest within 1 s; scrolling back keeps frames under 20 ms median and 50 ms at the 99th percentile; a jump anywhere, by the scrollbar, the turn box or a search result, shows its rows within 100 ms; and the row elements stay bounded. An optional notification when the session goes idle is not built yet.
 
-**term.** The minimal terminal harness, an application built from `host`, `shell` and `backend`. It reads lines, sends them as messages, prints the stream, and switches between sessions. It is mainly for trying real models.
+**term.** The minimal terminal harness, an application built from `host`, `shell` and `backend`, with `messaging` if asked. It reads lines, sends them as messages, prints the stream, and switches between sessions. It is mainly for trying real models. `term.Run(ctx, term.Options{In, Out, Host, File, Model, Dir, Messaging, Limits})` reads lines until `:quit`, the end of the input or ctx's end. Without a `Host` it opens one on `File`, every session asking `Model`, with programs on this machine starting in `Dir` and their files in `Dir/.bittle/<file's name>-N`; with one, it drives that host and leaves it open. Of the current session it prints each reply as it streams (`[reply]`), each program's output (`[program N]`) and end, the notes for the person (`[note]`) and for the model (`[to the model]`), `done`'s TEXT, the agent's messages (`agent: TEXT`, with messaging), and each state, a broken one with its error; of another session only that it went idle or broke. A line that does not start with `:` is a message to the current session. The commands, as `term.Help` says:
+
+| Command | Effect |
+|---|---|
+| `:new NAME` | start a session and switch to it |
+| `:ls` | the sessions, their states, and `*` at the current one |
+| `:go N` | switch to session N |
+| `:stop` | stop what the current session runs (`Session.Stop`) |
+| `:quit` | leave; so does the end of the input, once every session is idle, so a pipe works |
+| `::TEXT` | send `:TEXT` |
+
+`bittle term` runs it with the flags `-url` (an OpenAI-style endpoint, `http://127.0.0.1:11434/v1` by default), `-model`, `-key-env` or `-key-file` (never a key on the command line), `-file` (`.bittle/term.trak`), `-dir`, `-messaging` (on by default), `-max-tokens` and `-context`. Ctrl-C leaves, as `:quit` does; the host's close ends what still runs.
 
 The `bittle` command, in `cmd/bittle`, is an application like Sophie. `bittle term` runs `term`. `bittle serve` runs `web`, `guard`, `messaging`, `history`, `settings`, `connections`, `approve`, `secret`, `table` and `chat`. `bittle askpass` is `secret`'s helper.
 
@@ -589,7 +600,7 @@ The scenario rig and its scenarios go (section 6). What they checked is the host
 | Before | Lines | After |
 |---|---|---|
 | kernel/kernel.go, machine.go | 417 | kernel: 417, unchanged |
-| kernel/ minimal harness: harness, session, runtime, store, model, terminal | 1,938 | the host, built from its design, and `term` |
+| kernel/ minimal harness: harness, session, runtime, store, model, terminal; cmd/bittle-min | 1,950 | deleted: the host, built from its design, and `term`, 264 (317 with blank and comment lines), with `bittle term`'s flags 68 more |
 | engine loop: drive, loop, execute, session, compact, prompts | 2,139 | host |
 | engine.go, schema.go, commands.go | 1,628 | host, web, cli |
 | backends.go | 423 | connections |
