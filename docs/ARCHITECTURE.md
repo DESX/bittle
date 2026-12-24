@@ -166,7 +166,7 @@ func Open(o Options) (*Host, error)
 func (h *Host) Start(name string) (*Session, error)
 func (h *Host) Session(n int) *Session
 func (h *Host) Sessions() []*Session
-func (h *Host) File() *trak.Writer // for reading; a module appends only through Session.Append
+func (h *Host) File() *trak.Writer // for reading; a module appends only through Session.Append (settings' root list is the one exception, section 4)
 func (h *Host) Subscribe(fn func(Event)) (cancel func())
 func (h *Host) Close() error
 
@@ -266,7 +266,7 @@ Each module has a tiny example host under `examples/<module>/`. The example uses
 | `secret` | nothing | 350 + 120 JS |
 | `frame` | nothing | 80 JS |
 | `approve` | host: it is a `Gate` | 150 + 100 JS |
-| `settings` | host: it supplies `Spec` | 350 + 240 JS, with the new-session form |
+| `settings` | host: it supplies `Spec`; shell, for run contexts and the default runner | 350 + 240 JS, with the new-session form |
 | `connections` | host; backend, because a login becomes the headers its HTTP adapter sends | 550 + 200 JS |
 | `web` | host | 350 + 250 JS (client.js) |
 | `guard` | nothing | 120 |
@@ -347,10 +347,86 @@ Nothing is accepted silently. [SECURITY.md](SECURITY.md) says what this does not
 **settings.** Typed, named values kept in trak, in three scopes:
 
 - the defaults for new sessions;
-- each session's own;
+- each session's own, over the defaults;
 - the application's global ones.
 
-It supplies `host.Options.Spec`, built from those values with the `shell` and `backend` constructors that the application hands it: model, run context, limits and the rest. A change calls `Reconfigure`. Its widgets are the settings editor and the new-session form: name, folder and run context (its SSH, container and WSL hops), with the defaults filled in.
+A value of a session resolves as its own, else the defaults', else the declared default. The kinds are `string` (one line, at most 4096 bytes), `number` (within `Min` and `Max`, whole if `Integer`), `duration` (Go's form, such as `90s` or `1h30m`; bounds in seconds), `bool`, `enum` (one of `Choices`) and `context`, a run context: `local`, or hops joined by `>` as `shell.ParseContext` reads them (`ssh:me@box:22 > docker:dev > wsl:Ubuntu`). Each value is kept as its canonical text (`90s` becomes `1m30s`). A value is checked when it is set, and refused with a clear error if it is invalid, so `Spec` never meets one; the `model` setting is also checked by asking `Options.Model` for the name.
+
+The application declares the settings it wants: `settings.BuiltIn(names...)`, which it may change (a default, bounds, help, but not kind or scope), and its own. The built-ins, with their defaults:
+
+| Setting | Kind | Default | Goes to |
+|---|---|---|---|
+| `model` | string | the application's | `Options.Model(name)` |
+| `run_context` | context | `local` | the runner's hops |
+| `workdir` | string | `""`, the home directory | where programs start |
+| `compact_at` | number, -1 or more | 100000 | `Limits.Context` (-1: never) |
+| `max_tokens` | number, 0 or more | 0 | `Limits.MaxTokens` |
+| `shown` | number, 100 to 10,000,000 | 8000 | `Limits.Shown` |
+| `fails`, `same` | number | 5, 5 | `Limits.Fails`, `Limits.Same` |
+| `watchdog`, `watchdog_min`, `watchdog_max`, `watchdog_program` | duration | 1m, 5s, 30m, 20s | `Limits.Watchdog`, `WatchdogMin`, `WatchdogMax`, `Program` |
+| `silence`, `retry`, `grace` | duration | 2m, 10s, 5s | `Limits.Silence`, `Retry`, `Grace` |
+| `kill`, `start` | duration | 10s, 3m | `Limits.Kill`, `Limits.Start` |
+| `bash`, `ssh`, `docker`, `wsl` | string, global | `""`: found by name | `shell.Programs` |
+
+A built-in that is not declared keeps the host's default.
+
+```go
+type Kind string // String, Number, Duration, Bool, Enum, Context
+type Setting struct {
+	Name, Label string
+	Kind        Kind
+	Default     string // its text form; must be valid
+	Global      bool   // one value for the application; else a default each session may override
+	Min, Max    float64 // Number, Duration in seconds; Max 0: no bound
+	Integer     bool
+	Choices     []string
+	Help        string
+}
+type Options struct {
+	Settings []Setting
+	Model    func(name string) (host.Model, error)                         // such as (*connections.Connections).Model; quick: it runs on the loop
+	Runner   func(RunContext) func(host.RunnerConfig) (host.Runner, error) // nil: Shell; it only builds, on the loop
+}
+type RunContext struct {
+	Session  int
+	Hops     []shell.Hop
+	Workdir  string
+	Programs shell.Programs
+}
+type Values map[string]string // by name, resolved; Number, Duration, Bool, Hops read them
+
+func BuiltIn(names ...string) []Setting
+func Shell(c RunContext) func(host.RunnerConfig) (host.Runner, error) // shell.Runner, with .bittle/sN as the session's folder
+func Format(hops []shell.Hop) string                                 // a run context's text
+func Open(o Options, ho host.Options) (*Settings, *host.Host, error) // reads the values, then host.Open with Spec and the module added
+func (s *Settings) Spec(sess *host.Session) (host.Spec, error)
+func (s *Settings) Values(session int) Values // 0: a new session's
+func (s *Settings) Set(scope string, session int, name, value string) error // scope: global, defaults, session
+func (s *Settings) Reset(scope string, session int, name string) error
+func (s *Settings) Start(name string, values map[string]string) (*host.Session, error)
+func (s *Settings) Page(scope string, session int) (Page, error)
+func (s *Settings) Handler() http.Handler
+var Widgets embed.FS // settings.js, new-session.js
+```
+
+- **The record.** One root list, `settings`, of changes `{scope, session, name, value, reset}`; the latest wins. It is the one list a module appends to through `Host.File()` rather than `Session.Append`, because the defaults and the global values belong to no session and a broken session's own value must be fixable; its items have no host events. `Open` reads it before it opens the host, since the host asks `Spec` of every session as it opens, and keeps every value in memory from then on. A value the record holds that is no longer valid, or of a setting no longer declared, is left out with a log line.
+- **Spec** reads memory only: no I/O and no `Append`. It asks `Options.Model` for the `model` setting's connection and `Options.Runner` for a runner from the run context, `workdir` and the programs, and turns the rest into `Limits`.
+- **A change** reconfigures the sessions it reaches: a session's own value that session, a default every session that has none of its own, a global value every session. `Reconfigure` applies it as section 3.2 says: before the next prompt, the kernel's times after that step, the runner at the next job. A session whose `Spec` failed at load, such as for a model connection that is gone, is `broken`; a change that reaches it tries again and resumes it.
+- **Start** checks every value first, starts the session through `host.Start` and gives its first `Spec` the values, keeping as its own those that differ from the defaults.
+- `Set`, `Reset` and `Start` must not be called from a host hook.
+
+`Handler()` is mounted behind guard with `http.StripPrefix`, as `settings/` under web's mount, so the widgets reach both through `client.js`:
+
+| Endpoint | Answer |
+|---|---|
+| `GET values?scope=global\|defaults\|session&session=N` | `{scope, session, settings: [{name, label, kind, default, global, min, max, integer?, choices?, help?, value, own, base}]}`: `value` as it resolves in the scope, `own` if the scope sets it, `base` what it would be without: the defaults' value, or the declared default |
+| `POST set` `{scope, session?, name, value}` | that scope's page; 400 with the reason for a refused value |
+| `POST reset` `{scope, session?, name}` | that scope's page |
+| `POST start` `{name, values?}` | 201 and `{n, name}` |
+
+Every POST needs `X-Bittle: 1` and a body of at most 1 MiB; an error is `{"error": ...}`.
+
+The widgets, served by `widgets.Handler(web.Widgets, settings.Widgets)`, need nothing inline and write only text. `<bittle-settings scope="defaults|global|session" session="N">` is the editor: an input per kind (a checkbox, a select, the hops of a run context, a text input), each labelled and described by its help and its error; a value is sent when it is changed, a refused one keeps its text and is marked `aria-invalid` with the server's reason, and Reset takes the scope's own value away. `<bittle-new-session fields="model workdir">` is the form: name, folder, run context as hops (SSH with a port, container, WSL), and the settings it names, filled in from the defaults. It starts the session through `POST start`, then sets the folder through web's `POST sessions/N/move`, and fires `started`. The folder is web's `web_folder`, the sessions list's folder; settings writes no list of web's.
 
 **connections.** Named model connections, each with a state: ready, needs login, failing. It also holds login methods, which turn what a person types into the headers the HTTP adapter sends. Sophie's header, password and token methods move here (principle 3). A credential is held in memory only.
 
@@ -362,7 +438,7 @@ It supplies `host.Options.Spec`, built from those values with the `shell` and `b
 - a program's output, live while it runs and in ranges after;
 - `client.js`, `bittle.css` and the status widget.
 
-`web.Module()` goes in `host.Options.Modules`: it adds the lists `web_name`, `web_folder` and `web_hidden` to each session. `web.New(h, web.Options{Open, Beat})` is an `http.Handler`, mounted anywhere with `http.StripPrefix`; `web.Widgets` holds `client.js` and `status.js`, served beside `widgets/`. A new session's `Spec` comes from `host.Options.Spec` (later from `settings`), so web needs none. Its endpoints, under the mount:
+`web.Module()` goes in `host.Options.Modules`: it adds the lists `web_name`, `web_folder` and `web_hidden` to each session. `web.New(h, web.Options{Open, Beat})` is an `http.Handler`, mounted anywhere with `http.StripPrefix`; `web.Widgets` holds `client.js` and `status.js`, served beside `widgets/`. A new session's `Spec` comes from `host.Options.Spec`, which `settings` supplies, so web needs none. Its endpoints, under the mount:
 
 | Endpoint | Answer |
 |---|---|
