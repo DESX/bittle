@@ -39,8 +39,8 @@ func Module(o Options) host.Module {
 		Commands: map[string]func(host.Call) int{"history": func(c host.Call) int { return command(o, c) }}}
 }
 
-// Query is what `history` is asked for.
-type Query struct {
+// query is what `history` is asked for.
+type query struct {
 	Kind     string // user, agent, scripts, outputs, watchdog, compactions or all
 	From, To int    // turns, both included; 0: from the first, to the last
 	Last     int    // the last N turns, instead of From and To
@@ -68,7 +68,7 @@ func run(o Options, own int, args []string, out io.Writer) int {
 		return 1
 	}
 	w := bufio.NewWriterSize(out, 16<<10)
-	found, err := Write(o.File(), n, q, w)
+	found, err := write(o.File(), n, q, w)
 	if ferr := w.Flush(); err == nil {
 		err = ferr
 	}
@@ -85,7 +85,7 @@ func run(o Options, own int, args []string, out io.Writer) int {
 var kinds = []string{"user", "agent", "scripts", "outputs", "watchdog", "compactions", "all"}
 
 // parse reads KIND and the flags.
-func parse(args []string) (q Query, session int, err error) {
+func parse(args []string) (q query, session int, err error) {
 	if len(args) == 0 {
 		return q, 0, errors.New("which kind?")
 	}
@@ -176,7 +176,7 @@ type line struct {
 }
 
 // lines are what an item shows in a view; most show one line or none.
-func lines(view string, it Item, messages bool) []line {
+func lines(view string, it item, messages bool) []line {
 	want := func(k string) bool { return view == "all" || view == k }
 	one := func(kind, text string) []line { return []line{{it.Turn, it.Time, kind, text}} }
 	switch it.List {
@@ -226,7 +226,7 @@ func lines(view string, it Item, messages bool) []line {
 
 // output is what the record keeps of a program's output: its head and tail,
 // and the file that holds all of it.
-func output(it Item) string {
+func output(it item) string {
 	e := it.End
 	if e == nil {
 		return fmt.Sprintf("#%d has not ended; its output is in %s", it.Program, it.File)
@@ -246,28 +246,28 @@ func output(it Item) string {
 	return fmt.Sprintf("#%d %s, %d bytes, all in %s:\n%s", it.Program, e.How, e.Bytes, it.File, text)
 }
 
-// Width is how much of a text one line shows; --full shows all of it.
-const Width = 1000
+// width is how much of a text one line shows; --full shows all of it.
+const width = 1000
 
 // oneLine makes a text one line: each newline shows as ⏎.
 func oneLine(text string) string {
 	text = strings.NewReplacer("\r\n", "⏎", "\n", "⏎", "\r", "⏎").Replace(strings.TrimRight(text, "\r\n"))
-	if len(text) <= Width {
+	if len(text) <= width {
 		return text
 	}
-	cut := Width
+	cut := width
 	for cut > 0 && !utf8.RuneStart(text[cut]) {
 		cut--
 	}
 	return fmt.Sprintf("%s… (%d bytes more: --full shows all)", text[:cut], len(text)-cut)
 }
 
-// TimeFormat is how a line shows its time: UTC, to the second.
-const TimeFormat = "2006-01-02T15:04:05Z"
+// timeFormat is how a line shows its time: UTC, to the second.
+const timeFormat = "2006-01-02T15:04:05Z"
 
-// Write writes session n's items of one kind to w as the command prints
+// write writes session n's items of one kind to w as the command prints
 // them, as it reads them, and says how many it wrote.
-func Write(f *trak.File, n int, q Query, w io.Writer) (found int, err error) {
+func write(f *trak.File, n int, q query, w io.Writer) (found int, err error) {
 	s, err := open(f, n)
 	if err != nil {
 		return 0, err
@@ -291,13 +291,13 @@ func Write(f *trak.File, n int, q Query, w io.Writer) (found int, err error) {
 	}
 	grep := strings.ToLower(q.Grep)
 	messages := s.lists["messages"] != nil
-	err = merge(cs, func(it Item) (bool, error) {
+	err = merge(cs, func(it item) (bool, error) {
 		for _, l := range lines(q.Kind, it, messages) {
 			if grep != "" && !strings.Contains(strings.ToLower(l.text), grep) {
 				continue
 			}
 			found++
-			head := fmt.Sprintf("%d %s %s", l.turn, l.time.UTC().Format(TimeFormat), l.kind)
+			head := fmt.Sprintf("%d %s %s", l.turn, l.time.UTC().Format(timeFormat), l.kind)
 			if q.Full {
 				_, err = fmt.Fprintf(w, "=== %s\n%s\n", head, strings.TrimRight(l.text, "\n"))
 			} else {

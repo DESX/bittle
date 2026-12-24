@@ -286,7 +286,7 @@ func (s *session) page(p *Page, names []string, a ask) error {
 		// One row more than the page, to learn whether there is more.
 		cs = append(cs, &cursor{s: s, t: t, list: name, row: rows[i], hi: min(s.lists[name].Len(), rows[i]+a.limit+1)})
 	}
-	err = merge(cs, func(it Item) (bool, error) {
+	err = merge(cs, func(it item) (bool, error) {
 		if uint64(len(p.Rows)) == a.limit {
 			p.More = true
 			return false, nil
@@ -311,7 +311,7 @@ func (s *session) search(p *Page, names []string, q string, a ask) error {
 		for _, name := range names {
 			cs = append(cs, &cursor{s: s, t: t, list: name, hi: s.lists[name].Len()})
 		}
-		return merge(cs, func(it Item) (bool, error) {
+		return merge(cs, func(it item) (bool, error) {
 			if r := row(it); strings.Contains(strings.ToLower(r.Cells.Text), q) || strings.Contains(strings.ToLower(r.Cells.Output), q) {
 				fn(r)
 			}
@@ -354,7 +354,7 @@ func (s *session) search(p *Page, names []string, q string, a ask) error {
 }
 
 // row is an item as the handler shows it.
-func row(it Item) Row {
+func row(it item) Row {
 	c := Cells{Turn: it.Turn, Time: it.Time.UnixMilli(), Text: it.Text, Version: it.Version,
 		Source: it.Source, Use: it.Use, Program: it.Program, File: it.File}
 	switch it.List {
