@@ -70,7 +70,7 @@ A module adds new words. It can never take over one of these.
 
 The host has no messaging to a person, no settings, no login and no HTTP. It knows a person only as the source of messages.
 
-**Its interface**, in full. A module needs nothing else.
+**Its interface**, in full. A module needs nothing else. (Changed 2026-12-24 to match the code after its review: `Spec.Runner` takes a `RunnerConfig`, since a runner needs the prefix, the no-op words and the tail size as well as the commands; `Module.Types` and `Module.Words`, `Options.Now`, the "note" event, `Limits.Kill`, `Event.Program` and `Event.Prompt` for the chat and web, `Session.Output` for a running job's output, and `Session.Err` with the state `broken` were needed and are now written down.)
 
 ```go
 type Model interface {
@@ -92,7 +92,7 @@ type Runner interface {
 }
 type Job interface {
 	File() string                 // the full output, where the runner keeps it
-	Output(fn func(part []byte))  // live output, from now on; for a UI
+	Output(fn func(part []byte))  // live output, from now on
 	Size() int64                  // bytes written so far
 	Done() <-chan struct{}        // closed at the end, even if the run context is gone
 	Result() Result               // after Done
@@ -104,18 +104,27 @@ type Result struct {
 	Size       int64
 	Why        string // set if the runner ended it: "lost", or an output or disk limit
 }
-// Programs call commands; the runner hands them to this.
+// Programs call commands; the runner hands them to this. It may wait for the host's loop.
 type Commands func(program int, args []string, stdin io.Reader, out io.Writer) (code int)
+type RunnerConfig struct {
+	Session  int
+	Prefix   string   // the command programs call
+	Words    []string // words of it that do nothing, such as messaging's start
+	Tail     int      // bytes of each output's end to keep in Result
+	Commands Commands
+}
 
 type Module struct {
 	Name     string
 	Prompt   string // added to the system prompt
 	Root     string // trak fields this module adds to the root object
 	Session  string // trak fields it adds to each session
+	Types    string // trak object types its fields use
 	Check    func(s *Session, reply string) (problem string)  // operational replies only; "" lets it run
 	Started  func(s *Session, n int, kind, program string)    // a program was given to the runner
 	Commands map[string]func(c Call) (code int)               // new words only
 	Events   func(e Event)                                    // after each event is recorded
+	Words    []string // words that do nothing in bash, such as messaging's start
 }
 type Call struct {
 	Session  *Session
@@ -130,14 +139,24 @@ type Options struct {
 	File    string
 	Prefix  string
 	Modules []Module
-	Spec    func(s *Session) (Spec, error) // at start, at resume, and after Reconfigure
+	Spec    func(s *Session) (Spec, error) // at start, at load, and before the prompt after Reconfigure
 	Gate    Gate                           // nil: every program runs at once
 	Logf    func(format string, args ...any)
+	Now     func() time.Time               // the clock; tests may speed it up
 }
 type Spec struct {
 	Model  Model
-	Runner func(c Commands) (Runner, error)
-	Limits Limits // the kernel's times and the host's stops; zero values: defaults
+	Runner func(c RunnerConfig) (Runner, error) // called off the loop, when a program first needs it
+	Limits Limits // zero values: defaults
+}
+type Limits struct {
+	Grace, Silence, Retry                       time.Duration // the kernel's: 5 s, 120 s, 10 s
+	Watchdog, WatchdogMin, WatchdogMax, Program time.Duration // 60 s, 5 s, 30 min, 20 s
+	Context                                     int           // tokens before compaction: 100,000; <0 never
+	MaxTokens                                   int           // passed to the model; 0 none
+	Shown                                       int           // bytes of output the model is shown: 8000
+	Fails, Same                                 int           // the two guards: 5, 5
+	Kill                                        time.Duration // a killed request or program is reported ended after this: 10 s
 }
 // A Gate holds a program until it may run, such as for a person's approval.
 type Gate func(ctx context.Context, s *Session, program string) (run string, ok bool, err error)
@@ -156,16 +175,33 @@ func (s *Session) Send(from, text string) // from: "user" or a module's name
 func (s *Session) Stop()                  // kernel ABORT
 func (s *Session) SetWatchdog(seconds int)
 func (s *Session) Reconfigure()          // Spec is asked again before the next prompt
-func (s *Session) State() string         // idle, generating, running, watchdog, approval, waiting to retry, stopping
+func (s *Session) State() string         // idle, generating, running, watchdog, approval, waiting to retry, stopping, broken
+func (s *Session) Err() error            // why a broken session stopped
 func (s *Session) Append(list string, v any) error
+// Output follows a running program: file holds its output, offset bytes of
+// which the host has seen; fn gets each later part until cancel or the end.
+func (s *Session) Output(program int, fn func(part []byte)) (file string, offset int64, cancel func(), ok bool)
 
 type Event struct {
 	Session int
-	Kind    string // a record list ("prompts", "replies", ...), or "part", "output", "state", "done"
+	Kind    string // a record list ("prompts", "replies", "programs.N.end", ...), or "part", "output", "state", "done", "note", "lost"
 	Path    string // the record item, if there is one
-	Text    string // a reply's part, a program's output, done's TEXT
+	Text    string // a reply's part, a program's output, done's TEXT, the state, a note for the person
+	Program int    // on "output", "programs" and its lists: the program's number
+	Prompt  int    // on "part", "prompts" and "replies": the prompt the reply answers, from 1
 }
 ```
+
+**Threads.** The loop never waits for a model, a runner or a subscriber.
+
+- The host calls `Spec.Runner`, `Run`, `Kill` and `Close` off its loop and posts what they answer back to it. A program that is killed, or a runner that never answers, is reported ended after `Limits.Kill`.
+- A rule for any `Runner`: `Run`, `Kill` and `Close` must not wait for a command that a program has called, since a command may wait for the loop.
+- `Options.Spec`, `Check`, `Started` and `Events` run on the loop. They must be quick and must never wait. `Check` runs inside its event's record group, so it must not call `Session.Append`; `Started` and `Events` run after their group is written. A module's `Commands` and the `Gate` run on their own goroutines and may block.
+- Each subscriber has its own goroutine and a queue of 4096 events. A subscriber that falls that far behind is cut off: it gets one event of kind `lost` and no more, and it can subscribe again and read the record for what it missed.
+
+**Reconfigure** never acts in the middle of the kernel's step. The new `Spec` is asked for before the next prompt, also while a job runs: the model and the limits are the new ones from that prompt on, the kernel's own times from the event after it, and the runner from the next job, since a watchdog program must run where its job runs.
+
+**A broken session.** A session whose `Spec` fails when the file is opened is loaded as it was, but stopped: its state is `broken`, `Err` says why, and `Reconfigure` tries the `Spec` again and resumes it. A session whose record can't be written is stopped the same way, for good.
 
 An application picks a model and a runner for each session through `Spec`. The model comes from `backend` or the application's own code, the runner from `shell`. The host has no default for either.
 
@@ -175,21 +211,21 @@ An application picks a model and a runner for each session through `Spec`. The m
 |---|---|
 | `name` | its name, as it changes |
 | `events` | a kernel event, written before the kernel gets it |
-| `kernel` | the kernel's state after an event, if it changed; the last item is the current one |
+| `kernel` | the kernel's state after an event, if it changed, never for a piece of a reply; the last item is the current one. Its fields have defaults, so an item holds only what is set |
 | `inbox` | a message: its source and text |
 | `notes` | a line from the host to the model, such as "The user interrupted." |
 | `prompts` | what was new to the model, and the turn's kind |
 | `replies` | a reply, the prompt it answers, the context size, and its use: `run`, `not_run`, `refused`, `notes`, `dropped`, `failed` |
-| `programs` | a program, its kind, the file of its full output, and its end: how, code, seconds, bytes, and the bounded head and tail of its output |
+| `programs` | a program, its kind, the file of its full output once the runner has started it, and its end: how, code, seconds, bytes, and the bounded head and tail of its output |
 
-A module adds its own lists through `Module.Session` and `Module.Root`. The schema is written into the file, so `less` reads it. Appends that belong together go in one trak group, which survives a crash whole or not at all: a reply with its use, or a program's end with its event. The record never holds a secret, and the host keeps a known key out of everything it writes or shows.
+A module adds its own lists through `Module.Session` and `Module.Root`. The schema is written into the file, so `less` reads it. Appends that belong together go in one trak group, which survives a crash whole or not at all: everything one task of the loop writes, such as an event with what it caused and the kernel's state after it, a reply with its use, or a program's end with its event. Events are told only once their group is written. The record never holds a secret, and the host keeps a known key out of everything it writes or shows.
 
-**Resuming.** The last `kernel` item is the kernel's state. The conversation is the prompts whose replies were run, since the last notes. What was in flight is reported as over, in this order: the job, the watchdog program, then the request, as failed. A program can't be reattached. The runner kills what is left of the old one: `shell` keeps each program's process group in a file and kills those groups when it starts again. If the far end can't be reached, its programs may live on until it can, and the record says so.
+**Resuming.** Open reads only what this needs, whatever the size of the file. The last `kernel` item is the kernel's state. The conversation is the prompts whose replies were run, since the last notes. What was in flight is reported as over, in this order: the job, the watchdog program, then the request, as failed. A job that waited at the gate or was being started is told to the model as not run. A message that came while nothing was in flight is delivered again. A program can't be reattached. The runner kills what is left of the old one: `shell` keeps each program's process group in a file and kills those groups when it starts again. If the far end can't be reached, its programs may live on until it can, and the record says so.
 
 ### 3.3 Rules the host keeps, so the kernel's promise holds
 
-1. **Every kill is followed by its done, within a bounded time.** That holds for the request, the job and the watchdog program, whatever the far end does. If a model ignores its context, or an ssh connection hangs, the host gives up on it, ends it locally, and reports the done anyway. With all timers at zero after an `ABORT`, a missing done would leave the session unable to take any message.
-2. **The Gate runs after `RunOperational` returns,** with a context that `Stop` and `KillOperational` cancel. A cancelled or rejected program is reported as done, and the person's no is told to the model. While it waits, the session's state is `approval`. A look the kernel asks for meanwhile is answered by the host without the model: no watchdog program runs, the look ends at once with `STOP`, and the next look is armed. The kernel's loop is never blocked.
+1. **Every kill is followed by its done, within a bounded time.** That holds for the request, the job and the watchdog program, whatever the far end does. If a model ignores its context, or an ssh connection hangs, the host gives up on it after `Limits.Kill`, ends it locally, and reports the done anyway. Requests are numbered, so the late reply of one that was given up on is ignored. With all timers at zero after an `ABORT`, a missing done would leave the session unable to take any message.
+2. **The Gate runs after `RunOperational` returns,** with a context that `Stop` and `KillOperational` cancel. A cancelled or rejected program is reported as done, and the person's no is told to the model. While it waits, the session's state is `approval`. A look the kernel asks for meanwhile is answered by the host without the model: no watchdog program runs, the look ends at once with `STOP`, and the next look is armed. Meanwhile `InboxEmpty` says yes, so a message can't make the kernel ask for a look at once, again and again. When the gate lets the program run with a message waiting, the kernel gets `INBOX` again. The kernel's loop is never blocked.
 3. **A refusal is a program that did not run.** When a module's `Check` refuses a reply, the host gives it the problem as the program's output and reports `OperationalDone` at once. The model learns why in the next prompt. The request is never resent unchanged. Only operational replies are checked. A watchdog reply is always run, since its time is short and the kernel wants an answer.
 4. **Compaction is the kernel's.** After `NewContext` the context size is zero until a reply reports it, so `ContextFull` can't ask for a second compaction at once. A message that comes during a compaction waits and goes in the next prompt. A compaction is never stopped for it.
 5. **The defined stop.** A guard stops a session like the person's Stop: a note says why, then `ABORT`. The stop is shown to the person. Messages already waiting go to the model after it. Messages that went with failed requests were dropped with them, so the session goes idle, and a new message from the person clears the counters.
