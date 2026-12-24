@@ -23,6 +23,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -55,12 +56,13 @@ type Guard struct {
 
 	mu    sync.Mutex
 	links map[string]time.Time // one-time login codes and when they end
+	order []string             // the codes in the order they were made
 }
 
 func New(o Options) (*Guard, error) {
 	host, port, err := net.SplitHostPort(o.Addr)
-	if err != nil || host == "" || port == "" {
-		return nil, fmt.Errorf("guard: listen address %q: want host:port", o.Addr)
+	if err != nil || !goodHost(host) || !goodPort(port) {
+		return nil, fmt.Errorf("guard: address %q: want the host and port a browser uses, such as 127.0.0.1:7717", o.Addr)
 	}
 	if o.Token == "" && o.File != "" {
 		// The same token after a restart, so open pages and the cli go on.
@@ -94,6 +96,19 @@ func New(o Options) (*Guard, error) {
 	return g, nil
 }
 
+// goodHost is a name or address a browser can be sent to: not a wildcard.
+func goodHost(h string) bool {
+	if ip := net.ParseIP(h); ip != nil {
+		return !ip.IsUnspecified()
+	}
+	return h != "" && strings.Trim(strings.ToLower(h), "abcdefghijklmnopqrstuvwxyz0123456789.-") == ""
+}
+
+func goodPort(p string) bool {
+	n, err := strconv.Atoi(p)
+	return err == nil && n > 0 && n < 65536 && p == strconv.Itoa(n)
+}
+
 func valid(t string) bool {
 	return len(t) >= 22 && strings.Trim(t, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") == ""
 }
@@ -111,23 +126,23 @@ func random() string {
 // worth nothing.
 func (g *Guard) URL() string {
 	code := random()
-	now := time.Now()
+	now := time.Now().Round(0) // wall clock: a suspended machine's sleep counts
 	g.mu.Lock()
-	for c, end := range g.links {
-		if now.After(end) {
+	kept := g.order[:0]
+	for _, c := range g.order {
+		if end, ok := g.links[c]; ok && now.Before(end) {
+			kept = append(kept, c)
+		} else {
 			delete(g.links, c)
 		}
 	}
-	for len(g.links) >= maxLinks {
-		var oldest string
-		for c, end := range g.links {
-			if oldest == "" || end.Before(g.links[oldest]) {
-				oldest = c
-			}
-		}
-		delete(g.links, oldest)
+	g.order = kept
+	for len(g.order) >= maxLinks {
+		delete(g.links, g.order[0])
+		g.order = g.order[1:]
 	}
 	g.links[code] = now.Add(LinkLife)
+	g.order = append(g.order, code)
 	g.mu.Unlock()
 	return "http://" + g.addr + LoginPath + "?code=" + code
 }
@@ -137,8 +152,8 @@ func (g *Guard) use(code string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	end, ok := g.links[code]
-	delete(g.links, code)
-	return ok && code != "" && time.Now().Before(end)
+	delete(g.links, code) // its place in order goes at the next URL
+	return ok && code != "" && time.Now().Round(0).Before(end)
 }
 
 func (g *Guard) Wrap(next http.Handler) http.Handler {
@@ -177,7 +192,11 @@ func (g *Guard) Wrap(next http.Handler) http.Handler {
 			}
 			// Host-only (no Domain), so a.localhost never gets it.
 			http.SetCookie(w, &http.Cookie{Name: g.cookie, Value: g.token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
-			http.Redirect(w, r, "/", http.StatusSeeOther)
+			// A page, not a redirect: after a link from another site, a
+			// redirect's next request still counts as cross-site and goes
+			// without the Strict cookie. A refresh from this page is same-origin.
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			fmt.Fprint(w, `<!doctype html><meta http-equiv="refresh" content="0;url=/"><title>Logged in</title><a href="/">Go on</a>`)
 			return
 		}
 		if !bearer && !g.cookieMatches(r) {
@@ -270,13 +289,10 @@ func (g *Guard) TokenFile(path string) error {
 	return err
 }
 
-// ReadTokenFile reads back what TokenFile wrote. On Unix it refuses a file
-// that another user owns or that others may read.
+// ReadTokenFile reads back what TokenFile wrote. On Unix it refuses a file,
+// or a folder, that another user owns or that others may change, and a link.
 func ReadTokenFile(path string) (addr, token string, err error) {
-	if err := private(path); err != nil {
-		return "", "", err
-	}
-	b, err := os.ReadFile(path)
+	b, err := readPrivate(path)
 	if err != nil {
 		return "", "", err
 	}

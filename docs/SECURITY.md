@@ -31,6 +31,9 @@ Guard has had a hostile review (2026-12-24); its findings are fixed or listed he
 - **Browsers without `Sec-Fetch-Site`** (older ones). There, a same-site tunnel page could load the application's pages as images or scripts with the cookie; `Cross-Origin-Resource-Policy` blocks the answers in browsers that know it.
 - **Windows file modes.** The token file's mode means nothing on Windows; the folder's access list, normally the user's own profile, is what keeps it private. On Unix the cli refuses a token file that is not the user's own, private, regular file.
 - **A login link that is read before it is used**, such as from the terminal's scrollback. It is good until used or for 24 hours.
+- **Whoever holds the token can make login links.** `LinkPath` gives a new link to a POST with the bearer token; anything that can read the token file can therefore log a browser in, which it could do with the token anyway.
+- **Another local user logging the person out.** A page on another port of the same host can set a cookie of guard's name and so overwrite the person's; the person then needs a new login link. Only a host name of the application's own would stop this.
+- **`Options.CSP` can loosen the page.** Guard's own `frame-src`, `frame-ancestors`, `object-src`, `base-uri` and `form-action` come first and win, but a `script-src` or `style-src` the application appends replaces the `default-src 'self'` fallback for scripts or styles. An application should append only what it needs, such as `style-src 'self' 'unsafe-inline'`.
 
 ## secret
 

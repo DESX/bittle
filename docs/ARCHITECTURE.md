@@ -287,7 +287,7 @@ It supplies `host.Options.Spec`, built from those values with the `shell` and `b
 
 `web.Options.Spec` comes from `settings`. It decides nothing about who may reach it.
 
-**guard.** Who may reach an application's HTTP: a token always, on loopback too, since the agent's own programs can reach loopback. It also checks the Host and the exact Origin against DNS rebinding. It sends the whole set of security headers, CSP included, with `frame-ancestors 'none'`. Its `frame-src` lists the origins of a function the application passes in, usually `tunnel`'s list, so an application never writes an origin itself and guard needs no import. Sophie's guard moves here (principle 3).
+**guard.** Who may reach an application's HTTP: a token always, on loopback too, since the agent's own programs can reach loopback. The person gets in through a one-time login link the application prints, which sets the token as a cookie. The cli sends the token as a bearer token, read from a token file only this user can read, and can ask for a new login link. The token may be kept across restarts in that file. It also refuses cross-site and same-site requests, and checks the Host and the exact Origin against DNS rebinding. It sends the whole set of security headers, CSP included, with `frame-ancestors 'none'`. Its `frame-src` lists the origins of a function the application passes in, usually `tunnel`'s list, so an application never writes an origin itself and guard needs no import. Sophie's guard moves here (principle 3).
 
 **cli.** The `bittle` command line as a client of a running `web`: start, send, list, show and stop. Sophie uses it for its own command line. It finds the server and its token in a file only this user can read.
 
