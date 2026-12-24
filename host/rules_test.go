@@ -540,3 +540,38 @@ func TestRunnerThatNeverAnswers(t *testing.T) {
 		t.Errorf("state %s", s.State())
 	}
 }
+
+// A job that ends while the host closes: its end is not recorded without
+// the kernel's event, so the next Open tells the model one thing, that the
+// job was lost, and not also that it ended and was not run.
+func TestEndDuringClose(t *testing.T) {
+	r := newRig(t, "while [ ! -e go ]; do sleep 0.01; done") // no output: the end is the one task it posts
+	h := r.open()
+	s, _ := h.Start("one")
+	s.Send("user", "go")
+	waitFor(t, "the running job", func() bool { return count(h, "programs.0.output") == 1 })
+	queued := func(n int) func() bool {
+		return func() bool { h.mu.Lock(); defer h.mu.Unlock(); return len(h.queue) == n }
+	}
+	hold, held := make(chan struct{}), make(chan struct{})
+	h.post(func() { close(held); <-hold })
+	<-held
+	closed := make(chan struct{})
+	go func() { h.Close(); close(closed) }()
+	waitFor(t, "Close's task", queued(1))
+	os.WriteFile(filepath.Join(r.dir, "go"), nil, 0o600)
+	waitFor(t, "the end's task", queued(2))
+	close(hold)
+	<-closed
+	if n := count(h, "programs.0.end"); n != 0 {
+		t.Errorf("%d ends recorded after the close", n)
+	}
+	r.model = &script{replies: []string{"echo back; bittle done"}}
+	h = r.open()
+	defer h.Close()
+	waitFor(t, "a request", func() bool { return r.model.count() == 1 })
+	p := lastText(r.model.last())
+	if !strings.Contains(p, "lost") || strings.Contains(p, "not run") {
+		t.Errorf("prompt: %q", p)
+	}
+}

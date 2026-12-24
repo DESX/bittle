@@ -78,10 +78,15 @@ func (s *Session) current(p *program) bool { return p != nil && (s.job == p || s
 func (s *Session) started(p *program, job Job, err error) {
 	p.wait.Stop()
 	switch {
+	case s.err != nil: // closed or broken: the record takes nothing more
+		if job != nil {
+			go job.Kill()
+		}
+		return
 	case err != nil:
 		s.ended(p, Result{Why: "it could not start: " + err.Error()})
 		return
-	case !s.current(p) || s.err != nil:
+	case !s.current(p):
 		go job.Kill() // ended meanwhile, and already reported
 		return
 	}
@@ -136,9 +141,11 @@ func (s *Session) kill(p *program) {
 	})
 }
 
-// ended reports a program's end to the kernel, once.
+// ended reports a program's end to the kernel, once. A closed or broken
+// session records no end: its kernel could not take the event, and the next
+// Open reports the program as lost.
 func (s *Session) ended(p *program, r Result) {
-	if !s.current(p) {
+	if !s.current(p) || s.err != nil {
 		return
 	}
 	s.mu.Lock()

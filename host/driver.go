@@ -171,8 +171,8 @@ func (d driver) RunOperational(text string) {
 	go func() {
 		run, ok, err := s.h.o.Gate(ctx, s, text)
 		s.h.post(func() {
-			if s.job != waiting {
-				return // stopped meanwhile, and already reported
+			if s.job != waiting || s.err != nil {
+				return // stopped meanwhile, and already reported; or closed
 			}
 			s.gate = nil
 			cancel()

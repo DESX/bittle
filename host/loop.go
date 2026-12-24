@@ -233,6 +233,9 @@ func (h *Host) unrecorded(err error) {
 // append records one item, in the task's group, and tells of it once the
 // group is written. e names the session, the list and the numbers to tell.
 func (h *Host) append(e Event, v any) string {
+	if e.Session <= len(h.sessions) && h.sessions[e.Session-1].err != nil {
+		return "" // closed or broken: its record must stay as its kernel last saw it
+	}
 	list := fmt.Sprintf("sessions.%d.%s", e.Session-1, e.Kind)
 	if h.g == nil { // a quick task should not append; if one does, it goes alone
 		a, err := h.file.Append(list, v)
