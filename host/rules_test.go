@@ -583,3 +583,33 @@ func TestEndDuringClose(t *testing.T) {
 		t.Errorf("prompt: %q", p)
 	}
 }
+
+// Output while the loop is behind waits as one task per program, and its
+// events still hold all of it, in order.
+func TestOutputCoalesced(t *testing.T) {
+	r := newRig(t, "while [ ! -e go ]; do sleep 0.01; done; for i in $(seq 1 3000); do echo $i; done; touch printed; bittle done")
+	h := r.open()
+	defer h.Close()
+	ev := listen(h)
+	s, _ := h.Start("one")
+	s.Send("user", "go")
+	waitFor(t, "the running job", func() bool { return count(h, "programs.0.output") == 1 })
+	hold, held := make(chan struct{}), make(chan struct{})
+	h.post(func() { close(held); <-hold })
+	<-held
+	os.WriteFile(filepath.Join(r.dir, "go"), nil, 0o600)
+	waitFor(t, "the output", func() bool { _, err := os.Stat(filepath.Join(r.dir, "printed")); return err == nil })
+	h.mu.Lock()
+	queued := len(h.queue)
+	h.mu.Unlock()
+	close(hold)
+	if queued > 2 {
+		t.Errorf("%d tasks queued for the output", queued)
+	}
+	r.until(s, "idle")
+	var want strings.Builder
+	for i := 1; i <= 3000; i++ {
+		fmt.Fprintf(&want, "%d\n", i)
+	}
+	waitFor(t, "every output event", func() bool { return strings.Join(ev.texts("output"), "") == want.String() })
+}

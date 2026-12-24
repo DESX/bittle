@@ -142,6 +142,8 @@ func (h *Host) call(f func()) error {
 
 func (h *Host) loop() {
 	defer close(h.stopped)
+	timer := time.NewTimer(time.Hour) // one timer, reused: an unstopped time.After lives until it fires
+	defer timer.Stop()
 	for {
 		h.mu.Lock()
 		q, closed := h.queue, h.closed
@@ -168,9 +170,16 @@ func (h *Host) loop() {
 				next = t
 			}
 		}
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
 		var due <-chan time.Time
 		if next != 0 {
-			due = time.After(time.Duration(next-h.now()+1) * time.Millisecond)
+			timer.Reset(time.Duration(next-h.now()+1) * time.Millisecond)
+			due = timer.C
 		}
 		select {
 		case <-h.wake:

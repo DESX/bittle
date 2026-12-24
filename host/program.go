@@ -24,7 +24,13 @@ type program struct {
 	size    int64      // bytes of output the host has seen
 	fans    map[int]func([]byte)
 	nextFan int
+	unsent  []byte // output for the next "output" event, which is posted
+	posted  bool
 }
+
+// unsentCap bounds the output a program's next "output" event holds while
+// the loop is behind; what comes beyond it is in the file and in Output.
+const unsentCap = 1 << 20
 
 // start records a program and gives it to the runner, off the loop; started
 // follows it from there.
@@ -105,12 +111,24 @@ func (s *Session) started(p *program, job Job, err error) {
 		for _, fn := range p.fans {
 			fans = append(fans, fn)
 		}
+		// The parts the loop has not taken yet go in one event: one task
+		// per program waits in the queue, however fast the output comes.
+		p.unsent = append(p.unsent, part[:min(len(part), unsentCap-len(p.unsent))]...)
+		post := !p.posted
+		p.posted = true
 		p.mu.Unlock()
 		for _, fn := range fans {
 			fn(part)
 		}
-		text := string(part)
-		s.h.postQuick(func() { s.h.emit(Event{Session: s.n, Kind: "output", Text: text, Program: p.n}) })
+		if post {
+			s.h.postQuick(func() {
+				p.mu.Lock()
+				text := string(p.unsent)
+				p.unsent, p.posted = nil, false
+				p.mu.Unlock()
+				s.h.emit(Event{Session: s.n, Kind: "output", Text: text, Program: p.n})
+			})
+		}
 	})
 	s.mu.Lock()
 	s.live[p.n] = p
