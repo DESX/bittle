@@ -70,7 +70,7 @@ A module adds new words. It can never take over one of these.
 
 The host has no messaging to a person, no settings, no login and no HTTP. It knows a person only as the source of messages.
 
-**Its interface**, in full. A module needs nothing else. (Changed 2026-12-24 to match the code after its review: `Spec.Runner` takes a `RunnerConfig`, since a runner needs the prefix, the no-op words and the tail size as well as the commands; `Module.Types` and `Module.Words`, `Options.Now`, the "note" event, `Limits.Kill`, `Event.Program` and `Event.Prompt` for the chat and web, `Session.Output` for a running job's output, and `Session.Err` with the state `broken` were needed and are now written down. `Session.Prefix` and `Session.Done` came with messaging, whose `Check` needs the prefix and whose `blocked` ends a task as `done` does.)
+**Its interface**, in full. A module needs nothing else. (Changed 2026-12-24 to match the code after its review: `Spec.Runner` takes a `RunnerConfig`, since a runner needs the prefix, the no-op words and the tail size as well as the commands; `Module.Types` and `Module.Words`, `Options.Now`, the "note" event, `Limits.Kill`, `Event.Program` and `Event.Prompt` for the chat and web, `Session.Output` for a running job's output, and `Session.Err` with the state `broken` were needed and are now written down. `Session.Prefix` and `Session.Done` came with messaging, whose `Check` needs the prefix and whose `blocked` ends a task as `done` does. Added in the host's second review: `Limits.Start`, for a runner that never starts a program, and `Event.Version`, so a UI that got `lost` reads the record from where it was.)
 
 ```go
 type Model interface {
@@ -157,6 +157,7 @@ type Limits struct {
 	Shown                                       int           // bytes of output the model is shown: 8000
 	Fails, Same                                 int           // the two guards: 5, 5
 	Kill                                        time.Duration // a killed request or program is reported ended after this: 10 s
+	Start                                       time.Duration // a program the runner has not started after this is reported lost: 3 min
 }
 // A Gate holds a program until it may run, such as for a person's approval.
 type Gate func(ctx context.Context, s *Session, program string) (run string, ok bool, err error)
@@ -171,15 +172,16 @@ func (h *Host) Close() error
 
 func (s *Session) Number() int
 func (s *Session) Path() string // "sessions.N" in the record
-func (s *Session) Send(from, text string) // from: "user" or a module's name
+func (s *Session) Send(from, text string) // from: "user" or a module's name; a broken session drops it with a note, unrecorded
+
 func (s *Session) Stop()                  // kernel ABORT
-func (s *Session) SetWatchdog(seconds int)
+func (s *Session) SetWatchdog(seconds int) // only while a job runs; otherwise nothing
 func (s *Session) Prefix() string          // the command programs call
 func (s *Session) Done(program int, text string) error // the host's done, for a module's word such as messaging's blocked; from Commands only
 func (s *Session) Reconfigure()          // Spec is asked again before the next prompt
 func (s *Session) State() string         // idle, generating, running, watchdog, approval, waiting to retry, stopping, broken
 func (s *Session) Err() error            // why a broken session stopped
-func (s *Session) Append(list string, v any) error
+func (s *Session) Append(list string, v any) error // from a hook: in the hook's record group, its event in order; elsewhere: written at once, its event later
 // Output follows a running program: file holds its output, offset bytes of
 // which the host has seen; fn gets each later part until cancel or the end.
 func (s *Session) Output(program int, fn func(part []byte)) (file string, offset int64, cancel func(), ok bool)
@@ -189,21 +191,29 @@ type Event struct {
 	Kind    string // a record list ("prompts", "replies", "programs.N.end", ...), or "part", "output", "state", "done", "note", "lost"
 	Path    string // the record item, if there is one
 	Text    string // a reply's part, a program's output, done's TEXT, the state, a note for the person
-	Program int    // on "output", "programs" and its lists: the program's number
+	Program int    // on "output", "done", "programs" and its lists: the program's number, from 1
 	Prompt  int    // on "part", "prompts" and "replies": the prompt the reply answers, from 1
+	Version uint64 // the record's version as far as events have told it; never goes down
 }
 ```
 
+**Events, precisely.**
+
+- Numbers count from 1 and the record's paths from 0: `Program` n is the item `programs.(n-1)`, `Prompt` n is `prompts.(n-1)`, and the replies to it have `prompt` n-1.
+- `done` means the program asked for STOP: the session waits for the user once the program ends. The program may still run; its end is `programs.N.end`.
+- `output` holds the parts of a program's output that came since the last one: while the loop is behind, one task per program waits, and its event holds what came meanwhile, up to 1 MiB; the file and `Session.Output` have it all. `Session.Output`'s offset is approximate, by what the program wrote while it began to follow.
+- `Version` is trak's version: every record item up to it has had its event, this one or one before. A subscriber that got `lost` subscribes again and reads each list after its last `Version` (`List.After`); it may read items it was already told of. An item that `Session.Append` writes off the loop holds `Version` below it until its own event is told, which may come after events of later items.
+
 **Threads.** The loop never waits for a model, a runner or a subscriber.
 
-- The host calls `Spec.Runner`, `Run`, `Kill` and `Close` off its loop and posts what they answer back to it. A program that is killed, or a runner that never answers, is reported ended after `Limits.Kill`.
+- The host calls `Spec.Runner`, `Run`, `Kill` and `Close` off its loop and posts what they answer back to it. A program that is killed is reported ended after `Limits.Kill`. A program that the runner has not started after `Limits.Start` (3 min: an SSH dial, with a password a person types, can take 2) is reported ended as lost; a job the runner starts later is killed.
 - A rule for any `Runner`: `Run`, `Kill` and `Close` must not wait for a command that a program has called, since a command may wait for the loop.
-- `Options.Spec`, `Check`, `Started` and `Events` run on the loop. They must be quick and must never wait. `Check` runs inside its event's record group, so it must not call `Session.Append`; `Started` and `Events` run after their group is written. A module's `Commands` and the `Gate` run on their own goroutines and may block.
+- `Options.Spec`, `Check`, `Started` and `Events` run on the loop. They must be quick and must never wait. `Events` runs for every event, each piece of a reply and of output too, so it must return at once for what it ignores. `Check` runs inside its event's record group, and `Session.Append` from it goes in that group; `Started` and `Events` run after their group is written. From a hook, `Host.Start`, `Host.Close` and `Session.Done` return an error rather than wait for the loop that runs them. `Session.Append` from `Options.Spec` fails for a session not yet recorded. A module's `Commands` and the `Gate` run on their own goroutines and may block.
 - Each subscriber has its own goroutine and a queue of 4096 events. A subscriber that falls that far behind is cut off: it gets one event of kind `lost` and no more, and it can subscribe again and read the record for what it missed.
 
 **Reconfigure** never acts in the middle of the kernel's step. The new `Spec` is asked for before the next prompt, also while a job runs: the model and the limits are the new ones from that prompt on, the kernel's own times from the event after it, and the runner from the next job, since a watchdog program must run where its job runs.
 
-**A broken session.** A session whose `Spec` fails when the file is opened is loaded as it was, but stopped: its state is `broken`, `Err` says why, and `Reconfigure` tries the `Spec` again and resumes it. A session whose record can't be written is stopped the same way, for good.
+**A broken session.** A session whose `Spec` fails when the file is opened is loaded as it was, but stopped: its state is `broken`, `Err` says why, and `Reconfigure` tries the `Spec` again and resumes it. A session whose record can't be written is stopped the same way, for good; if trak refuses a task's group without running it, every session stops. A broken or closed session records nothing more, not even a program's end, so its record stays as its kernel last saw it; a message sent to it is dropped with a note.
 
 An application picks a model and a runner for each session through `Spec`. The model comes from `backend` or the application's own code, the runner from `shell`. The host has no default for either.
 
@@ -226,11 +236,11 @@ A module adds its own lists through `Module.Session` and `Module.Root`. The sche
 
 ### 3.3 Rules the host keeps, so the kernel's promise holds
 
-1. **Every kill is followed by its done, within a bounded time.** That holds for the request, the job and the watchdog program, whatever the far end does. If a model ignores its context, or an ssh connection hangs, the host gives up on it after `Limits.Kill`, ends it locally, and reports the done anyway. Requests are numbered, so the late reply of one that was given up on is ignored. With all timers at zero after an `ABORT`, a missing done would leave the session unable to take any message.
+1. **Every kill is followed by its done, within a bounded time.** That holds for the request, the job and the watchdog program, whatever the far end does. If a model ignores its context, or an ssh connection hangs, the host gives up on it after `Limits.Kill`, ends it locally, and reports the done anyway. A program the runner never starts, as when a dial hangs, is reported lost after `Limits.Start`, killed or not. A request that was out when the host stopped is reported failed on resume, and the kernel may kill it first without harm. Requests are numbered, so the late reply of one that was given up on is ignored. With all timers at zero after an `ABORT`, a missing done would leave the session unable to take any message.
 2. **The Gate runs after `RunOperational` returns,** with a context that `Stop` and `KillOperational` cancel. A cancelled or rejected program is reported as done, and the person's no is told to the model. While it waits, the session's state is `approval`. A look the kernel asks for meanwhile is answered by the host without the model: no watchdog program runs, the look ends at once with `STOP`, and the next look is armed. Meanwhile `InboxEmpty` says yes, so a message can't make the kernel ask for a look at once, again and again. When the gate lets the program run with a message waiting, the kernel gets `INBOX` again. The kernel's loop is never blocked.
 3. **A refusal is a program that did not run.** When a module's `Check` refuses a reply, the host gives it the problem as the program's output and reports `OperationalDone` at once. The model learns why in the next prompt. The request is never resent unchanged. Only operational replies are checked. A watchdog reply is always run, since its time is short and the kernel wants an answer.
 4. **Compaction is the kernel's.** After `NewContext` the context size is zero until a reply reports it, so `ContextFull` can't ask for a second compaction at once. A message that comes during a compaction waits and goes in the next prompt. A compaction is never stopped for it.
-5. **The defined stop.** A guard stops a session like the person's Stop: a note says why, then `ABORT`. The stop is shown to the person. Messages already waiting go to the model after it. Messages that went with failed requests were dropped with them, so the session goes idle, and a new message from the person clears the counters.
+5. **The defined stop.** A guard stops a session like the person's Stop: a note says why, then `ABORT`. The reply that the Same guard stops is recorded as `refused` and runs nothing. The stop is shown to the person. Messages already waiting go to the model after it. Messages that went with failed requests were dropped with them, so the session goes idle, and a new message from the person clears the counters.
 6. **The clock is wall-clock milliseconds since 1970,** recorded with each event, and it never goes back. A restored timer is therefore still right.
 7. **The person's message is never lost to a dropped reply.** A message counts as waiting until a reply that answers it has come. If the kernel drops that reply, it counts as waiting again.
 
@@ -239,6 +249,7 @@ A module adds its own lists through `Module.Session` and `Module.Root`. The sche
 - **A model that never answers,** such as with a wrong key: the session stops after 5 failed requests in a row, shows why, and goes idle. A new message tries again.
 - **A compaction request that is itself too long** fails the same way, and the person sees the failure. The host does not shorten it. The remedy is a lower context limit, or a model with a larger window.
 - **A model that keeps writing replies that a module refuses** is told why each time, so it keeps getting new information, which is the kernel's promise. The host does not stop it. Stop does.
+- **No compaction** (`Limits.Context` < 0): Open reads the whole conversation since the start, since the next request sends it whole. It reads nothing else of the past, so Open costs what that one request costs.
 - **Long replies.** There is no size limit on a reply, since models keep their replies short and the input is the real limit. `Request.MaxTokens` is the one optional cap, off by default.
 
 ## 4. Modules
