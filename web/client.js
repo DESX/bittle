@@ -11,10 +11,12 @@
 //   post(path, body)            Error whose message is the server's, with .status
 //   subscribe(fn)               fn(event) for each event of the stream, until
 //                               the returned function is called. An event is
-//                               {session, kind, path?, text?, program?, prompt?}
-//                               as host tells it, or {kind: "reset"} when the
-//                               stream opened without its past: read again what
-//                               is shown
+//                               {session, kind, path?, text?, program?, prompt?,
+//                               version} as host tells it, or {kind: "reset",
+//                               version} when the stream opened without its
+//                               past: read again what is shown, or the record's
+//                               items after version, the last one this page had
+//                               (0: none)
 //   connection(fn)              fn({state, error}) now and on each change; state
 //                               is "connecting", "open" or "down"
 //
@@ -152,7 +154,7 @@ async function stream(stop) {
             beat = hello.beat || beat;
             tries = 0;
             tell('open');
-            if (!hello.resumed) deliver({ kind: 'reset' });
+            if (!hello.resumed) deliver({ kind: 'reset', version: hello.version || 0 });
           } else if (ev.event === 'message' && ev.data) {
             deliver(JSON.parse(ev.data));
           }

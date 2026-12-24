@@ -293,17 +293,24 @@ func TestStreamResumesAndStartsOver(t *testing.T) {
 	r.post("/sessions", `{"name":"a"}`)
 	first := next(t, ch, "an event", func(e event) bool { return e.ID != "" })
 	stop()
+	parts := strings.Split(first.ID, "-")
+	if len(parts) != 3 || parts[2] == "0" || parts[2] != fmt.Sprint(first.Data["version"]) {
+		t.Fatalf("an id without the event's version: %q %v", first.ID, first.Data)
+	}
 	r.post("/sessions/1/move", `{"folder":"f"}`)
 	r.post("/sessions/1/hide", `{"hidden":true}`)
 
-	// Back with the last id: what came meanwhile, then live.
-	ch, stop = r.stream(first.ID)
-	if e := <-ch; e.Data["resumed"] != true {
-		t.Fatalf("resume: %+v", e)
+	// Back with the last id: what came meanwhile, then live. An id without
+	// a version, as before, resumes too.
+	for _, id := range []string{first.ID, parts[0] + "-" + parts[1]} {
+		ch, stop = r.stream(id)
+		if e := <-ch; e.Data["resumed"] != true {
+			t.Fatalf("resume from %s: %+v", id, e)
+		}
+		next(t, ch, "the move", func(e event) bool { return e.Data["kind"] == "web_folder" })
+		next(t, ch, "the hide", func(e event) bool { return e.Data["kind"] == "web_hidden" })
+		stop()
 	}
-	next(t, ch, "the move", func(e event) bool { return e.Data["kind"] == "web_folder" })
-	next(t, ch, "the hide", func(e event) bool { return e.Data["kind"] == "web_hidden" })
-	stop()
 
 	for _, id := range []string{"old-1", "garbage", r.w.hub.epoch + "-99999"} {
 		ch, stop = r.stream(id)
@@ -322,8 +329,8 @@ func TestStreamResumesAndStartsOver(t *testing.T) {
 	}
 	ch2, stop2 := r.stream(first.ID)
 	defer stop2()
-	if e := <-ch2; e.Data["resumed"] != false {
-		t.Fatalf("resumed across a cut: %+v", e)
+	if e := <-ch2; e.Data["resumed"] != false || fmt.Sprint(e.Data["version"]) != parts[2] {
+		t.Fatalf("resumed across a cut, or without the id's version: %+v", e)
 	}
 	r.post("/sessions/1/rename", `{"name":"b"}`)
 	next(t, ch2, "an event after the cut", func(e event) bool { return e.Data["kind"] == "web_name" })
@@ -332,7 +339,7 @@ func TestStreamResumesAndStartsOver(t *testing.T) {
 	}
 
 	// A listener that falls behind is cut off; it comes back with its id.
-	c, _, _ := r.w.hub.join("")
+	c, _, _, _ := r.w.hub.join("")
 	for i := 0; i <= queue; i++ {
 		r.w.hub.event(host.Event{Kind: "test"})
 	}

@@ -43,7 +43,7 @@ func (w *Web) output(rw http.ResponseWriter, r *http.Request) {
 		fail(http.StatusNotFound, errors.New("no such session or program"))
 		return
 	}
-	c, _, _ := w.hub.join("") // first, so the program's end can't slip by
+	c, _, _, _ := w.hub.join("") // first, so the program's end can't slip by
 	defer w.hub.leave(c)
 	parts := make(chan []byte, 256)
 	var over atomic.Bool // the stream fell behind the program
