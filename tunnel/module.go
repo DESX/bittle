@@ -1,8 +1,3 @@
-//go:build bittle_host
-
-// This file needs the host package. It is kept apart, behind a build tag,
-// until host is in the tree; then the tag goes.
-
 package tunnel
 
 import "github.com/desx/bittle/host"
