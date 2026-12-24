@@ -20,8 +20,8 @@ import (
 	"time"
 
 	"github.com/desx/bittle"
+	"github.com/desx/bittle/legacy/web"
 	"github.com/desx/bittle/rig"
-	"github.com/desx/bittle/web"
 )
 
 // IsCommand reports whether a word begins a command.
