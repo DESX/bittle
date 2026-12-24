@@ -1,0 +1,607 @@
+// Package shell is a host.Runner: it runs a session's programs where its run
+// context says, on this machine, over SSH, in a container, or through a chain
+// of those. Its far end is one ordinary bash, runner.sh. docs/ARCHITECTURE.md,
+// section 4, is its contract.
+package shell
+
+import (
+	"bufio"
+	_ "embed"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/desx/bittle/host"
+)
+
+//go:embed runner.sh
+var script string
+
+// Options describe where programs run, and their limits.
+type Options struct {
+	Hops     []Hop // from ParseContext; none is this machine
+	Programs Programs
+	Workdir  string // where programs start; "" is the home directory
+	Folder   string // the session's folder below it, with forward slashes
+	// Env is all the environment that programs get, besides the basic
+	// variables of the far end and the runner's own BITTLE_*.
+	Env        []string
+	SSHEnv     func() []string // for the first ssh hop: its askpass
+	SSHOptions []string        // for the first ssh hop, such as its known hosts
+	MaxOutput  int64           // a program is killed past this; default 100 GB
+	MinFree    int64           // or when the disk has less free; default 10 GB
+}
+
+const (
+	headSize    = 2000
+	chunkSize   = 32 << 10 // of an answer
+	window      = 8        // chunks of an answer on the way
+	killWait    = 5 * time.Second
+	dialTimeout = 2 * time.Minute
+	lostWhy     = "lost: the connection to the run context was lost"
+)
+
+// Local runs programs on this machine.
+func Local() func(host.RunnerConfig) (host.Runner, error) { return Runner(Options{}) }
+
+var word = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
+
+// Runner makes a session's runner. It connects when the first program runs,
+// and again when a program runs after the connection was lost.
+func Runner(o Options) func(host.RunnerConfig) (host.Runner, error) {
+	if o.MaxOutput == 0 {
+		o.MaxOutput = 100e9
+	}
+	if o.MinFree == 0 {
+		o.MinFree = 10e9
+	}
+	return func(c host.RunnerConfig) (host.Runner, error) {
+		if c.Prefix == "" {
+			c.Prefix = "bittle"
+		}
+		if !word.MatchString(c.Prefix) {
+			return nil, fmt.Errorf("shell: the prefix %q is not a plain word", c.Prefix)
+		}
+		for _, w := range c.Words {
+			if !word.MatchString(w) {
+				return nil, fmt.Errorf("shell: the word %q is not a plain word", w)
+			}
+		}
+		if c.Tail <= 0 {
+			c.Tail = 8000
+		}
+		return &runner{o: o, cfg: c}, nil
+	}
+}
+
+type runner struct {
+	o      Options
+	cfg    host.RunnerConfig
+	mu     sync.Mutex
+	conn   *conn
+	closed bool
+}
+
+func (r *runner) Run(n int, program string, env []string) (host.Job, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return nil, errors.New("the runner is closed")
+	}
+	if r.conn == nil || !r.conn.alive() {
+		c, err := dial(r.o, r.cfg)
+		if err != nil {
+			return nil, err
+		}
+		r.conn = c
+	}
+	return r.conn.run(n, program, env)
+}
+
+// Close ends the connection. Programs that still run are killed.
+func (r *runner) Close() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.closed = true
+	if r.conn != nil {
+		r.conn.close()
+	}
+	return nil
+}
+
+// conn is one connection to a runner.sh.
+type conn struct {
+	o     Options
+	cfg   host.RunnerConfig
+	dir   string // the session's folder at the far end
+	cmd   *exec.Cmd
+	stdin io.WriteCloser
+	wmu   sync.Mutex // one command line at a time
+
+	mu     sync.Mutex
+	nextID int
+	jobs   map[int]*job
+	asks   map[string]*ask
+	stderr []string      // the last lines, for an error message
+	lost   chan struct{} // closed when the connection ends
+}
+
+// environ is the clean environment of the first program in the chain.
+func environ(o Options) []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		k, _, _ := strings.Cut(kv, "=")
+		switch strings.ToUpper(k) {
+		case "PATH", "HOME", "USER", "LANG", "TERM", "SHELL", "SYSTEMROOT": // the last for Windows
+			env = append(env, kv)
+		}
+	}
+	if len(o.Hops) > 0 && o.Hops[0].Kind == "ssh" {
+		if v, ok := os.LookupEnv("SSH_AUTH_SOCK"); ok {
+			env = append(env, "SSH_AUTH_SOCK="+v)
+		}
+		if o.SSHEnv != nil {
+			env = append(env, o.SSHEnv()...)
+		}
+	}
+	return env
+}
+
+// lines escapes a list for the runner, one item a line; items with a line
+// break are left out.
+func lines(list []string) string {
+	var keep []string
+	for _, s := range list {
+		if !strings.ContainsAny(s, "\r\n") && s != "" {
+			keep = append(keep, s)
+		}
+	}
+	return escape(strings.Join(keep, "\n"))
+}
+
+// dial starts the runner and waits until it is ready.
+func dial(o Options, cfg host.RunnerConfig) (*conn, error) {
+	argv := command(o.Hops, o.Programs, o.SSHOptions)
+	c := &conn{o: o, cfg: cfg, jobs: map[int]*job{}, asks: map[string]*ask{}, lost: make(chan struct{})}
+	c.cmd = exec.Command(argv[0], argv[1:]...)
+	c.cmd.Env = environ(o)
+	var err error
+	if c.stdin, err = c.cmd.StdinPipe(); err != nil {
+		return nil, err
+	}
+	stdout, err := c.cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	stderr, err := c.cmd.StderrPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := c.cmd.Start(); err != nil {
+		return nil, fmt.Errorf("can't start the run context: %w", err)
+	}
+	ready := make(chan error, 1)
+	errDone := make(chan struct{})
+	go c.readErr(stderr, errDone)
+	go c.read(stdout, ready, errDone)
+	go func() {
+		// The writes block until the far end reads, so they can't hold up dial.
+		// The runner's text has no zero byte; one ends it.
+		c.write(script + "\x00")
+		c.write(fmt.Sprintf("I %s %s %s %s %s\n", escape(o.Workdir), escape(o.Folder),
+			escape(cfg.Prefix), lines(cfg.Words), lines(o.Env)))
+	}()
+	select {
+	case err = <-ready:
+	case <-time.After(dialTimeout):
+		err = errors.New("the run context did not answer")
+	}
+	if err != nil {
+		c.stdin.Close()
+		c.cmd.Process.Kill() // it may wait for an answer nobody will give
+		return nil, err
+	}
+	return c, nil
+}
+
+func (c *conn) write(s string) error {
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	_, err := io.WriteString(c.stdin, s)
+	return err
+}
+
+func (c *conn) alive() bool {
+	select {
+	case <-c.lost:
+		return false
+	default:
+		return true
+	}
+}
+
+// readErr collects messages, and handles the notices of the runner and of
+// the programs' commands (see runner.sh).
+func (c *conn) readErr(r io.Reader, done chan struct{}) {
+	defer close(done)
+	b := bufio.NewReader(r)
+	for {
+		line, err := b.ReadString('\n')
+		line = strings.TrimRight(line, "\r\n")
+		if rest, ok := strings.CutPrefix(line, "BITTLE-"); ok {
+			op, id, _ := strings.Cut(rest, " ")
+			c.mu.Lock()
+			a := c.asks[id]
+			c.mu.Unlock()
+			switch {
+			case op == "a" && a != nil:
+				a.credits <- struct{}{}
+			case op == "g" && a != nil:
+				a.end()
+			case op == "N" || op == "P":
+				c.write(rest + "\n")
+			}
+		} else if line != "" {
+			c.mu.Lock()
+			if c.stderr = append(c.stderr, line); len(c.stderr) > 20 {
+				c.stderr = c.stderr[1:]
+			}
+			c.mu.Unlock()
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+// read handles frames until the connection ends.
+func (c *conn) read(r io.Reader, ready chan<- error, errDone <-chan struct{}) {
+	b := bufio.NewReaderSize(r, 64<<10)
+	started := false
+	for {
+		line, err := b.ReadString('\n')
+		if err != nil {
+			break
+		}
+		line = strings.TrimRight(line, "\r\n")
+		if !started {
+			// A login shell may print a greeting first.
+			if v, ok := strings.CutPrefix(line, "BITTLE-H "); ok {
+				_, c.dir, _ = strings.Cut(decode(v), "\n")
+				started = true
+				ready <- nil
+			} else if v, ok := strings.CutPrefix(line, "BITTLE-F "); ok {
+				ready <- errors.New(decode(v))
+				started = true
+			}
+			continue
+		}
+		if c.frame(line, b) != nil {
+			break
+		}
+	}
+	select { // the last words usually say why
+	case <-errDone:
+	case <-time.After(200 * time.Millisecond):
+	}
+	c.mu.Lock()
+	why := errors.New("the run context ended")
+	if len(c.stderr) > 0 {
+		why = fmt.Errorf("the run context ended: %s", strings.Join(c.stderr, "; "))
+	}
+	jobs := c.jobs
+	c.jobs = map[int]*job{}
+	close(c.lost)
+	c.mu.Unlock()
+	for _, j := range jobs {
+		j.finish(-1, lostWhy)
+	}
+	if !started {
+		ready <- why
+	}
+	c.stdin.Close()
+	c.cmd.Wait()
+}
+
+func decode(s string) string {
+	b, _ := base64.StdEncoding.DecodeString(s)
+	return string(b)
+}
+
+func (c *conn) frame(line string, b *bufio.Reader) error {
+	f := strings.Split(line, " ")
+	num := func(i int) int64 {
+		if i >= len(f) {
+			return 0
+		}
+		n, _ := strconv.ParseInt(f[i], 10, 64)
+		return n
+	}
+	c.mu.Lock()
+	j := c.jobs[int(num(1))]
+	c.mu.Unlock()
+	switch f[0] {
+	case "O":
+		n := num(3)
+		if n < 0 || n > 1<<30 {
+			return fmt.Errorf("bad frame %q", line)
+		}
+		data := make([]byte, n)
+		if _, err := io.ReadFull(b, data); err != nil {
+			return err
+		}
+		if j != nil {
+			j.data(num(2), data)
+		}
+	case "Z":
+		if j != nil && j.grew(num(2)) > c.o.MaxOutput {
+			j.limit("killed: its output passed " + size(c.o.MaxOutput))
+		}
+	case "X":
+		if j != nil {
+			c.mu.Lock()
+			delete(c.jobs, j.id)
+			c.mu.Unlock()
+			j.grew(num(3))
+			j.finish(int(num(2)), "")
+		}
+	case "D":
+		if num(1)*1024 < c.o.MinFree {
+			c.mu.Lock()
+			for _, j := range c.jobs {
+				go j.limit("killed: less than " + size(c.o.MinFree) + " free on the disk")
+			}
+			c.mu.Unlock()
+		}
+	case "Q":
+		if len(f) == 5 {
+			c.answer(f[1], int(num(2)), decode(f[3]), decode(f[4]))
+		}
+	}
+	return nil
+}
+
+// size writes a number of bytes as the limits are usually given.
+func size(n int64) string {
+	for _, u := range []struct {
+		n    int64
+		name string
+	}{{1e12, "TB"}, {1e9, "GB"}, {1e6, "MB"}, {1e3, "kB"}} {
+		if n >= u.n && n%u.n == 0 {
+			return fmt.Sprintf("%d %s", n/u.n, u.name)
+		}
+	}
+	return fmt.Sprintf("%d bytes", n)
+}
+
+func (c *conn) run(n int, program string, env []string) (host.Job, error) {
+	j := &job{c: c, n: n, done: make(chan struct{})}
+	j.file = fmt.Sprintf("%s/out/%d.txt", c.dir, n)
+	c.mu.Lock()
+	c.nextID++
+	j.id = c.nextID
+	c.jobs[j.id] = j
+	c.mu.Unlock()
+	err := c.write(fmt.Sprintf("R %d %d %d %d %s %s\n", j.id, n, headSize, c.cfg.Tail, lines(env), escape(program)))
+	if err != nil {
+		c.mu.Lock()
+		delete(c.jobs, j.id)
+		c.mu.Unlock()
+		return nil, errors.New(lostWhy[len("lost: "):])
+	}
+	return j, nil
+}
+
+// close ends the connection: the runner kills what still runs.
+func (c *conn) close() {
+	c.stdin.Close()
+	go func() {
+		select {
+		case <-c.lost:
+		case <-time.After(killWait):
+			c.cmd.Process.Kill()
+		}
+	}()
+}
+
+// ask is a command that a program called, while it is answered.
+type ask struct {
+	credits chan struct{}
+	gone    chan struct{} // the asker or its program ended
+	once    sync.Once
+}
+
+func (a *ask) end() { a.once.Do(func() { close(a.gone) }) }
+
+// answer runs a command for a program. The first - among the arguments is
+// what the program gave on stdin, which is also the command's stdin.
+func (c *conn) answer(id string, run int, payload, stdin string) {
+	args := strings.Split(payload, "\x00")
+	args = args[:len(args)-1] // each argument ends with a zero byte
+	in := stdin
+	for i, a := range args {
+		if a == "-" {
+			args[i], in = in, ""
+		}
+	}
+	a := &ask{credits: make(chan struct{}, window), gone: make(chan struct{})}
+	for i := 0; i < window; i++ {
+		a.credits <- struct{}{}
+	}
+	c.mu.Lock()
+	j := c.jobs[run]
+	c.asks[id] = a
+	if j != nil {
+		j.asks = append(j.asks, a)
+	}
+	c.mu.Unlock()
+	go func() {
+		code := 1
+		if j != nil && c.cfg.Commands != nil {
+			w := &answerWriter{c: c, id: id, a: a}
+			code = c.cfg.Commands(j.n, args, strings.NewReader(stdin), w)
+			w.flush()
+		}
+		c.write(fmt.Sprintf("Y %s %d\n", id, code))
+		c.mu.Lock()
+		delete(c.asks, id)
+		c.mu.Unlock()
+	}()
+}
+
+// answerWriter streams an answer in chunks, with only a few on the way.
+type answerWriter struct {
+	c   *conn
+	id  string
+	a   *ask
+	seq int
+	buf []byte
+	err error
+}
+
+var errGone = errors.New("the program that asked has ended")
+
+func (w *answerWriter) Write(p []byte) (int, error) {
+	n := len(p)
+	for len(p) > 0 && w.err == nil {
+		k := min(len(p), chunkSize-len(w.buf))
+		w.buf = append(w.buf, p[:k]...)
+		p = p[k:]
+		if len(w.buf) == chunkSize {
+			w.flush()
+		}
+	}
+	if w.err != nil {
+		return 0, w.err
+	}
+	return n, nil
+}
+
+func (w *answerWriter) flush() {
+	if len(w.buf) == 0 || w.err != nil {
+		return
+	}
+	select {
+	case <-w.a.credits:
+	case <-w.a.gone:
+		w.err = errGone
+	case <-w.c.lost:
+		w.err = errGone
+	}
+	if w.err == nil {
+		w.seq++
+		w.err = w.c.write(fmt.Sprintf("A %s %d %s\n", w.id, w.seq, base64.StdEncoding.EncodeToString(w.buf)))
+	}
+	w.buf = w.buf[:0]
+}
+
+// job is one running program.
+type job struct {
+	c    *conn
+	id   int // in the protocol
+	n    int // the host's number
+	file string
+	done chan struct{}
+	once sync.Once
+
+	mu         sync.Mutex
+	head, tail []byte
+	end, size  int64 // where the data seen so far ends; the output's size
+	outs       []func([]byte)
+	why        string // set when the runner kills it
+	killed     bool
+	asks       []*ask
+	result     host.Result
+}
+
+func (j *job) File() string          { return j.file }
+func (j *job) Done() <-chan struct{} { return j.done }
+func (j *job) Result() host.Result   { return j.result }
+
+func (j *job) Output(fn func([]byte)) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.outs = append(j.outs, fn)
+}
+
+func (j *job) Size() int64 {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.size
+}
+
+// data takes output from an offset: the head, the tail and live output.
+func (j *job) data(from int64, b []byte) {
+	j.mu.Lock()
+	if have := int64(len(j.head)); from <= have && have < headSize {
+		j.head = append(j.head, b[min(have-from, int64(len(b))):min(int64(len(b)), headSize-from)]...)
+	}
+	if from != j.end {
+		j.tail = j.tail[:0] // a gap: only what follows it is the end
+	}
+	j.tail = append(j.tail, b...)
+	if extra := len(j.tail) - j.c.cfg.Tail; extra > 0 {
+		j.tail = append(j.tail[:0], j.tail[extra:]...)
+	}
+	j.end = from + int64(len(b))
+	outs := j.outs
+	j.mu.Unlock()
+	for _, fn := range outs {
+		fn(b)
+	}
+}
+
+func (j *job) grew(n int64) int64 {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.size = max(j.size, n)
+	return j.size
+}
+
+// limit kills the program for a reason that its result gives.
+func (j *job) limit(why string) {
+	j.mu.Lock()
+	if j.why == "" {
+		j.why = why
+	}
+	j.mu.Unlock()
+	j.Kill()
+}
+
+// Kill ends the program and what it started: politely, after 3 seconds by
+// force. If the far end does not report the end in time, it ends here.
+func (j *job) Kill() {
+	j.mu.Lock()
+	again := j.killed
+	j.killed = true
+	j.mu.Unlock()
+	if again {
+		return
+	}
+	j.c.write(fmt.Sprintf("K %d\n", j.id))
+	time.AfterFunc(killWait, func() { j.finish(-1, "lost: it did not end after it was killed") })
+}
+
+func (j *job) finish(code int, why string) {
+	j.once.Do(func() {
+		j.mu.Lock()
+		if why == "" {
+			why = j.why
+		}
+		j.result = host.Result{Code: code, Head: string(j.head), Tail: string(j.tail), Size: j.size, Why: why}
+		asks := j.asks
+		j.mu.Unlock()
+		for _, a := range asks {
+			a.end()
+		}
+		close(j.done)
+	})
+}
