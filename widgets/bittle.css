@@ -21,7 +21,7 @@
   --bittle-accent: #2563eb;
   --bittle-font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
   --bittle-mono: 12px/1.45 ui-monospace, "Cascadia Mono", Consolas, monospace;
-  --bittle-row: 28px; /* a table row's height; table.js reads it */
+  --bittle-row: 28px; /* a table row's height; table.js measures a row */
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -83,6 +83,7 @@ bittle-table { display: flex; flex-direction: column; min-height: 0; height: 100
   border-bottom: 1px solid var(--bittle-line); }
 .bittle-table .b-space { position: relative; overflow: hidden; }
 .bittle-table .b-rows { position: absolute; left: 0; right: 0; top: 0; will-change: transform; }
+.bittle-table .b-probe { position: absolute; left: 0; right: 0; top: 0; visibility: hidden; pointer-events: none; }
 .bittle-table .b-cell { min-width: 0; padding: 0 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   line-height: calc(var(--bittle-row) - 1px); }
 .bittle-table .b-head button { all: unset; display: block; width: 100%; cursor: pointer; overflow: hidden; text-overflow: ellipsis; }
