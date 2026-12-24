@@ -38,8 +38,14 @@ type Options struct {
 	// "user@host HOST:PORT" allows that one remote too. Anything else the far
 	// end can reach, such as 169.254.169.254:80, waits for the person.
 	Allowed []string
-	Dir     string // the folder for the sockets, made 0700; "" is a new temporary one
-	Logf    func(format string, args ...any)
+	// Ancestors are the origins that may show a tunnel in a frame: the
+	// application's own, as the browser reaches it, such as
+	// "http://127.0.0.1:7717" (and "http://localhost:7717" if that is used
+	// too). Each tunnel's answers carry them as frame-ancestors; empty, no
+	// other page may frame a tunnel, and it opens in a tab.
+	Ancestors []string
+	Dir       string // the folder for the sockets, made 0700; "" is a new temporary one
+	Logf      func(format string, args ...any)
 	// Forward keeps the forward up until ctx ends or it fails. Nil runs ssh;
 	// tests put a fake here that serves on the socket itself.
 	Forward func(ctx context.Context, socket string, args, env []string, stderr *bytes.Buffer) error
@@ -80,6 +86,8 @@ type Tunnels struct {
 
 	pendingLife time.Duration // a pending tunnel nobody allowed goes after this
 	retry       time.Duration // the first wait before a forward is tried again
+
+	csp string // what every answer of a tunnel carries
 }
 
 const (
@@ -136,7 +144,7 @@ func New(o Options) (*Tunnels, error) {
 		return nil, err
 	}
 	ts := &Tunnels{o: o, allowed: map[string]bool{}, all: map[string]*Tunnel{}, pendingLife: 10 * time.Minute,
-		retry: time.Second, tmp: tmp}
+		retry: time.Second, tmp: tmp, csp: csp(o.Ancestors)}
 	for _, a := range o.Allowed {
 		target, remote, pair := strings.Cut(strings.TrimSpace(a), " ")
 		if !validTarget.MatchString(target) {

@@ -27,6 +27,22 @@ type discard struct{}
 
 func (discard) Write(p []byte) (int, error) { return len(p), nil }
 
+// csp is the policy every answer of a tunnel carries, beside any of the far
+// end's own: a second policy only narrows. The tunnel's page may fetch,
+// frame and post forms only to its own origin, so it is no launch point into
+// the person's loopback (another local server, another tunnel), and only the
+// application (Options.Ancestors) may frame it.
+func csp(ancestors []string) string {
+	frame := "'self'"
+	for _, a := range ancestors {
+		if u, err := url.Parse(a); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" &&
+			!strings.ContainsAny(a, " ;,'") {
+			frame += " " + u.Scheme + "://" + u.Host
+		}
+	}
+	return "connect-src 'self'; frame-src 'self'; form-action 'self'; frame-ancestors " + frame
+}
+
 // proxy serves one tunnel at its own origin. Every request must name the
 // tunnel's host; a websocket or anything but GET and HEAD must come from its
 // exact origin; a request from another site may only load it as a page; and
@@ -53,6 +69,7 @@ func (ts *Tunnels) proxy(t *Tunnel) http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy", ts.csp)
 		upgrade := r.Header.Get("Upgrade") != ""
 		site, mode := r.Header.Get("Sec-Fetch-Site"), r.Header.Get("Sec-Fetch-Mode")
 		switch {
