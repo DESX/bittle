@@ -1,270 +1,359 @@
-// Package web serves the engine's HTTP API, its live events and the widgets
-// (docs/INTERFACE.md, section 3). The application mounts it and decides who
-// may reach it.
+// Package web is the HTTP face of a host: the sessions as table pages, the
+// person's actions on them, the event stream and a program's output, with
+// client.js and the status widget. It decides nothing about who may reach
+// it: the application mounts it behind guard. docs/ARCHITECTURE.md, section
+// 4, is its contract.
 package web
 
 import (
-	"context"
 	"embed"
 	"encoding/json"
-	"io"
-	"io/fs"
-	"mime"
+	"errors"
+	"fmt"
 	"net/http"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+	"unicode"
 
+	"github.com/desx/bittle/host"
 	trak "github.com/desx/trak/go"
-
-	"github.com/desx/bittle"
 )
 
-//go:embed widgets
-var files embed.FS
+// Widgets holds client.js and status.js, for the application to serve beside
+// bittle.css and the other widgets.
+//
+//go:embed client.js status.js
+var Widgets embed.FS
 
-func init() {
-	// On Windows these types come from the registry, where they can be wrong.
-	mime.AddExtensionType(".js", "text/javascript; charset=utf-8")
-	mime.AddExtensionType(".css", "text/css; charset=utf-8")
+// Module gives the record web's own lists. Pass it in host.Options.Modules.
+func Module() host.Module {
+	return host.Module{Name: "web", Session: `  web_name: list(str) = "",       # web: the name the person gave it, over the first one
+  web_folder: list(str) = "",     # web: its folder in the sessions list; "" for none
+  web_hidden: list(bool) = false, # web: left out of the sessions list unless asked for
+`}
 }
 
-type server struct{ e *bittle.Engine }
+// Options are what web needs from the application. The Spec of a new
+// session comes from host.Options.Spec.
+type Options struct {
+	// Open opens a program's output file, as its runner named it, for the
+	// output endpoint. nil: os.Open, right for programs that run on this
+	// machine; an application with remote run contexts sets its own, or one
+	// that refuses.
+	Open func(s *host.Session, file string) (*os.File, error)
+	Beat time.Duration // the event stream's heartbeat; 0: 15 s
+}
 
-// Handler serves one engine. Mount it with http.StripPrefix.
-func Handler(e *bittle.Engine) http.Handler {
-	s := &server{e}
-	widgets, err := fs.Sub(files, "widgets")
-	if err != nil {
-		panic(err) // the embedded tree always has it
+// Web serves one host. It is an http.Handler; mount it with http.StripPrefix.
+type Web struct {
+	h   *host.Host
+	o   Options
+	mux *http.ServeMux
+	hub hub
+
+	mu   sync.Mutex    // guards meta and serializes web's appends
+	meta map[int]*meta // by session number, read from the record when first needed
+}
+
+// meta is what the sessions list shows of a session besides its state.
+type meta struct {
+	name, folder string
+	hidden       bool
+	since        int64 // ms since 1970: when the state last changed
+	running      []int // its programs that run, the latest last
+}
+
+// New serves h. Close ends what it started.
+func New(h *host.Host, o Options) *Web {
+	if o.Open == nil {
+		o.Open = func(_ *host.Session, file string) (*os.File, error) { return os.Open(file) }
 	}
-	static := http.StripPrefix("/widgets/", http.FileServer(http.FS(widgets)))
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /widgets/", func(w http.ResponseWriter, r *http.Request) {
-		// Embedded files have no date: a new binary must not meet an old page.
-		w.Header().Set("Cache-Control", "no-store")
-		static.ServeHTTP(w, r)
-	})
-	mux.HandleFunc("GET /api/events", s.events)
-	mux.HandleFunc("POST /api/command", s.command)
-	mux.HandleFunc("GET /api/info", s.info)
-	mux.HandleFunc("GET /api/view/{name}", s.view)
-	mux.HandleFunc("GET /api/text", s.text)
-	mux.HandleFunc("GET /api/timeline", s.timeline)
-	mux.HandleFunc("GET /api/settings", s.settings)
-	mux.HandleFunc("GET /api/backends", func(w http.ResponseWriter, _ *http.Request) { reply(w, e.Backends(), nil) })
-	mux.HandleFunc("GET /api/kinds", func(w http.ResponseWriter, _ *http.Request) { reply(w, e.Kinds(), nil) })
-	mux.HandleFunc("GET /api/asks", func(w http.ResponseWriter, _ *http.Request) { reply(w, e.Asks(), nil) })
-	mux.HandleFunc("GET /api/waiting", s.waiting)
-	mux.HandleFunc("GET /api/version", s.version)
-	return mux
+	if o.Beat <= 0 {
+		o.Beat = 15 * time.Second
+	}
+	w := &Web{h: h, o: o, mux: http.NewServeMux(), meta: map[int]*meta{}}
+	w.hub.start(w)
+	m := w.mux
+	m.HandleFunc("GET /sessions", w.list)
+	m.HandleFunc("POST /sessions", w.post(w.start))
+	m.HandleFunc("GET /sessions/{n}", w.one(func(s *host.Session, _ *http.Request) (any, error) { return w.status(s), nil }))
+	m.HandleFunc("POST /sessions/{n}/send", w.post(w.one(w.send)))
+	m.HandleFunc("POST /sessions/{n}/stop", w.post(w.one(func(s *host.Session, _ *http.Request) (any, error) { s.Stop(); return w.status(s), nil })))
+	m.HandleFunc("POST /sessions/{n}/rename", w.post(w.one(w.set("web_name"))))
+	m.HandleFunc("POST /sessions/{n}/move", w.post(w.one(w.set("web_folder"))))
+	m.HandleFunc("POST /sessions/{n}/hide", w.post(w.one(w.set("web_hidden"))))
+	m.HandleFunc("GET /sessions/{n}/programs/{p}/output", w.output)
+	m.HandleFunc("GET /events", w.events)
+	return w
 }
 
-func reply(w http.ResponseWriter, v any, err error) {
-	h := w.Header()
-	h.Set("Content-Type", "application/json")
-	h.Set("Cache-Control", "no-store")
+func (w *Web) ServeHTTP(rw http.ResponseWriter, r *http.Request) { w.mux.ServeHTTP(rw, r) }
+
+// Close ends the event streams and the subscription to the host.
+func (w *Web) Close() { w.hub.close() }
+
+// answer writes v as JSON, or err as {"error": ...} with code.
+func answer(rw http.ResponseWriter, code int, v any, err error) {
+	rw.Header().Set("Content-Type", "application/json")
+	rw.Header().Set("Cache-Control", "no-store")
 	if err != nil {
-		w.WriteHeader(http.StatusBadRequest)
 		v = map[string]string{"error": err.Error()}
 	}
-	json.NewEncoder(w).Encode(v)
+	rw.WriteHeader(code)
+	json.NewEncoder(rw).Encode(v)
 }
 
-func number(r *http.Request, name string) int64 {
-	n, err := strconv.ParseInt(r.FormValue(name), 10, 64)
-	if err != nil {
-		f, _ := strconv.ParseFloat(r.FormValue(name), 64)
-		return int64(f)
-	}
-	return n
-}
-
-func version(r *http.Request) uint64 { return uint64(max(0, number(r, "v"))) }
-
-func (s *server) info(w http.ResponseWriter, r *http.Request) {
-	m, err := s.e.MomentOf(0)
-	c := s.e.Config()
-	host, _ := os.Hostname()
-	reply(w, map[string]any{"app": c.App, "version": c.Version, "engine": bittle.Version, "prefix": c.Prefix,
-		"v": m.V, "time": time.Now().UnixMilli(), "file": c.File, "host": host}, err)
-}
-
-const maxCommand = 32 << 20
-
-func (s *server) command(w http.ResponseWriter, r *http.Request) {
-	// Another site's page can't send this header without asking first.
-	if r.Header.Get("X-Bittle") == "" {
-		http.Error(w, "the X-Bittle header is missing", http.StatusForbidden)
-		return
-	}
-	var in struct {
-		Args []string `json:"args"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxCommand)).Decode(&in); err != nil {
-		reply(w, nil, err)
-		return
-	}
-	out, code := s.e.Command(r.Context(), in.Args)
-	reply(w, map[string]any{"code": code, "out": out}, nil)
-}
-
-func (s *server) view(w http.ResponseWriter, r *http.Request) {
-	q := bittle.Query{V: version(r), Params: map[string]string{}, Filter: map[string]string{},
-		Sort: r.FormValue("sort"), Text: r.FormValue("q"), From: int(number(r, "from")), N: int(number(r, "n"))}
-	for k, v := range r.Form {
-		if p, ok := strings.CutPrefix(k, "p."); ok && v[0] != "" {
-			q.Params[p] = v[0]
+// post refuses a request without X-Bittle: 1, a header a form can't send.
+func (w *Web) post(next http.HandlerFunc) http.HandlerFunc {
+	return func(rw http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Bittle") != "1" {
+			answer(rw, http.StatusForbidden, nil, errors.New("a POST needs the header X-Bittle: 1"))
+			return
 		}
-		if f, ok := strings.CutPrefix(k, "f."); ok && strings.TrimSpace(v[0]) != "" {
-			q.Filter[f] = v[0]
+		r.Body = http.MaxBytesReader(rw, r.Body, 1<<20)
+		next(rw, r)
+	}
+}
+
+// one finds the session of the path's {n} and answers what f gives.
+func (w *Web) one(f func(s *host.Session, r *http.Request) (any, error)) http.HandlerFunc {
+	return func(rw http.ResponseWriter, r *http.Request) {
+		n, _ := strconv.Atoi(r.PathValue("n"))
+		s := w.h.Session(n)
+		if s == nil {
+			answer(rw, http.StatusNotFound, nil, fmt.Errorf("no session %q", r.PathValue("n")))
+			return
 		}
-	}
-	page, err := s.e.View(r.PathValue("name"), q)
-	reply(w, page, err)
-}
-
-func (s *server) text(w http.ResponseWriter, r *http.Request) {
-	if r.FormValue("part") == "all" {
-		parts, err := s.e.TurnTexts(r.FormValue("turn"), int(number(r, "max")), version(r))
-		reply(w, parts, err)
-		return
-	}
-	text, err := s.e.TurnText(r.FormValue("turn"), r.FormValue("part"), version(r))
-	if err != nil {
-		reply(w, nil, err)
-		return
-	}
-	h := w.Header()
-	h.Set("Content-Type", "text/plain; charset=utf-8")
-	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Cache-Control", "no-store")
-	io.WriteString(w, text)
-}
-
-func (s *server) timeline(w http.ResponseWriter, r *http.Request) {
-	t, err := s.e.Timeline(r.FormValue("session"), number(r, "from"), number(r, "to"), int(number(r, "px")), version(r))
-	reply(w, t, err)
-}
-
-func (s *server) settings(w http.ResponseWriter, r *http.Request) {
-	scope := r.FormValue("scope")
-	fields, values, err := s.e.SettingsAt(scope, version(r))
-	reply(w, map[string]any{"scope": scope, "fields": fields, "values": values}, err)
-}
-
-func (s *server) waiting(w http.ResponseWriter, r *http.Request) {
-	turn, script, ok := s.e.Waiting(r.FormValue("session"))
-	reply(w, map[string]any{"waiting": ok, "turn": turn, "script": script}, nil)
-}
-
-func (s *server) version(w http.ResponseWriter, r *http.Request) {
-	var m bittle.Moment
-	var err error
-	if r.FormValue("at") != "" {
-		m, err = s.e.MomentAt(time.UnixMilli(number(r, "at")))
-	} else {
-		m, err = s.e.MomentOf(version(r))
-	}
-	reply(w, map[string]any{"v": m.V, "time": m.Time.UnixMilli(), "latest": m.Latest, "first": m.First.UnixMilli(), "last": m.Last.UnixMilli()}, err)
-}
-
-// events is the page's one live connection.
-func (s *server) events(w http.ResponseWriter, r *http.Request) {
-	rc := http.NewResponseController(w)
-	h := w.Header()
-	h.Set("Content-Type", "text/event-stream")
-	h.Set("Cache-Control", "no-store")
-	h.Set("X-Accel-Buffering", "no")
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-	evs, stop := s.e.Subscribe()
-	defer stop()
-	send := func(v any) bool {
-		b, err := json.Marshal(v)
+		v, err := f(s, r)
+		code := http.StatusOK
 		if err != nil {
-			return false
+			code = http.StatusBadRequest
 		}
-		if _, err := w.Write([]byte("data: " + string(b) + "\n\n")); err != nil {
-			return false
-		}
-		return rc.Flush() == nil
-	}
-	m, err := s.e.MomentOf(0)
-	if err != nil || !send(map[string]any{"type": "hello", "v": m.V, "time": time.Now().UnixMilli()}) {
-		return
-	}
-	for _, q := range s.e.Asks() {
-		if !send(map[string]any{"type": "ask", "id": q.ID, "session": q.Session, "text": q.Text, "secret": q.Secret, "canRemember": q.CanRemember, "held": q.Held}) {
-			return
-		}
-	}
-	// Appends are read in their own time: at most ten batches a second, and
-	// whatever came in between is in the next one.
-	batches := make(chan []trak.Append)
-	go func() {
-		defer close(batches)
-		sub := s.e.Appends(m.V)
-		for {
-			batch, err := sub.Next(ctx)
-			if err != nil {
-				return
-			}
-			select {
-			case batches <- batch:
-			case <-ctx.Done():
-				return
-			}
-			select {
-			case <-time.After(100 * time.Millisecond):
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
-	beat := time.NewTicker(15 * time.Second) // shows both sides that the line stands
-	defer beat.Stop()
-	for {
-		ok := true
-		select {
-		case ev, open := <-evs:
-			ok = open && send(ev) // closed: the page fell behind and starts over
-		case batch, open := <-batches:
-			if !open {
-				return
-			}
-			last := batch[len(batch)-1]
-			ok = send(map[string]any{"type": "append", "v": last.Version, "time": last.Time.UnixMilli(), "paths": paths(batch)})
-		case <-beat.C:
-			ok = send(map[string]any{"type": "beat"})
-		case <-ctx.Done():
-			return
-		}
-		if !ok {
-			return
-		}
+		answer(rw, code, v, err)
 	}
 }
 
-// paths names what changed, each place once. Past 500 it only names the
-// lists at the top, which is enough to know what to look at again.
-func paths(batch []trak.Append) []string {
-	short := func(p string) string {
-		f := strings.SplitN(p, ".", 3)
-		return strings.Join(f[:min(len(f), 2)], ".")
+// body reads a POST's JSON object.
+type body struct {
+	Name, Folder, Text string
+	Hidden             bool
+}
+
+func read(r *http.Request) (b body, err error) {
+	if err = json.NewDecoder(r.Body).Decode(&b); err != nil {
+		return b, fmt.Errorf("the body must be a JSON object: %w", err)
 	}
-	out := []string{}
-	seen := map[string]bool{}
-	for _, a := range batch {
-		p := a.Path
-		if len(batch) > 500 {
-			p = short(p)
+	for _, s := range []string{b.Name, b.Folder} {
+		if len(s) > 200 || strings.IndexFunc(s, unicode.IsControl) >= 0 {
+			return b, errors.New("a name or folder is one line of at most 200 bytes")
 		}
-		if !seen[p] {
-			seen[p] = true
-			out = append(out, p)
+	}
+	b.Name, b.Folder = strings.TrimSpace(b.Name), strings.Trim(strings.TrimSpace(b.Folder), "/")
+	return b, nil
+}
+
+// start makes a session: {name, folder?, text?}; text is its first message.
+func (w *Web) start(rw http.ResponseWriter, r *http.Request) {
+	b, err := read(r)
+	if err != nil {
+		answer(rw, http.StatusBadRequest, nil, err)
+		return
+	}
+	s, err := w.h.Start(b.Name)
+	if err == nil && b.Folder != "" {
+		err = w.write(s, "web_folder", b.Folder)
+	}
+	if err != nil {
+		answer(rw, http.StatusInternalServerError, nil, err)
+		return
+	}
+	if b.Text != "" {
+		s.Send("user", b.Text)
+	}
+	answer(rw, http.StatusCreated, w.status(s), nil)
+}
+
+// send gives the session a message from the person: {text}.
+func (w *Web) send(s *host.Session, r *http.Request) (any, error) {
+	b, err := read(r)
+	switch {
+	case err != nil:
+		return nil, err
+	case strings.TrimSpace(b.Text) == "":
+		return nil, errors.New("the message is empty")
+	case s.State() == "broken":
+		return nil, fmt.Errorf("the session is stopped: %v", s.Err())
+	}
+	s.Send("user", b.Text)
+	return w.status(s), nil
+}
+
+// set records one of web's own lists: rename {name}, move {folder}, hide {hidden}.
+func (w *Web) set(list string) func(s *host.Session, r *http.Request) (any, error) {
+	return func(s *host.Session, r *http.Request) (any, error) {
+		b, err := read(r)
+		if err != nil {
+			return nil, err
+		}
+		v := map[string]any{"web_name": b.Name, "web_folder": b.Folder, "web_hidden": b.Hidden}[list]
+		if list == "web_name" && b.Name == "" {
+			return nil, errors.New("the name is empty")
+		}
+		if err := w.write(s, list, v); err != nil {
+			return nil, err
+		}
+		return w.status(s), nil
+	}
+}
+
+// write appends to one of web's lists and keeps meta in step.
+func (w *Web) write(s *host.Session, list string, v any) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	m := w.get(s)
+	if err := s.Append(list, v); err != nil {
+		return err
+	}
+	switch list {
+	case "web_name":
+		m.name = v.(string)
+	case "web_folder":
+		m.folder = v.(string)
+	case "web_hidden":
+		m.hidden = v.(bool)
+	}
+	return nil
+}
+
+// get is a session's meta, read from the record the first time. w.mu is held.
+func (w *Web) get(s *host.Session) *meta {
+	if m := w.meta[s.Number()]; m != nil {
+		return m
+	}
+	v, at := w.h.File().Latest(), s.Path()
+	text := func(path string) string { t, _ := v.Text(at + "." + path); return t }
+	m := &meta{name: text("web_name"), folder: text("web_folder"), hidden: text("web_hidden") == "true"}
+	if m.name == "" {
+		m.name = text("name")
+	}
+	m.since = changed(v, at)
+	w.meta[s.Number()] = m
+	return m
+}
+
+// changed is when the kernel's state was last recorded, or the session made.
+func changed(v *trak.View, at string) int64 {
+	type created struct {
+		Created trak.Append `trak:",created"`
+	}
+	if l, err := v.List(at + ".kernel"); err == nil && l.Len() > 0 {
+		if xs, err := trak.Items[created](l, l.Len()-1, l.Len()); err == nil && len(xs) == 1 {
+			return xs[0].Created.Time.UnixMilli()
+		}
+	}
+	if o, err := v.Object(at); err == nil {
+		if a, err := o.Created(); err == nil {
+			return a.Time.UnixMilli()
+		}
+	}
+	return 0
+}
+
+// Session is one session as the API shows it.
+type Session struct {
+	ID      string `json:"id"`
+	N       int    `json:"n"`
+	Name    string `json:"name"`
+	State   string `json:"state"`
+	Since   int64  `json:"since"` // ms since 1970
+	Folder  string `json:"folder"`
+	Hidden  bool   `json:"hidden"`
+	Error   string `json:"error,omitempty"`   // why a broken session stopped
+	Program int    `json:"program,omitempty"` // the program that runs, if one does
+	Doing   string `json:"doing,omitempty"`   // its first line
+}
+
+func (w *Web) status(s *host.Session) Session {
+	w.mu.Lock()
+	m := *w.get(s)
+	w.mu.Unlock()
+	out := Session{ID: strconv.Itoa(s.Number()), N: s.Number(), Name: m.name, State: s.State(), Since: m.since,
+		Folder: m.folder, Hidden: m.hidden}
+	if out.Name == "" {
+		out.Name = "Session " + out.ID
+	}
+	if err := s.Err(); err != nil {
+		out.Error = err.Error()
+	}
+	if len(m.running) > 0 {
+		out.Program = m.running[len(m.running)-1]
+		path := fmt.Sprintf("%s.programs.%d.text", s.Path(), out.Program-1)
+		if l, err := w.h.File().Latest().Value(path); err == nil {
+			head, _ := l.Head(300)
+			out.Doing, _, _ = strings.Cut(strings.TrimSpace(strings.ToValidUTF8(string(head), "")), "\n")
 		}
 	}
 	return out
+}
+
+var columns = []map[string]any{
+	{"name": "n", "label": "#", "kind": "num", "sortable": true, "priority": 2},
+	{"name": "name", "label": "Name", "sortable": true, "priority": 1},
+	{"name": "state", "label": "State", "kind": "state", "sortable": true, "priority": 1},
+	{"name": "folder", "label": "Folder", "sortable": true, "priority": 3},
+	{"name": "since", "label": "Since", "kind": "time", "sortable": true, "priority": 4},
+	{"name": "hidden", "label": "Hidden", "sortable": true, "priority": 5},
+}
+
+// list answers a page of the sessions in the table widget's protocol:
+// ?offset=&limit=&sort=&q=, and hidden=1 to show hidden ones, folder=F for F
+// and the folders in it.
+func (w *Web) list(rw http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	offset, _ := strconv.Atoi(q.Get("offset"))
+	limit, err := strconv.Atoi(q.Get("limit"))
+	if err != nil || limit <= 0 {
+		limit = 100
+	}
+	limit, offset = min(limit, 500), max(offset, 0)
+	search, folder := strings.ToLower(q.Get("q")), strings.Trim(q.Get("folder"), "/")
+	var all []Session
+	for _, s := range w.h.Sessions() {
+		x := w.status(s)
+		text := strings.ToLower(fmt.Sprint(x.N, " ", x.Name, " ", x.State, " ", x.Folder))
+		if x.Hidden && q.Get("hidden") != "1" || !strings.Contains(text, search) ||
+			folder != "" && x.Folder != folder && !strings.HasPrefix(x.Folder, folder+"/") {
+			continue
+		}
+		all = append(all, x)
+	}
+	key, desc := strings.CutPrefix(q.Get("sort"), "-")
+	less := map[string]func(a, b Session) bool{
+		"name":   func(a, b Session) bool { return strings.ToLower(a.Name) < strings.ToLower(b.Name) },
+		"state":  func(a, b Session) bool { return a.State < b.State },
+		"folder": func(a, b Session) bool { return a.Folder < b.Folder },
+		"since":  func(a, b Session) bool { return a.Since < b.Since },
+		"hidden": func(a, b Session) bool { return !a.Hidden && b.Hidden },
+	}[key]
+	sort.SliceStable(all, func(i, j int) bool {
+		a, b := all[i], all[j]
+		if less != nil && (less(a, b) || less(b, a)) {
+			return less(a, b) != desc
+		}
+		return (a.N < b.N) != (desc && less == nil) // ties in their order
+	})
+	rows := []map[string]any{}
+	for _, x := range all[min(offset, len(all)):min(offset+limit, len(all))] {
+		hidden := ""
+		if x.Hidden {
+			hidden = "hidden"
+		}
+		rows = append(rows, map[string]any{"id": x.ID, "cells": map[string]any{
+			"n": x.N, "name": x.Name, "state": x.State, "folder": x.Folder, "since": x.Since, "hidden": hidden}})
+	}
+	answer(rw, http.StatusOK, map[string]any{"total": len(all), "columns": columns, "rows": rows}, nil)
 }

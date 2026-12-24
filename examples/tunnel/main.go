@@ -1,6 +1,6 @@
 // Command tunnel is the tunnel module's example host: a page with the
 // tunnels widget, on loopback, behind bittle's guard. Run it from the repository's
-// root, since it serves web/widgets/client.js from there:
+// root, since it serves legacy/web/widgets/client.js from there:
 //
 //	go run ./examples/tunnel -known-hosts ~/.ssh/known_hosts [-open me@box:8080]
 //	go run ./examples/tunnel -demo    # no ssh: a local page stands in for the far end
@@ -32,7 +32,7 @@ func main() {
 	known := flag.String("known-hosts", "", "the known-hosts file for ssh")
 	open := flag.String("open", "", "a tunnel to open at once: TARGET:PORT")
 	demo := flag.Bool("demo", false, "serve a local page instead of running ssh")
-	widgets := flag.String("widgets", "web/widgets", "the folder of client.js and bittle.css")
+	widgets := flag.String("widgets", "legacy/web/widgets", "the folder of client.js and bittle.css")
 	flag.Parse()
 
 	o := tunnel.Options{KnownHosts: *known, Logf: log.Printf}

@@ -61,7 +61,8 @@
 [data-state=auto] { --state: var(--bittle-auto); }
 [data-state=resume] { --state: var(--bittle-resume); }
 [data-state=compact] { --state: var(--bittle-compact); }
-[data-state=done], [data-state=ready] { --state: var(--bittle-bash); }
+[data-state=done], [data-state=ready], [data-state=running] { --state: var(--bittle-bash); }
+[data-state="waiting to retry"], [data-state=stopping] { --state: var(--bittle-approval); }
 :is([data-state=trouble], [data-state=timeout], [data-state=killed], [data-state=lost], [data-state=blocked], [data-state=refused],
   [data-state=rejected], [data-state=broken], [data-state=expired], [data-state=failing]) { --state: var(--bittle-trouble); }
 :is([data-state=login], [data-state=quota], [data-state=stopped]) { --state: var(--bittle-approval); }
@@ -105,3 +106,17 @@ bittle-table { display: flex; flex-direction: column; min-height: 0; height: 100
   .bittle-table > .b-bar input { flex: 1 1 100%; }
   .bittle-table .b-cell { padding: 0 5px; }
 }
+
+/* The status widget (web's status.js): a dot, the name, the state, for how long, what runs. */
+bittle-status { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0;
+  color: var(--bittle-fg); font: var(--bittle-font); }
+.bittle-status .b-state { flex: none; width: 8px; height: 8px; border-radius: 50%; align-self: center;
+  background: var(--state, var(--bittle-idle)); }
+.bittle-status .b-state:not([data-state]), .bittle-status .b-state[data-state=""] { visibility: hidden; }
+.bittle-status .b-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 24em; }
+.bittle-status .b-what { color: var(--state, var(--bittle-dim)); }
+.bittle-status .b-time { color: var(--bittle-dim); font-variant-numeric: tabular-nums; }
+.bittle-status .b-doing { flex-basis: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: var(--bittle-mono); color: var(--bittle-dim); }
+.bittle-status .b-doing:empty { display: none; }
+.bittle-status .bittle-error { flex-basis: 100%; padding: 0; }

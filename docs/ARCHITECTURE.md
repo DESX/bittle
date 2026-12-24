@@ -319,9 +319,23 @@ It supplies `host.Options.Spec`, built from those values with the `shell` and `b
 - the sessions list as table pages, with each session's name, state, folder and hidden flag, kept in its own lists;
 - start, send, stop, rename, hide and move;
 - the event stream, from `Host.Subscribe`;
+- a program's output, live while it runs and in ranges after;
 - `client.js`, `bittle.css` and the status widget.
 
-`web.Options.Spec` comes from `settings`. It decides nothing about who may reach it.
+`web.Module()` goes in `host.Options.Modules`: it adds the lists `web_name`, `web_folder` and `web_hidden` to each session. `web.New(h, web.Options{Open, Beat})` is an `http.Handler`, mounted anywhere with `http.StripPrefix`; `web.Widgets` holds `client.js` and `status.js`, served beside `widgets/`. A new session's `Spec` comes from `host.Options.Spec` (later from `settings`), so web needs none. Its endpoints, under the mount:
+
+| Endpoint | Answer |
+|---|---|
+| `GET sessions?offset=&limit=&sort=&q=&hidden=1&folder=F` | a table page; columns `n`, `name`, `state`, `folder`, `since`, `hidden`; hidden sessions only with `hidden=1`; `folder` takes F and the folders in it; `limit` at most 500 |
+| `GET sessions/N` | `{id, n, name, state, since, folder, hidden, error?, program?, doing?}`: `since` is when the state changed, `program` the one that runs and `doing` its first line |
+| `POST sessions` `{name, folder?, text?}` | 201 and the session; `text` is its first message |
+| `POST sessions/N/send` `{text}` | the session; 400 for an empty message or a broken session |
+| `POST sessions/N/stop` | the session |
+| `POST sessions/N/rename` `{name}`, `move` `{folder}`, `hide` `{hidden}` | the session |
+| `GET sessions/N/programs/P/output?offset=&limit=` | at most `limit` bytes (default 1 MiB, at most 4 MiB) from `offset`, with `X-Bittle-Offset` and `X-Bittle-Running`. Running: what the file has, then live output, until the end, `limit`, or 5 minutes. Ended: a range of the file, with `X-Bittle-Size` |
+| `GET events` | the event stream (SSE): `hello {resumed, beat}`, then each host event but `output` as `{session, kind, path?, text?, program?, prompt?}` with an id, and a `beat` event every 15 s |
+
+Every POST needs `X-Bittle: 1`, a header a form can't send, and a body of at most 1 MiB; an error is `{"error": ...}`. The stream resumes after `Last-Event-ID` from the last 4096 events; a stream that can't (a restart, or the host cut web off) opens with `resumed: false`, and the client reads again what it shows. A stream that falls 1024 events behind, or whose host subscription got `lost`, ends, and the client comes back. `client.js` exports `setBase`, `url`, `request`, `get`, `post`, `subscribe` and `connection`, and is every table's `BittleTable.request`. `<bittle-status session="N">` shows a session's state, the program that runs, and for how long. Web decides nothing about who may reach it: the application mounts it behind `guard`, and its pages need nothing inline.
 
 **guard.** Who may reach an application's HTTP: a token always, on loopback too, since the agent's own programs can reach loopback. The person gets in through a one-time login link the application prints, which sets the token as a cookie. The cli sends the token as a bearer token, read from a token file only this user can read, and can ask for a new login link. The token may be kept across restarts in that file. It also refuses cross-site and same-site requests, and checks the Host and the exact Origin against DNS rebinding. It sends the whole set of security headers, CSP included, with `frame-ancestors 'none'`. Its `frame-src` lists the origins of a function the application passes in, usually `tunnel`'s list, so an application never writes an origin itself and guard needs no import. Sophie's guard moves here (principle 3).
 

@@ -83,7 +83,7 @@ Where the 8.3 ms of a turn go: 6.4 ms from starting the script to its recorded e
 | 3.7 Run contexts and their questions | `internal/shell/`, `ask.go` |
 | 3.8 Settings | `settings.go`, one table for schema, defaults, editor and commands |
 | 3.9 Backends and login | `backends.go`, `backend/` |
-| 4 Widgets | `web/widgets/`, served by `web/web.go` |
+| 4 Widgets | `legacy/web/widgets/`, served by `legacy/web/web.go` |
 | 9 Test rig | `backend/fake.go`, `backend/replay.go`, `clock/`, `rig/`, `scenarios/` |
 | 9.1 Update from Joel | the fake backend as an ordinary kind, `@repeat` with several scripts, `pace.reply` and `pace.bash`, `<bittle-tree>` |
 
