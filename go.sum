@@ -1,6 +1,2 @@
-github.com/desx/trak/go v1.1.1-0.20261220035653-7cd4a56194fa h1:6eN6zqQM4xQxZ1vpONVPDJAiMv4a7UCQkRLRnjLPX7o=
-github.com/desx/trak/go v1.1.1-0.20261220035653-7cd4a56194fa/go.mod h1:OX/JOM1J7sqweD26XIqu2a/EIHQqK/OCf926rRj5Iiw=
-github.com/desx/trak/go v1.1.1-0.20261224190832-4aef3e37e52e h1:UusYDx2HjjUoBlzZB3gc6v5wcFNrlzHSjmfR+/8kINw=
-github.com/desx/trak/go v1.1.1-0.20261224190832-4aef3e37e52e/go.mod h1:OX/JOM1J7sqweD26XIqu2a/EIHQqK/OCf926rRj5Iiw=
-github.com/desx/trak/go v1.1.1-0.20261224192529-92006732d935 h1:eOdkObarDkX/CVQzwfI/fiOogFVsn07oIjysv/s/CKE=
-github.com/desx/trak/go v1.1.1-0.20261224192529-92006732d935/go.mod h1:OX/JOM1J7sqweD26XIqu2a/EIHQqK/OCf926rRj5Iiw=
+github.com/desx/trak/go v1.1.1-0.20261224205146-da81db143a7e h1:sV3FqrDY8oc/+Hzu3T+y0l2raYKIFOvDGSMP8SxQ8r8=
+github.com/desx/trak/go v1.1.1-0.20261224205146-da81db143a7e/go.mod h1:OX/JOM1J7sqweD26XIqu2a/EIHQqK/OCf926rRj5Iiw=
