@@ -43,6 +43,7 @@ type Options struct {
 
 // Tunnel is one tunnel, as List shows it.
 type Tunnel struct {
+	ID      string `json:"id"` // new for every Open, never reused
 	Name    string `json:"name"`
 	Target  string `json:"target"` // user@host
 	Remote  string `json:"remote"` // host:port at the far end
@@ -154,7 +155,7 @@ func (ts *Tunnels) Open(target, remote, name string, byAgent bool) (Tunnel, erro
 	if err != nil {
 		return Tunnel{}, err
 	}
-	t := &Tunnel{Name: name, Target: target, Remote: remote, ByAgent: byAgent, State: "pending",
+	t := &Tunnel{ID: random(32), Name: name, Target: target, Remote: remote, ByAgent: byAgent, State: "pending",
 		cookie: random(64), codes: map[string]time.Time{}, far: map[string]bool{}}
 	t.host = fmt.Sprintf("t-%s.localhost:%d", random(8), ln.Addr().(*net.TCPAddr).Port)
 	t.Origin = "http://" + t.host
@@ -173,7 +174,7 @@ func (ts *Tunnels) Open(target, remote, name string, byAgent bool) (Tunnel, erro
 	if !byAgent || ts.allowed(target) {
 		ts.start(t)
 	}
-	return *t, nil
+	return t.view(), nil
 }
 
 func (ts *Tunnels) allowed(target string) bool {
@@ -185,13 +186,38 @@ func (ts *Tunnels) allowed(target string) bool {
 	return false
 }
 
+// Ref names a tunnel as the person saw it: its ID, and the target and remote
+// shown with it. A name alone would let the agent close a tunnel and open
+// another under that name between what the person sees and what they click.
+type Ref struct {
+	ID     string `json:"id"`
+	Target string `json:"target"`
+	Remote string `json:"remote"`
+}
+
+// find is the tunnel r names, if it is still the one the person saw. ts.mu is held.
+func (ts *Tunnels) find(r Ref) (*Tunnel, error) {
+	for _, t := range ts.all {
+		if r.ID != "" && t.ID == r.ID {
+			if t.Target != r.Target || t.Remote != r.Remote {
+				return nil, fmt.Errorf("tunnel %s goes to %s %s, not to what was shown", t.Name, t.Target, t.Remote)
+			}
+			return t, nil
+		}
+	}
+	return nil, errors.New("that tunnel is gone; it was closed or replaced")
+}
+
 // Approve lets a pending tunnel start: only the person's door calls it.
-func (ts *Tunnels) Approve(name string) error {
+func (ts *Tunnels) Approve(r Ref) error {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
-	t := ts.all[name]
-	if t == nil || t.State != "pending" {
-		return fmt.Errorf("no pending tunnel %s", name)
+	t, err := ts.find(r)
+	if err != nil {
+		return err
+	}
+	if t.State != "pending" {
+		return fmt.Errorf("tunnel %s is not pending", t.Name)
 	}
 	ts.start(t)
 	return nil
@@ -280,30 +306,54 @@ func (ts *Tunnels) set(t *Tunnel, state, why string) {
 	}
 }
 
-// Close ends a tunnel, pending or not.
-func (ts *Tunnels) Close(name string) error {
+// Close ends the tunnel the person saw, pending or not.
+func (ts *Tunnels) Close(r Ref) error {
+	ts.mu.Lock()
+	t, err := ts.find(r)
+	ts.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	ts.end(t)
+	return nil
+}
+
+// closeByAgent ends a tunnel the agent opened, and no other.
+func (ts *Tunnels) closeByAgent(name string) error {
 	ts.mu.Lock()
 	t := ts.all[name]
-	delete(ts.all, name)
-	if t != nil {
-		t.State = "closed"
-	}
 	ts.mu.Unlock()
-	if t == nil {
-		return fmt.Errorf("no tunnel %s", name)
+	if t == nil || !t.ByAgent {
+		return fmt.Errorf("no tunnel %s that the agent opened", name)
 	}
+	ts.end(t)
+	return nil
+}
+
+func (ts *Tunnels) end(t *Tunnel) {
+	ts.mu.Lock()
+	if ts.all[t.Name] == t {
+		delete(ts.all, t.Name)
+	}
+	t.State = "closed"
+	ts.mu.Unlock()
 	if t.stop != nil {
 		t.stop()
 	}
 	t.server.Close()
 	os.Remove(t.socket)
-	return nil
 }
 
 // CloseAll ends every tunnel.
 func (ts *Tunnels) CloseAll() {
-	for _, t := range ts.List() {
-		ts.Close(t.Name)
+	ts.mu.Lock()
+	all := make([]*Tunnel, 0, len(ts.all))
+	for _, t := range ts.all {
+		all = append(all, t)
+	}
+	ts.mu.Unlock()
+	for _, t := range all {
+		ts.end(t)
 	}
 }
 
@@ -313,10 +363,16 @@ func (ts *Tunnels) List() []Tunnel {
 	defer ts.mu.Unlock()
 	list := make([]Tunnel, 0, len(ts.all))
 	for _, t := range ts.all {
-		list = append(list, *t)
+		list = append(list, t.view())
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
 	return list
+}
+
+// view is what may leave the module: no token, code or socket.
+func (t *Tunnel) view() Tunnel {
+	return Tunnel{ID: t.ID, Name: t.Name, Target: t.Target, Remote: t.Remote, State: t.State,
+		Error: t.Error, Origin: t.Origin, ByAgent: t.ByAgent}
 }
 
 // Origins are the tunnels' origins, for the application's frame-src.
@@ -354,12 +410,15 @@ func (ts *Tunnels) Check(name string) (string, error) {
 
 // Login gives a one-time link for the person, valid for two minutes, that
 // sets the tunnel's cookie in their browser.
-func (ts *Tunnels) Login(name string) (string, error) {
+func (ts *Tunnels) Login(r Ref) (string, error) {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
-	t := ts.all[name]
-	if t == nil || t.State == "pending" {
-		return "", fmt.Errorf("no open tunnel %s", name)
+	t, err := ts.find(r)
+	if err != nil {
+		return "", err
+	}
+	if t.State == "pending" {
+		return "", fmt.Errorf("tunnel %s waits for a yes", t.Name)
 	}
 	code := random(64)
 	now := time.Now()

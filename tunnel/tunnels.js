@@ -59,9 +59,12 @@ class BittleTunnels extends HTMLElement {
     try { tunnels = await this.call('list'); } catch (err) { setText(this.error, err.message); return; }
     const rows = tunnels.map((t) => {
       const actions = make('td');
-      if (t.state === 'pending') actions.append(button('Allow', () => this.act('approve', { name: t.name })));
-      else actions.append(button('Show', () => this.show(t)));
-      actions.append(button(t.state === 'pending' ? 'Refuse' : 'Close', () => this.act('close', { name: t.name })));
+      // Each action names this row's tunnel and what it shows, so a tunnel
+      // replaced under the same name since is refused, not acted on.
+      const ref = { id: t.id, target: t.target, remote: t.remote };
+      if (t.state === 'pending') actions.append(button('Allow', () => this.act('approve', ref)));
+      else actions.append(button('Show', () => this.show(t, ref)));
+      actions.append(button(t.state === 'pending' ? 'Refuse' : 'Close', () => this.act('close', ref)));
       // The target is the module's own record, not text from the far end.
       const state = t.state + (t.by_agent ? ', asked by the agent' : '') + (t.error ? ': ' + t.error : '');
       return make('tr', '', make('td', '', t.name), make('td', '', t.target), make('td', '', t.remote), make('td', '', state), actions);
@@ -69,8 +72,8 @@ class BittleTunnels extends HTMLElement {
     this.list.replaceChildren(make('tr', '', ...['Name', 'Target', 'Remote', 'State', ''].map((h) => make('th', '', h))), ...rows);
   }
 
-  async show(t) {
-    const v = await this.act('login', { name: t.name });
+  async show(t, ref) {
+    const v = await this.act('login', ref);
     if (!v) return;
     if (!customElements.get('bittle-frame')) {
       window.open(v.url, '_blank', 'noopener,noreferrer');

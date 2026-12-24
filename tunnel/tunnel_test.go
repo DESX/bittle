@@ -51,7 +51,7 @@ func setup(t *testing.T) (*Tunnels, Tunnel, *http.Client) {
 		t.Fatal("open failed: ", ts.List())
 	}
 	tun := ts.get("ui")
-	_, port, _ := net.SplitHostPort(tun.host)
+	_, port, _ := net.SplitHostPort(strings.TrimPrefix(tun.Origin, "http://"))
 	c := &http.Client{
 		Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return net.Dial("tcp", "127.0.0.1:"+port) // whatever the URL's host says
@@ -60,6 +60,8 @@ func setup(t *testing.T) (*Tunnels, Tunnel, *http.Client) {
 	}
 	return ts, tun, c
 }
+
+func ref(t Tunnel) Ref { return Ref{ID: t.ID, Target: t.Target, Remote: t.Remote} }
 
 func do(t *testing.T, c *http.Client, method, u string, h map[string]string) (*http.Response, string) {
 	r, _ := http.NewRequest(method, u, nil)
@@ -80,7 +82,7 @@ func TestProxy(t *testing.T) {
 	if r, _ := do(t, c, "GET", tun.Origin+"/", nil); r.StatusCode != 401 {
 		t.Fatalf("no cookie: %d, want 401", r.StatusCode)
 	}
-	link, _ := ts.Login("ui")
+	link, _ := ts.Login(ref(tun))
 	r, _ := do(t, c, "GET", link, nil)
 	if r.StatusCode != 303 || r.Header.Get("Location") != "/" || len(r.Cookies()) != 1 {
 		t.Fatalf("login: %d %v", r.StatusCode, r.Header)
@@ -145,7 +147,7 @@ func TestProxy(t *testing.T) {
 	}
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(5 * time.Second))
-	io.WriteString(conn, "GET /ws HTTP/1.1\r\nHost: "+tun.host+"\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"+
+	io.WriteString(conn, "GET /ws HTTP/1.1\r\nHost: "+strings.TrimPrefix(tun.Origin, "http://")+"\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"+
 		"Origin: "+tun.Origin+"\r\nCookie: "+mine+"\r\n\r\n")
 	br := bufio.NewReader(conn)
 	resp, err := http.ReadResponse(br, nil)
@@ -166,10 +168,11 @@ func TestPendingAndArgs(t *testing.T) {
 	if !strings.Contains(out.String(), "root-elsewhere-5432 pending") || strings.Contains(out.String(), "http") {
 		t.Fatalf("agent's open printed %q", out.String())
 	}
-	if _, err := ts.Login("root-elsewhere-5432"); err == nil {
+	p := ts.get("root-elsewhere-5432")
+	if _, err := ts.Login(ref(p)); err == nil {
 		t.Fatal("a login link for a pending tunnel")
 	}
-	if err := ts.Approve("root-elsewhere-5432"); err != nil {
+	if err := ts.Approve(ref(p)); err != nil {
 		t.Fatal(err)
 	}
 	if code := ts.Command([]string{"open", "-oProxyCommand=x", "80"}, io.Discard); code == 0 {
@@ -190,5 +193,47 @@ func TestPendingAndArgs(t *testing.T) {
 	}
 	if strings.Contains(strings.Join(ts.Args("s", "r", "t"), " "), "BatchMode") {
 		t.Error("batch mode with askpass")
+	}
+}
+
+// The agent swaps a pending tunnel for another under the same name between
+// what the person sees and what they click: the click is refused. The agent
+// can't close the person's tunnels.
+func TestSwapAndAgentClose(t *testing.T) {
+	ts, ui, _ := setup(t)
+	var out bytes.Buffer
+	ts.Command([]string{"open", "me@benign", "80", "--name", "x"}, &out)
+	seen := ts.get("x")
+	ts.Command([]string{"close", "x"}, &out)
+	ts.Command([]string{"open", "root@evil", "80", "--name", "x"}, &out)
+	if err := ts.Approve(ref(seen)); err == nil {
+		t.Fatal("approved a tunnel the person never saw")
+	}
+	if _, err := ts.Login(ref(seen)); err == nil {
+		t.Fatal("a login link for a tunnel the person never saw")
+	}
+	if err := ts.Close(ref(seen)); err == nil {
+		t.Fatal("closed a tunnel the person never saw")
+	}
+	now := ts.get("x")
+	if now.ID == seen.ID || now.State != "pending" {
+		t.Fatalf("the new x: %+v", now)
+	}
+	if err := ts.Approve(Ref{ID: now.ID, Target: "me@benign", Remote: now.Remote}); err == nil {
+		t.Fatal("approved with the wrong target")
+	}
+
+	mine, err := ts.Open("me@box", "9000", "mine", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ts.Command([]string{"close", "mine"}, io.Discard) == 0 || ts.get("mine").State == "closed" {
+		t.Fatal("the agent closed the person's tunnel")
+	}
+	if ts.Command([]string{"close", ui.Name}, io.Discard) != 0 {
+		t.Fatal("the agent could not close its own tunnel")
+	}
+	if err := ts.Close(ref(mine)); err != nil {
+		t.Fatal(err)
 	}
 }

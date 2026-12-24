@@ -31,21 +31,23 @@ func (ts *Tunnels) Handler() http.Handler {
 		t, err := ts.Open(a.Target, a.Remote, a.Name, false)
 		reply(w, t, err)
 	})
-	named := func(path string, f func(name string) (any, error)) {
+	// Each carries the tunnel's id and the target and remote the person saw,
+	// and is refused if the tunnel is no longer that one.
+	shown := func(path string, f func(r Ref) (any, error)) {
 		mux.HandleFunc("POST /"+path, func(w http.ResponseWriter, r *http.Request) {
-			var a struct{ Name string }
+			var a Ref
 			if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&a); err != nil {
 				reply(w, nil, err)
 				return
 			}
-			v, err := f(a.Name)
+			v, err := f(a)
 			reply(w, v, err)
 		})
 	}
-	named("approve", func(n string) (any, error) { return nil, ts.Approve(n) })
-	named("close", func(n string) (any, error) { return nil, ts.Close(n) })
-	named("login", func(n string) (any, error) {
-		u, err := ts.Login(n)
+	shown("approve", func(r Ref) (any, error) { return nil, ts.Approve(r) })
+	shown("close", func(r Ref) (any, error) { return nil, ts.Close(r) })
+	shown("login", func(r Ref) (any, error) {
+		u, err := ts.Login(r)
 		return map[string]string{"url": u}, err
 	})
 	return mux
@@ -69,12 +71,10 @@ const Prompt = "`bittle tunnel open TARGET [HOST:]PORT [--name NAME]` opens an S
 	"for the person to see in the application; `bittle tunnel list|check NAME|close NAME`. " +
 	"A target the person has not allowed waits for their yes."
 
-// Command is the agent's door: it never prints a token or a login link, and
-// can't approve its own tunnel.
+// Command is the agent's door: it never prints a token or a login link,
+// can't approve its own tunnel, and closes only tunnels the agent opened.
+// The host passes the arguments after the word "tunnel".
 func (ts *Tunnels) Command(args []string, out io.Writer) int {
-	if len(args) > 0 && args[0] == "tunnel" {
-		args = args[1:]
-	}
 	if len(args) == 0 {
 		fmt.Fprintln(out, Usage)
 		return 2
@@ -110,7 +110,7 @@ func (ts *Tunnels) Command(args []string, out io.Writer) int {
 		fmt.Fprintln(out, s)
 		return 0
 	case args[0] == "close" && len(args) == 2:
-		if err := ts.Close(args[1]); err != nil {
+		if err := ts.closeByAgent(args[1]); err != nil {
 			fmt.Fprintln(out, err)
 			return 1
 		}
@@ -124,7 +124,7 @@ func (ts *Tunnels) get(name string) Tunnel {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
 	if t := ts.all[name]; t != nil {
-		return *t
+		return t.view()
 	}
 	return Tunnel{Name: name, State: "closed"}
 }
