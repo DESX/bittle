@@ -1,9 +1,12 @@
 // Command tunnel is the tunnel module's example host: a page with the
-// tunnels widget, on loopback, behind bittle's guard. Run it from the repository's
-// root, since it serves legacy/web/widgets/client.js from there:
+// tunnels widget, on loopback, behind bittle's guard; the widgets come from
+// widgets.Handler, with web's client.js and frame.js:
 //
 //	go run ./examples/tunnel -known-hosts ~/.ssh/known_hosts [-open me@box:8080]
 //	go run ./examples/tunnel -demo    # no ssh: a local page stands in for the far end
+//
+// browser.mjs, beside it, is the isolation check: a hostile tunnel page
+// against the application, the other tunnels and the person's loopback.
 package main
 
 import (
@@ -21,21 +24,33 @@ import (
 	"github.com/desx/bittle/frame"
 	"github.com/desx/bittle/guard"
 	"github.com/desx/bittle/tunnel"
+	"github.com/desx/bittle/web"
+	"github.com/desx/bittle/widgets"
 )
 
-const page = `<!DOCTYPE html><meta charset="utf-8"><title>tunnels</title>
-<script type="module" src="widgets/frame.js"></script>
-<script type="module" src="widgets/tunnels.js"></script>
-<bittle-tunnels api="api/tunnel/"></bittle-tunnels>`
+// Page is the example's page: tunnel's widget, under web's base /api/.
+const Page = `<!DOCTYPE html><meta charset="utf-8"><title>tunnels</title>
+<meta name="bittle-base" content="/api/">
+<link rel="stylesheet" href="/widgets/bittle.css">
+<link rel="stylesheet" href="/widgets/tunnels.css">
+<script type="module" src="/widgets/frame.js"></script>
+<script type="module" src="/widgets/tunnels.js"></script>
+<bittle-tunnels></bittle-tunnels>`
 
 func main() {
 	known := flag.String("known-hosts", "", "the known-hosts file for ssh")
 	open := flag.String("open", "", "a tunnel to open at once: TARGET:PORT")
 	demo := flag.Bool("demo", false, "serve a local page instead of running ssh")
-	widgets := flag.String("widgets", "legacy/web/widgets", "the folder of client.js and bittle.css")
 	flag.Parse()
 
-	o := tunnel.Options{KnownHosts: *known, Logf: log.Printf}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		log.Fatal(err)
+	}
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	// Only the application's page may frame a tunnel.
+	o := tunnel.Options{KnownHosts: *known, Logf: log.Printf,
+		Ancestors: []string{"http://127.0.0.1:" + port, "http://localhost:" + port}}
 	if *demo {
 		o.Forward = farEnd
 	}
@@ -55,15 +70,9 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.Handle("/api/tunnel/", http.StripPrefix("/api/tunnel", ts.Handler()))
-	mux.Handle("/widgets/tunnels.js", http.StripPrefix("/widgets/", http.FileServerFS(tunnel.Widgets)))
-	mux.Handle("/widgets/frame.js", http.StripPrefix("/widgets/", http.FileServerFS(frame.Widgets)))
-	mux.Handle("/widgets/", http.StripPrefix("/widgets/", http.FileServer(http.Dir(*widgets))))
-	mux.HandleFunc("/{$}", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, page) })
+	mux.Handle("/widgets/", http.StripPrefix("/widgets", widgets.Handler(web.Widgets, frame.Widgets, tunnel.Widgets)))
+	mux.HandleFunc("/{$}", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, Page) })
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		log.Fatal(err)
-	}
 	// The application's guard: a one-time login link, Host, Origin and
 	// Sec-Fetch-Site checks, and a CSP whose frame-src is the tunnels' origins.
 	g, err := guard.New(guard.Options{Addr: ln.Addr().String(), Frames: ts.Origins})
