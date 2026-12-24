@@ -1,6 +1,6 @@
 # Security
 
-What Bittle's modules protect, and what they don't. The design is in [ARCHITECTURE.md](ARCHITECTURE.md), sections 1.5 and 7. Each module that handles a secret or an untrusted page fills in its own section here once it is built and has had a hostile review. Until then, nothing here is a claim.
+What Bittle's modules protect, and what they don't. The design is in [ARCHITECTURE.md](ARCHITECTURE.md), sections 1.5 and 7. Each module that handles a secret or an untrusted page has its own section here, written after its hostile review: guard, secret, tunnel with frame, and connections.
 
 ## The stance
 
@@ -37,7 +37,7 @@ Guard has had a hostile review (2026-12-24); its findings are fixed or listed he
 
 ## secret
 
-Secret has had a hostile review (2026-12-24); its findings are fixed or listed here.
+Secret has had two hostile reviews (2026-12-24). The first one's findings are fixed or listed here. The second found a critical theft of a token; its fix is under way on a branch of its own, and this section does not yet describe it.
 
 **The path of a value.** The person types it into the widget, which sends it in one `POST` to `secret`'s handler (behind guard) and empties the box at once. The handler reads it into one byte slice and hands that to the waiting question, which writes it to the askpass process over the unix socket and zeroes it. The askpass process reads it into a fixed buffer, writes it to its stdout, which is ssh's pipe, and zeroes the buffer. It is never in a log, an event, the list of questions, an error text, a command line, the environment or a file. Nothing is remembered: each ask is new. A test sends a known secret through a fake ssh and through a real ssh login (a user-level sshd on loopback, a key with a passphrase) and searches the logs, the events, the environment, ssh's stderr, sshd's log and the test's own folders (its `TMPDIR` too) for it. The widget works under guard's CSP: it has no inline script or style, and talks only to its own origin.
 
@@ -93,7 +93,7 @@ Through two hostile reviews by fresh readers; what they found, and what was done
 - **A browser that doesn't resolve `*.localhost` to loopback**: the tunnel doesn't load, since only its own host name is accepted.
 - **A compromised far end, or an sshd** that lies about the forward.
 
-**What the hostile review found, and what was done.**
+**What the first hostile review found, and what was done.**
 
 - The agent could swap a tunnel's target between what the person saw and approved, since approve, login and close took a name: ids, with the target and remote shown.
 - The agent could close the person's tunnels: only its own now.
@@ -105,6 +105,16 @@ Through two hostile reviews by fresh readers; what they found, and what was done
 - Header stripping was a denylist, and `Authorization` passed for good after one `WWW-Authenticate`: an allowlist, and `Authorization` decided (DECISIONS.md).
 - A `Set-Cookie` in a 1xx answer skipped the rewrite: 1xx keep only `Link`.
 - The cookie on other ports of the tunnel's name: written down above, not fixed.
+
+**What the second review found, and what was done** (2026-12-24):
+
+- The agent could steal the person's click: Allow and Show shared a column, and rows were redrawn by name every 2 s, so a pending row could slide under the pointer (an agent tunnel to `10.0.0.5:2375` was allowed by a click aimed at another tunnel's Show). The agent's requests in their own block, rows that keep their place, Allow armed after a second and confirmed in a dialog, and a token bucket for the agent's opens.
+- A tunnel's page was a launch point into the person's loopback: reading a CORS-* local server, blind POSTs to localhost ports, frames of other tunnels with their cookies. The proxy's own policy on every answer, with `frame-ancestors`.
+- Tunnels did not work in WebKit: the `Secure` cookie was never stored on `http://t-X.localhost`. The cookie set twice, and a Tab button.
+- A nameless `Set-Cookie` passed `inbound`, and the login check took the first cookie of its name: dropped, and every one tried.
+- A target's host could start with `-` (`a@-ebash`): user and host checked apart, and lengths capped at 255.
+- The agent's list and check showed the person's tunnels: only its own now.
+- The guard section said a tunnel page on `a.localhost` is same-site with the application; it is cross-site in Chromium and Firefox. Corrected.
 
 ## connections
 
@@ -139,12 +149,3 @@ Connections has had a hostile review (2026-12-24); its findings are fixed or lis
 - `Load` trusted the record (a name like `../x/y`, a URL with a login or query, the header `Host`, a bogus method shown as ready): each item is checked and a bad one skipped.
 - Secrets under 4 bytes were never scrubbed: under 8 characters is refused. `Delete` did not tell `Changed`: it does. A login over plain http to another host was allowed: `plain_http`. The key file was read unbounded from any path: bounded, regular, no link.
 - backend's `TestFakeStalls` was flaky on Go 1.22: a nil channel for a stall.
-The second review (2026-12-24):
-
-- The agent could steal the person's click: Allow and Show shared a column, and rows were redrawn by name every 2 s, so a pending row could slide under the pointer (an agent tunnel to `10.0.0.5:2375` was allowed by a click aimed at another tunnel's Show). The agent's requests in their own block, rows that keep their place, Allow armed after a second and confirmed in a dialog, and a token bucket for the agent's opens.
-- A tunnel's page was a launch point into the person's loopback: reading a CORS-* local server, blind POSTs to localhost ports, frames of other tunnels with their cookies. The proxy's own policy on every answer, with `frame-ancestors`.
-- Tunnels did not work in WebKit: the `Secure` cookie was never stored on `http://t-X.localhost`. The cookie set twice, and a Tab button.
-- A nameless `Set-Cookie` passed `inbound`, and the login check took the first cookie of its name: dropped, and every one tried.
-- A target's host could start with `-` (`a@-ebash`): user and host checked apart, and lengths capped at 255.
-- The agent's list and check showed the person's tunnels: only its own now.
-- The guard section said a tunnel page on `a.localhost` is same-site with the application; it is cross-site in Chromium and Firefox. Corrected.
