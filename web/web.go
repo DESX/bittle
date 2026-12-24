@@ -57,8 +57,9 @@ type Web struct {
 	mux *http.ServeMux
 	hub hub
 
-	mu   sync.Mutex    // guards meta and serializes web's appends
-	meta map[int]*meta // by session number, read from the record when first needed
+	mu    sync.Mutex    // guards meta
+	meta  map[int]*meta // by session number, read from the record when first needed
+	locks sync.Map      // session number to *sync.Mutex: one session's appends in order
 }
 
 // meta is what the sessions list shows of a session besides its state.
@@ -66,7 +67,7 @@ type meta struct {
 	name, folder string
 	hidden       bool
 	since        int64 // ms since 1970: when the state last changed
-	running      []int // its programs that run, the latest last
+	running      []int // its jobs that run, the latest last: not its watchdog or monitor programs
 }
 
 // New serves h. Close ends what it started.
@@ -212,14 +213,19 @@ func (w *Web) set(list string) func(s *host.Session, r *http.Request) (any, erro
 	}
 }
 
-// write appends to one of web's lists and keeps meta in step.
+// write appends to one of web's lists and keeps meta in step. The append
+// waits for the record, and may wait for the host's loop, so only that
+// session's writes wait for it.
 func (w *Web) write(s *host.Session, list string, v any) error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	m := w.get(s)
+	l, _ := w.locks.LoadOrStore(s.Number(), new(sync.Mutex))
+	l.(*sync.Mutex).Lock()
+	defer l.(*sync.Mutex).Unlock()
 	if err := s.Append(list, v); err != nil {
 		return err
 	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	m := w.get(s)
 	switch list {
 	case "web_name":
 		m.name = v.(string)
@@ -243,8 +249,29 @@ func (w *Web) get(s *host.Session) *meta {
 		m.name = text("name")
 	}
 	m.since = changed(v, at)
+	if p := lastJob(v, at); p > 0 {
+		if _, _, cancel, ok := s.Output(p, func([]byte) {}); ok {
+			cancel()
+			m.running = []int{p}
+		}
+	}
 	w.meta[s.Number()] = m
 	return m
+}
+
+// lastJob is the number of a session's last job, from 1, if it is among its
+// last 64 programs; a job's watchdog programs come after it. 0: none.
+func lastJob(v *trak.View, at string) int {
+	l, err := v.List(at + ".programs")
+	if err != nil {
+		return 0
+	}
+	for i := l.Len(); i > 0 && i+64 > l.Len(); i-- {
+		if kind, _ := v.Text(fmt.Sprintf("%s.programs.%d.kind", at, i-1)); kind == "job" {
+			return int(i)
+		}
+	}
+	return 0
 }
 
 // changed is when the kernel's state was last recorded, or the session made.

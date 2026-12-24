@@ -470,3 +470,33 @@ f=$(find . -path '*out/3.txt'); echo more >> "$f"; bittle done`)
 		t.Errorf("a file that grew after its end: %d %q %v", code, body, hd)
 	}
 }
+
+// A session's program is its job, not the watchdog program that looks at
+// it, and web finds it again after the host cut it off.
+func TestRunningIsTheJob(t *testing.T) {
+	dir := t.TempDir()
+	fake := backend.Replies("sleep 3; bittle done", "sleep 1; bittle ok", "bittle ok", "bittle ok", "bittle ok")
+	h, err := host.Open(host.Options{File: filepath.Join(dir, "record.trak"), Modules: []host.Module{Module()},
+		Spec: func(*host.Session) (host.Spec, error) {
+			return host.Spec{Model: fake, Runner: shell.Runner(shell.Options{Workdir: dir}),
+				Limits: host.Limits{Watchdog: 300 * time.Millisecond, WatchdogMin: 100 * time.Millisecond}}, nil
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := New(h, Options{Beat: 100 * time.Millisecond})
+	r := &rig{t, dir, h, w, httptest.NewServer(w), fake}
+	t.Cleanup(r.close)
+	ch, stop := r.stream("")
+	defer stop()
+	r.post("/sessions", `{"name":"w","text":"go"}`)
+	next(t, ch, "the watchdog program", func(e event) bool { return e.Data["kind"] == "programs" && e.Data["program"] == 2.0 })
+	if s := r.session(1); s.Program != 1 || s.Doing != "sleep 3; bittle done" {
+		t.Errorf("while the watchdog program runs: %+v", s)
+	}
+	r.w.hub.event(host.Event{Kind: "lost"})
+	if s := r.session(1); s.Program != 1 {
+		t.Errorf("after the host cut web off: %+v", s)
+	}
+	r.wait("the end", func() bool { return r.session(1).Program == 0 })
+}

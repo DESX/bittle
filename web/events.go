@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -75,7 +76,7 @@ func (h *hub) event(e host.Event) {
 			c.stop()
 		}
 		h.w.mu.Lock()
-		clear(h.w.meta) // read again from the record
+		clear(h.w.meta) // read again from the record and the host
 		h.w.mu.Unlock()
 		h.subscribe()
 		return
@@ -111,11 +112,17 @@ func (h *hub) event(e host.Event) {
 	}
 }
 
-// track keeps the status of a session up to date.
+// track keeps the status of a session up to date. Only a job counts as
+// running: a watchdog or monitor program is the host's look at it.
 func (w *Web) track(e host.Event) {
 	s := w.h.Session(e.Session)
 	if s == nil {
 		return
+	}
+	job := false
+	if e.Kind == "programs" {
+		kind, _ := w.h.File().Latest().Text(e.Path + ".kind")
+		job = kind == "job"
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -124,7 +131,9 @@ func (w *Web) track(e host.Event) {
 	case e.Kind == "state":
 		m.since = time.Now().UnixMilli()
 	case e.Kind == "programs":
-		m.running = append(m.running, e.Program)
+		if job && !slices.Contains(m.running, e.Program) { // get may have found it
+			m.running = append(m.running, e.Program)
+		}
 	case strings.HasPrefix(e.Kind, "programs.") && strings.HasSuffix(e.Kind, ".end"):
 		for i, p := range m.running {
 			if p == e.Program {
