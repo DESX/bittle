@@ -271,7 +271,7 @@ Each module has a tiny example host under `examples/<module>/`. The example uses
 | `connections` | host; backend, because a login becomes the headers its HTTP adapter sends | 550 + 200 JS |
 | `web` | host | 350 + 250 JS (client.js) |
 | `guard` | nothing | 120 |
-| `cli` | nothing: it talks to `web` over HTTP | 200 |
+| `cli` | guard, for its token file and `LinkPath`; it talks to `web` and `history` over HTTP | 300 |
 | `table` | client.js | 500 JS |
 | `chat` | client.js | 600 JS + 150 CSS, and 120 JS for the compose box |
 | `term` | an application: host, shell, backend | 300 |
@@ -315,6 +315,7 @@ The same items are HTTP pages, from `history.Handler(file)`, which the applicati
 - `turn=T` is the page from turn T's first item on, so a jump is one request.
 - `after=V` gives the items after version V, the answer's `version` or a host event's; `wait=S` waits up to 60 s for one.
 - `q=TEXT` keeps items whose text or output holds TEXT, in any case, with `offset` and `limit`. It reads every item of those lists.
+- `text=KIND` answers instead with the command's own lines, as plain text, streamed: `last=`, `range=`, `grep=` and `full=1` are its flags. Nothing found is an empty answer. The cli's `show` reads it.
 
 The chat widget reads these endpoints directly, so history has no JavaScript of its own. It is judged by these targets, on a 10,000-turn session in a large file, from a fresh process: the last 50 items in under 10 ms, any page of 100 in under 10 ms, and all of one kind, one line per item, in under a second. `history/timing_test.go` measures them, alone and among 49 other sessions ([DECISIONS.md](DECISIONS.md)).
 
@@ -538,7 +539,19 @@ Every POST needs `X-Bittle: 1`, a header a form can't send, and a body of at mos
 
 **guard.** Who may reach an application's HTTP: a token always, on loopback too, since the agent's own programs can reach loopback. The person gets in through a one-time login link the application prints, which sets the token as a cookie. The cli sends the token as a bearer token, read from a token file only this user can read, and can ask for a new login link. The token may be kept across restarts in that file. It also refuses cross-site and same-site requests, and checks the Host and the exact Origin against DNS rebinding. It sends the whole set of security headers, CSP included, with `frame-ancestors 'none'`. Its `frame-src` lists the origins of a function the application passes in, usually `tunnel`'s list, so an application never writes an origin itself and guard needs no import. Sophie's guard moves here (principle 3).
 
-**cli.** The `bittle` command line as a client of a running `web`: start, send, list, show and stop. Sophie uses it for its own command line. It finds the server and its token in a file only this user can read.
+**cli.** The `bittle` command line as a client of a running `web`. Sophie uses it for its own command line. It finds the server's address and token in guard's token file (`guard.ReadTokenFile`, which refuses a file or folder others can read or change, and a link), and sends every request with `Authorization: Bearer` and `X-Bittle: 1`, through no proxy. `cli.Run(ctx, cli.Options{File, Base, Name, Client}, args, stdin, stdout, stderr) int`; `Base` is web's mount, `/api/` by default, with history's handler at `Base + "history"`. The commands:
+
+| Command | Does |
+|---|---|
+| `list [--all]` | the sessions, one a line: number, state, name, folder; `--all` hidden ones too |
+| `start NAME [TEXT]` | a new session, TEXT its first message; prints its number |
+| `send N TEXT` | a message to session N; the words are joined by spaces |
+| `show N [--kind KIND] [--last K] [--grep TEXT] [--full]` | history's lines, as the agent's `history KIND` prints them (KIND as there; `all` by default); nothing found exits 1, as grep |
+| `follow N` | the person's and the agent's messages (history's `inbox` and `agent`) in the same one-line form, as they come, until interrupted |
+| `stop N` | stops what session N does |
+| `link` | a new one-time login link, from guard's `LinkPath`: how a person gets into the page from a terminal |
+
+TEXT `-` is standard input, less its last newline. Exit codes: 0 done, 1 not found, refused or no server, 2 a usage mistake. A refusal prints the server's own words and its status.
 
 **table** (f). The standard table: sortable, scrollable, responsive and virtualised, with the same look everywhere. The page holds a bounded number of rows. It reads pages from any endpoint on the page's own origin (it refuses another, so its token stays there) that answers `GET src?offset=O&limit=L&sort=S&q=Q` with this JSON:
 
@@ -567,7 +580,12 @@ It is judged by these measures, at 10,000 turns in headless Chromium on this mac
 
 **term.** The minimal terminal harness, an application built from `host`, `shell` and `backend`. It reads lines, sends them as messages, prints the stream, and switches between sessions. It is mainly for trying real models.
 
-The `bittle` command, in `cmd/bittle`, is an application like Sophie. `bittle term` runs `term`. `bittle serve` runs `web`, `guard`, `messaging`, `history`, `settings`, `connections`, `approve`, `secret`, `table` and `chat`. `bittle askpass` is `secret`'s helper.
+The `bittle` command, in `cmd/bittle`, is an application like Sophie. `bittle term` runs `term`. `bittle serve` runs `web`, `guard`, `messaging`, `history`, `settings`, `connections`, `approve`, `secret`, `table` and `chat`. `bittle askpass` is `secret`'s helper. `bittle [-data FILE] COMMAND` is the cli, against the server of that record.
+
+- **Flags.** `-data FILE`, the record (default `bittle/bittle.trak` in the user's config folder; the token file is `FILE.token` and ssh's known hosts `known_hosts` beside it); `-addr HOST:PORT`, loopback `127.0.0.1:7717` by default, port 0 a free one; `-token T`, guard's token, else the token file's, else a new one. No model key ever comes on the command line: a model is a connection, made and logged in to in the page. It prints a login link.
+- **Wiring.** `settings` with every built-in, `model` defaulting to the connection `main`, and one setting of its own, `approve` (bool, off), which is approve's `On`. Its runner is shell's, whose SSH hops ask through `secret` with `secret.SSHOptions` and their own known-hosts file. web's output endpoint refuses a session with a remote run context, since the file is at the far end. Under `/api/`: web, `history`, `settings/`, `connections`, `approve/`, `secret/`; under `/widgets/`, the widgets; the rest is the page.
+- **The page** (`cmd/bittle/page`, embedded): `index.html`, `app.js` and `page.css`, nothing inline. The new-session form and the sessions table; the picked session's status, secret's questions, approve, chat and compose box; the connections, the session's own settings, the defaults and the global settings. It only places the widgets and passes the picked session to them.
+- **Not wired:** `tunnel` and `frame`, since `tunnels.js` still imports the old engine's client.js helpers (`make`, `button`, `setText`) that web's `client.js` does not have.
 
 ## 5. Tests
 
@@ -600,7 +618,7 @@ The scenario rig and its scenarios go (section 6). What they checked is the host
 | backend/ | 926 | backend 800; replay.go deleted |
 | internal/shell | 545 | shell 650 |
 | internal/store, clock | 183 | deleted: trak's structs and bool, and the host's clock |
-| web/, cli/, cmd/ | 590 | web, cli, the `bittle` command |
+| web/, cli/, cmd/ | 590 | web, cli, the `bittle` command (the old ones in `legacy/web`, `legacy/cli` until the engine goes) |
 | rig/ (scenario, generate) | 572 | deleted |
 | **Go total** | **11,167** | **about 7,600**, with five new modules |
 | JS and CSS | 2,532 | about 2,600, with three new widgets |
