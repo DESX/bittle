@@ -1,0 +1,68 @@
+/* The chat and the compose box (chat.js, compose.js), on bittle.css's
+   variables. Rows have no margins, so a row's height is its own. */
+bittle-chat { display: flex; flex-direction: column; min-height: 0; height: 100%; position: relative;
+  color: var(--bittle-fg); background: var(--bittle-bg); font: var(--bittle-font); }
+.bittle-chat > .b-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 4px 6px; flex: none;
+  border-bottom: 1px solid var(--bittle-line); }
+.bittle-chat > .b-bar form { display: flex; gap: 4px; }
+.bittle-chat input, .bittle-chat button, .bittle-compose textarea, .bittle-compose button { font: inherit; color: inherit; }
+.bittle-chat > .b-bar input { min-width: 0; background: var(--bittle-bg); border: 1px solid var(--bittle-line);
+  border-radius: 4px; padding: 3px 6px; }
+.bittle-chat .b-find input { width: 6em; }
+.bittle-chat .b-search input { width: 14em; }
+.bittle-chat .b-where { margin-left: auto; color: var(--bittle-dim); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.bittle-chat > .b-bar .bittle-error { padding: 0; flex-basis: 100%; }
+.bittle-chat :focus-visible { outline: 2px solid var(--bittle-accent); outline-offset: -2px; }
+
+.bittle-chat > .b-results { flex: none; max-height: 40%; overflow: auto; padding: 4px 6px;
+  border-bottom: 1px solid var(--bittle-line); }
+.bittle-chat .b-results ul { list-style: none; margin: 4px 0; padding: 0; }
+.bittle-chat .b-result { all: unset; display: block; box-sizing: border-box; width: 100%; padding: 2px 4px; cursor: pointer;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bittle-chat .b-result:hover, .bittle-chat .b-result:focus-visible { background: color-mix(in srgb, var(--bittle-accent) 14%, transparent); }
+.bittle-chat .b-count { color: var(--bittle-dim); }
+
+.bittle-chat > .b-scroller { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; overscroll-behavior: contain; }
+.bittle-chat .b-space { position: relative; overflow: hidden; }
+.bittle-chat .b-win { position: absolute; left: 0; right: 0; top: 0; will-change: transform; }
+
+.bittle-chat .b-msg { display: flow-root; box-sizing: border-box; padding: 6px 12px; }
+.bittle-chat .b-msg > * { max-width: 46em; }
+.bittle-chat .b-user > * { margin-left: auto; }
+.bittle-chat .b-head { display: flex; gap: 8px; font-size: 0.85em; color: var(--bittle-dim); }
+.bittle-chat .b-user .b-head { justify-content: flex-end; }
+.bittle-chat .b-who { font-weight: 600; color: var(--bittle-fg); }
+.bittle-chat .b-text { white-space: pre-wrap; overflow-wrap: anywhere; padding: 6px 10px; border-radius: 8px;
+  background: color-mix(in srgb, var(--bittle-line) 40%, transparent); }
+.bittle-chat .b-user .b-text { background: color-mix(in srgb, var(--bittle-user) 16%, transparent); }
+.bittle-chat .b-msg[data-say=blocked] .b-text { box-shadow: inset 3px 0 0 var(--bittle-approval); }
+.bittle-chat .b-note { color: var(--bittle-dim); }
+.bittle-chat .b-code, .bittle-chat .b-out { font: var(--bittle-mono); white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0; }
+.bittle-chat .b-out { max-height: 24em; overflow: auto; padding: 4px 8px; border-left: 2px solid var(--bittle-line); }
+.bittle-chat .b-wait { background: repeating-linear-gradient(transparent 0 18px, color-mix(in srgb, var(--bittle-line) 30%, transparent) 18px 30px); }
+.bittle-chat .b-hit { box-shadow: inset 3px 0 0 var(--bittle-accent); }
+
+.bittle-chat .b-compaction { text-align: center; padding: 2px 12px; }
+.bittle-chat .b-compaction > * { margin: 0 auto; }
+.bittle-chat .b-mark { all: unset; cursor: pointer; color: var(--bittle-compact); font-size: 0.85em; }
+.bittle-chat .b-mark::before, .bittle-chat .b-mark::after { content: " ── "; color: var(--bittle-line); }
+
+.bittle-chat .b-fold { margin: 4px 0 0 12px; border-left: 2px solid var(--bittle-bash); padding-left: 8px; }
+.bittle-chat .b-fold-head { all: unset; cursor: pointer; font: var(--bittle-mono); color: var(--bittle-dim); }
+.bittle-chat .b-fold-head::before { content: "▸ "; }
+.bittle-chat .b-fold-head[aria-expanded=true]::before { content: "▾ "; }
+.bittle-chat .b-fold-head:hover { color: var(--bittle-accent); }
+.bittle-chat .b-look { margin: 6px 0 0 12px; border-left: 2px solid var(--bittle-watchdog); padding-left: 8px; }
+.bittle-chat .b-more { margin: 2px 0; padding: 1px 8px; font-size: 0.85em; }
+
+.bittle-chat > .b-pill { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); padding: 4px 14px;
+  border: none; border-radius: 14px; background: var(--bittle-accent); color: var(--bittle-bg); cursor: pointer;
+  box-shadow: 0 2px 6px #0004; }
+
+bittle-compose { display: flex; flex-direction: column; gap: 4px; padding: 6px; color: var(--bittle-fg); font: var(--bittle-font); }
+.bittle-compose textarea { resize: vertical; min-height: 2.6em; background: var(--bittle-bg); border: 1px solid var(--bittle-line);
+  border-radius: 4px; padding: 4px 6px; }
+.bittle-compose textarea:focus { outline: 2px solid var(--bittle-accent); outline-offset: -1px; }
+.bittle-compose .b-actions { display: flex; gap: 6px; align-items: center; }
+.bittle-compose .b-why { color: var(--bittle-dim); }
+.bittle-compose .bittle-error { padding: 0; }

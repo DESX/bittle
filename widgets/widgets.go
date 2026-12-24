@@ -1,6 +1,7 @@
 // Package widgets holds the browser files that belong to no Go module: the
-// shared look, bittle.css, and the table widget. Handler serves them together
-// with the files of the modules an application picks (web.Widgets and the
+// shared look, bittle.css, the table widget, and the chat and compose
+// widgets (chat.js, chat.css, compose.js), which have no Go side. Handler
+// serves them together with the files of the modules an application picks (web.Widgets and the
 // like) under one path, so the files can name each other.
 package widgets
 
@@ -11,7 +12,7 @@ import (
 	"net/http"
 )
 
-//go:embed bittle.css table.js
+//go:embed bittle.css table.js chat.js chat.css compose.js
 var Files embed.FS
 
 // Handler serves Files and then each of more, the first that has a file
