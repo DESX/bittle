@@ -41,8 +41,9 @@ func TestMain(m *testing.M) {
 
 // localRunner runs programs with bash in a folder, each in its own group.
 type localRunner struct {
-	dir string
-	env []string
+	dir  string
+	env  []string
+	tail int // the bytes of the output's end that Result keeps, as RunnerConfig says
 }
 
 type localJob struct {
@@ -98,7 +99,7 @@ func newRunner(t *testing.T, dir string) func(RunnerConfig) (Runner, error) {
 			}
 		}()
 		t.Cleanup(func() { l.Close() })
-		return &localRunner{dir: dir, env: []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "HOST_TEST_SOCKET=" + sock}}, nil
+		return &localRunner{dir: dir, env: []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "HOST_TEST_SOCKET=" + sock}, tail: c.Tail}, nil
 	}
 }
 
@@ -122,7 +123,11 @@ func (r *localRunner) Run(n int, program string, env []string) (Job, error) {
 		j.cmd.Wait()
 		out.Close()
 		b, _ := os.ReadFile(j.file)
-		j.res = Result{Code: j.cmd.ProcessState.ExitCode(), Tail: string(b), Size: int64(len(b))}
+		size := int64(len(b))
+		if r.tail > 0 && len(b) > r.tail {
+			b = b[len(b)-r.tail:]
+		}
+		j.res = Result{Code: j.cmd.ProcessState.ExitCode(), Tail: string(b), Size: size}
 		close(j.done)
 	}()
 	return j, nil
