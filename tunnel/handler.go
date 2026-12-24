@@ -9,9 +9,10 @@ import (
 	"time"
 )
 
-// Widgets holds tunnels.js, for the application to serve beside client.js.
+// Widgets holds tunnels.js and tunnels.css, for widgets.Handler, beside
+// web's client.js and frame's frame.js.
 //
-//go:embed tunnels.js
+//go:embed tunnels.js tunnels.css
 var Widgets embed.FS
 
 // Handler is the person's door: list, open, approve, close, and a login link
