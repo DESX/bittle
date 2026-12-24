@@ -4,7 +4,7 @@ What Bittle delivers to an application (Sophie). Code against this file. Changes
 
 Three surfaces: a **Go library**, a **command language** (the same in the page, in a terminal and in a session's shell), and **widgets** served over HTTP.
 
-This is the older engine, not the kernel; for that see [KERNEL.md](KERNEL.md).
+This is the engine. Its loop runs on the kernel ([KERNEL.md](KERNEL.md)); nothing below changed for that.
 
 Module `github.com/desx/bittle`. In an application's module:
 
@@ -373,3 +373,4 @@ st := m.State(); m.Restore(st)        // to keep it and take it up again after a
 * With the widgets: `live` carries `detail`, `used` and `text`; `--json` counts only as the first word, or the last one of commands without free text; `api/text` with `part=all`; `api/kinds`, `api/asks`, `api/waiting`; the `beat` event; `ask` with `canRemember` and `held`; turn states listed; class names begin with `b-`; `<bittle-tree all>`.
 * For Sophie's NEEDS.md items 2 to 4 (2026-12-24): the http kind's option `silence` (seconds without a piece of the answer before it is given up, default 120); the backend state `failing`; a script that is only `done` or `blocked` needs no start call.
 * `kernel.Machine`, `kernel.Driver`, `kernel.Settings`, `kernel.State`: the kernel for other packages (2026-12-24).
+* The engine's loop on the kernel; the colour of the backend state `failing` (2026-12-24). No change to this interface.

@@ -65,7 +65,7 @@ bittle-backends, bittle-warp { display: inline-flex; align-items: center; gap: 6
 [data-state=compact] { --state: var(--bittle-compact); }
 [data-state=done], [data-state=ready] { --state: var(--bittle-bash); }
 :is([data-state=trouble], [data-state=timeout], [data-state=killed], [data-state=lost], [data-state=blocked], [data-state=refused],
-  [data-state=rejected], [data-state=broken], [data-state=expired]) { --state: var(--bittle-trouble); }
+  [data-state=rejected], [data-state=broken], [data-state=expired], [data-state=failing]) { --state: var(--bittle-trouble); }
 :is([data-state=login], [data-state=quota], [data-state=stopped]) { --state: var(--bittle-approval); }
 
 /* Tables */

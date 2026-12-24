@@ -1,6 +1,6 @@
 # Bittle
 
-Bittle is a small kernel for agent harnesses: one step function that decides, for one session, what runs next. Around it, this repository has a minimal terminal harness that uses the kernel, and an older, larger engine that does not use it yet.
+Bittle is a small kernel for agent harnesses: one step function that decides, for one session, what runs next. Around it, this repository has two hosts of the kernel: a minimal terminal harness, and a larger engine with a web interface, which other programs embed.
 
 The model has no tools to pick from. Every reply is run as one bash program, and the model gets its output.
 
@@ -51,7 +51,7 @@ A test goes through every state the kernel can reach with small timer values, 64
 ## trak and Sophie
 
 * [trak](https://github.com/DESX/trak) is the file format and library Bittle keeps its sessions in: append-only, readable as text, with the whole history.
-* [Sophie](https://github.com/DESX/sophie) is an application that shows agent sessions in the browser. It uses the older engine in this repository: the Go library at the top level, the `bittle` command and the web widgets. Their interface is in [docs/INTERFACE.md](docs/INTERFACE.md).
+* [Sophie](https://github.com/DESX/sophie) is an application that shows agent sessions in the browser. It uses the engine in this repository: the Go library at the top level, the `bittle` command and the web widgets. Since 2026-12-24 the engine's loop runs on the kernel, through `kernel.Machine`. Their interface is in [docs/INTERFACE.md](docs/INTERFACE.md).
 
 ## Comparison
 
@@ -74,9 +74,9 @@ On Linux:
 * the kernel, in every reachable state;
 * the minimal harness with the fake model: long jobs, messages in between, compaction, abort, failed requests, several sessions, and being killed at any moment;
 * the minimal harness with three models of 1.5B, 4B and 14B, in short conversations. The larger two mostly wrote runnable bash, but often stopped before a task of several steps was finished. Both handled watchdog turns once the prompt showed an example. The smallest mostly wrote prose;
-* the older engine: 13 of its 14 scenarios, with the fake backend.
+* the engine: 13 of its 14 scenarios and a new one, with the fake backend, also on the kernel and with the race detector; its widgets in a headless Chromium.
 
-Not run: OpenRouter with a real key, models larger than 14B, long real sessions, compaction by a real model, macOS, the older engine over a real SSH connection or on Windows. The minimal harness does not support Windows.
+Not run: OpenRouter with a real key, models larger than 14B, long real sessions, compaction by a real model, macOS, the engine over a real SSH connection or on Windows. The minimal harness does not support Windows.
 
 `go test ./kernel` repeats the first two in about 10 seconds. Details are in [docs/STATUS.md](docs/STATUS.md) for the kernel and the minimal harness, and in [docs/STATUS-engine.md](docs/STATUS-engine.md) for the older engine.
 
