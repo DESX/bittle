@@ -10,18 +10,19 @@ import (
 
 // Item is one item of a session's record, as history reads it.
 type Item struct {
-	ID      string // its record path, such as "sessions.0.inbox.3"
-	Version uint64 // the file's order
-	Turn    int    // the prompt it belongs to, from 1 (see turner)
-	Time    time.Time
-	List    string // inbox, messages, replies or programs
-	Source  string // inbox: who sent it
-	Kind    string // programs: job, watchdog or monitor
-	Use     string // replies: run, not_run, refused, notes, dropped, failed
-	Text    string
-	Program int    // programs: its number, from 1
-	File    string // programs: the file of its full output
-	End     *End   // programs: how it ended; nil while it runs
+	ID       string // its record path, such as "sessions.0.inbox.3"
+	Version  uint64 // the file's order
+	Turn     int    // the prompt it belongs to, from 1 (see turner)
+	Time     time.Time
+	List     string // inbox, messages, replies or programs
+	Source   string // inbox: who sent it
+	Kind     string // programs: job, watchdog or monitor; messages: start, chat, done or blocked
+	Use      string // replies: run, not_run, refused, notes, dropped, failed
+	Text     string
+	Program  int    // programs: its number, from 1; messages: the program it came from
+	Watchdog bool   // messages: from a watchdog program
+	File     string // programs: the file of its full output
+	End      *End   // programs: how it ended; nil while it runs
 }
 
 // End is how a program ended, as the record keeps it.
@@ -198,15 +199,17 @@ func (s *session) start(list string, t int) (uint64, error) {
 
 // record is every field of the lists history reads; each has some of them.
 type record struct {
-	Created trak.Append `trak:",created"`
-	Path    string      `trak:",path"`
-	Source  string
-	Kind    string
-	Use     string
-	Text    string
-	Prompt  int
-	Output  *trak.List
-	End     *trak.List
+	Created  trak.Append `trak:",created"`
+	Path     string      `trak:",path"`
+	Source   string
+	Kind     string
+	Use      string
+	Text     string
+	Prompt   int
+	Program  int
+	Watchdog bool
+	Output   *trak.List
+	End      *trak.List
 }
 
 // read gives the items of rows lo to hi of a list, in order.
@@ -227,6 +230,9 @@ func (s *session) read(t *turner, list string, lo, hi uint64, fn func(Item) erro
 			}
 			it.ID, it.Version, it.Time = r.Path, r.Created.Version, r.Created.Time
 			it.Source, it.Kind, it.Use, it.Text = r.Source, r.Kind, r.Use, r.Text
+			if list == "messages" {
+				it.Program, it.Watchdog = r.Program, r.Watchdog
+			}
 			if list == "replies" {
 				it.Turn = r.Prompt + 1
 			}

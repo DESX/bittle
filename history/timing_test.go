@@ -30,7 +30,7 @@ func get(t testing.TB, f *trak.File, query string) *Page {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := serve(context.Background(), f, q.Get)
+	p, err := serve(context.Background(), f, q.Get, func() (func(), bool) { return func() {}, true })
 	if err != nil {
 		t.Fatalf("%s: %v", query, err)
 	}

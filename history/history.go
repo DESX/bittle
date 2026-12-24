@@ -28,6 +28,9 @@ type Options struct {
 	// Others lets --session read any session of the file. Off, a program
 	// reads only its own session's history.
 	Others bool
+	// Waiters is how many requests to Handler may wait for the record at
+	// once (after= with wait=); 0: 64.
+	Waiters int
 }
 
 // Module is history as a host module: the command and its prompt.
