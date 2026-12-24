@@ -157,9 +157,13 @@ func (d driver) RunOperational(text string) {
 			return
 		}
 	}
+	if !s.repeated("job", text) {
+		s.use("refused") // the stop says why
+		s.later(func() { s.deliver("OPERATIONAL_DONE", s.m.OperationalDone) })
+		return
+	}
 	s.use("run")
-	text, ok := s.repeated("job", text)
-	if s.h.o.Gate == nil || !ok {
+	if s.h.o.Gate == nil {
 		s.job = s.start("job", text)
 		return
 	}
@@ -200,8 +204,12 @@ func (d driver) RunOperational(text string) {
 
 func (d driver) RunWatchdog(text string) {
 	s := d.s
+	if !s.repeated("watchdog", text) {
+		s.use("refused") // the stop says why
+		s.later(func() { s.deliver("WATCHDOG_DONE", s.m.WatchdogDone) })
+		return
+	}
 	s.use("run")
-	text, _ = s.repeated("watchdog", text)
 	s.dog = s.start("watchdog", text)
 }
 
@@ -254,8 +262,9 @@ func (d driver) Idle() { d.s.same = 0 }
 
 // repeated keeps a model from sending the same program for ever: it is told
 // the third time, and stopped the fifth (Limits.Same), as if the user had.
-// ok is false for a program that is not to run.
-func (s *Session) repeated(kind, program string) (string, bool) {
+// It says no for a program that is not to run: the stop follows it, and its
+// done must be posted after the stop.
+func (s *Session) repeated(kind, program string) bool {
 	key := kind + " " + strings.Join(strings.Fields(program), " ")
 	if key != s.prev {
 		s.prev, s.same = key, 0
@@ -266,9 +275,9 @@ func (s *Session) repeated(kind, program string) (string, bool) {
 		why := fmt.Sprintf("The host stopped you: you sent the same program %d times in a row.", s.same)
 		s.note(why)
 		s.later(func() { s.halt(why) })
-		return "echo 'not run: the same program again'", false
+		return false
 	case s.same == 3:
 		s.tell(fmt.Sprintf("Your last 3 programs were the same, so their output will be the same. Do something else, or end with %s done.", s.h.prefix))
 	}
-	return program, true
+	return true
 }

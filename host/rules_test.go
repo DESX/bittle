@@ -284,6 +284,12 @@ func TestSameProgram(t *testing.T) {
 		if n := r.model.count(); n != same {
 			t.Errorf("Same %d: %d requests", same, n)
 		}
+		// The stopped reply is recorded as refused, and runs nothing.
+		l, _ := h.File().Latest().List("sessions.0.replies")
+		replies, _ := trak.Items[item](l, 0, l.Len())
+		if n := count(h, "programs"); n != same-1 || len(replies) != same || replies[same-1].Use != "refused" {
+			t.Errorf("Same %d: %d programs, replies %+v", same, n, replies)
+		}
 		if same == 5 {
 			r.model.mu.Lock()
 			p := lastText(r.model.asked[3])
@@ -643,5 +649,38 @@ func TestRecordRefusesTask(t *testing.T) {
 	}
 	if _, err := h.Start("two"); err == nil {
 		t.Error("a session started")
+	}
+}
+
+// The same watchdog program again and again: the stop ends the job too, and
+// the stopped reply runs nothing.
+func TestSameWatchdogProgram(t *testing.T) {
+	r := newRig(t, "sleep 30", "echo w", "echo w", "echo w", "echo w", "echo w")
+	r.lim.Watchdog = 200 * time.Millisecond
+	h := r.open()
+	defer h.Close()
+	ev := listen(h)
+	s, _ := h.Start("one")
+	s.Send("user", "go")
+	waitFor(t, "the stop", func() bool { return ev.has("note", "same program") })
+	r.until(s, "idle")
+	// the job, the monitor, and four watchdog programs
+	if n := count(h, "programs"); n != 6 || r.model.count() != 6 {
+		t.Errorf("%d programs, %d requests", n, r.model.count())
+	}
+}
+
+// SetWatchdog with no job arms nothing.
+func TestSetWatchdogIdle(t *testing.T) {
+	r := newRig(t)
+	h := r.open()
+	defer h.Close()
+	s, _ := h.Start("one")
+	s.SetWatchdog(1)
+	h.call(func() {})
+	var next int
+	h.call(func() { next = s.m.Next() })
+	if n := count(h, "events"); n != 0 || next != 0 {
+		t.Errorf("%d events, a timer at %d", n, next)
 	}
 }

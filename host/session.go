@@ -95,8 +95,13 @@ func (s *Session) Stop() {
 }
 
 // SetWatchdog sets when the running job is looked at next, from its start.
+// With no job it does nothing.
 func (s *Session) SetWatchdog(seconds int) {
-	s.h.post(func() { s.deliver("SET_WATCHDOG", func(now int) { s.m.SetWatchdog(seconds*1000, false, now) }) })
+	s.h.post(func() {
+		if s.m.State().OperationalRunning { // else the kernel would arm a timer for no job
+			s.deliver("SET_WATCHDOG", func(now int) { s.m.SetWatchdog(seconds*1000, false, now) })
+		}
+	})
 }
 
 // Prefix is the command programs call, such as "bittle".
