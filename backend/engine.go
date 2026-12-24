@@ -108,6 +108,10 @@ type Reply struct {
 // BuiltIn returns the kinds every engine has.
 func BuiltIn() []Kind { return []Kind{engineFake(), engineHTTP()} }
 
+// HTTPKind is the old engine's http kind, for an application that adds its
+// own login methods to it. It goes with the old engine; connections replaces it.
+func HTTPKind() Kind { return engineHTTP() }
+
 // stream hands text to onText at the pace wanted from moment to moment: whole
 // at full speed, else character by character.
 func stream(ctx context.Context, c *clock.Clock, text string, pace func() float64, onText func(string)) error {
