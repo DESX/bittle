@@ -73,10 +73,10 @@ On Linux:
 
 * the kernel, in every reachable state;
 * the minimal harness with the fake model: long jobs, messages in between, compaction, abort, failed requests, several sessions, and being killed at any moment;
-* the minimal harness with three models of 1.5B, 4B and 14B, in short conversations. The larger two mostly wrote runnable bash, but often stopped before a task of several steps was finished. Both handled watchdog turns once the prompt showed an example. The smallest mostly wrote prose;
+* the minimal harness with six models from 1.5B to 35B, in short conversations. From 4B up they mostly wrote runnable bash and handled watchdog turns, but all of them, also at 30B, often stopped before a task of several steps was finished. Only qwen3.5 35B-A3B finished such tasks alone, two of six. The smallest mostly wrote prose;
 * the engine: 13 of its 14 scenarios and a new one, with the fake backend, also on the kernel and with the race detector; its widgets in a headless Chromium.
 
-Not run: OpenRouter with a real key, models larger than 14B, long real sessions, compaction by a real model, macOS, the engine over a real SSH connection or on Windows. The minimal harness does not support Windows.
+Not run: OpenRouter with a real key, models larger than 35B, long real sessions, compaction by a real model, macOS, the engine over a real SSH connection or on Windows. The minimal harness does not support Windows.
 
 `go test ./kernel` repeats the first two in about 10 seconds. Details are in [docs/STATUS.md](docs/STATUS.md) for the kernel and the minimal harness, and in [docs/STATUS-engine.md](docs/STATUS-engine.md) for the older engine.
 

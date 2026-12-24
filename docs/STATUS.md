@@ -110,13 +110,33 @@ Other things seen: the 4B model made up its own input data in three of six fix r
 
 A longer explanation of `bittle-stop` in the system prompt was tried on 2026-12-20. The 14B model still stopped too early, and in watchdog turns it now called `bittle-kill`, four times out of four. That prompt was dropped.
 
+### Larger models, 2026-12-24
+
+Is stopping early a problem of small models? Three larger models were pulled on the build machine (32 cores, no GPU) and run with the same three tasks, three times each, with the build of that day (`bittle-done`, `bittle-ok`, the watchdog example, the stop for repeats). The three models from before ran again with the same build. OpenRouter was not tried: its key is kept behind another project's guard, which gives it to no agent, so it stays for the owner to provide.
+
+| | 1.5B | 4B | 14B | gpt-oss 20B | qwen3-coder 30B | qwen3.5 35B-A3B |
+|---|---|---|---|---|---|---|
+| Programs that ran without a shell error | 3 of 25 | 11 of 11 | 21 of 21 | 9 of 9 | 18 of 18 | 27 of 27 |
+| **Early stops**: idle with the task unfinished (fix and steps) | 1 of 6 | 5 of 6 | 5 of 6 | 3 of 6 | **6 of 6** | 4 of 6 |
+| Finished alone, with no extra user line | 0 of 6 | 0 of 6 | 0 of 6 | 0 of 6 | 0 of 6 | **2 of 6** |
+| long: a long job was started | 0 of 3 | 1 of 3 | 3 of 3 | 2 of 3 | 0 of 3 | 3 of 3 |
+| long: watchdog turns that let the job go on | 0 | 1 | 7 | 2 | 0 | 10 |
+| long: `bittle-done` in a watchdog program | 0 | 0 | 0 | 0 | 0 | 0 |
+
+* **No, it is not only small models.** qwen3-coder 30B stopped early in every run: it ends its first program with `bittle-done`, also when it has to see the output, and it left out the `sleep` in every long run. The 14B model did the same as before.
+* **qwen3.5 35B-A3B did best.** It is the only model that finished a task of several turns alone: it ran the program, read it, fixed it and printed `total 42` in three programs, and did the three steps in three programs, with `bittle-done` only at the end. It handled ten watchdog turns without a mistake. It still stopped early in four of six.
+* **gpt-oss 20B** often answered with a tool call instead of text. The harness takes that as an incomplete reply, and stopped the session after five in a row, as it should. Its fix runs say nothing about the model; supporting tool calls would be a change to the adapter.
+* **The 1.5B and 4B numbers of this round are not comparable** with the earlier ones: other work on the same 4-core machine slowed the 4B model to 55 to 76 s a reply, and the tasks have time limits. The models on the build machine were not affected.
+* No model of any size called `bittle-done` in a watchdog program.
+* These runs had the harness's early look (fixed the same day, DECISIONS.md): a job started for a message was looked at after 5 s instead of 15. All rounds above had it, so they compare.
+
 **The loop coped with all of it:** broken scripts, prose, cut-off replies, needless kills and early stops never left a session stuck. The 1.5B model repeated the same broken reply until its time was up. Since then the harness warns a model the third time it sends the same program, and stops the session the fifth time, as an abort would.
 
 With its thinking on, the 4B model needed 36 s to say hello, and used up 400 tokens without a program when it was given a job.
 
 ## Did not run
 
-* OpenRouter, models larger than 14B, long real sessions, compaction by a real model.
+* OpenRouter, models larger than 35B, long real sessions, compaction by a real model.
 * macOS (it compiles). Windows is not supported by the minimal harness.
 * Many sessions with real models at once.
 
