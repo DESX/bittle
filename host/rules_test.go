@@ -613,3 +613,35 @@ func TestOutputCoalesced(t *testing.T) {
 	}
 	waitFor(t, "every output event", func() bool { return strings.Join(ev.texts("output"), "") == want.String() })
 }
+
+// A record that takes nothing more, so that a task is never done, stops
+// every session, and a gate's yes after that starts nothing.
+func TestRecordRefusesTask(t *testing.T) {
+	r := newRig(t, "echo x; bittle done")
+	release := make(chan struct{})
+	r.gate = func(ctx context.Context, _ *Session, program string) (string, bool, error) {
+		<-release // ignores its context
+		return program, true, nil
+	}
+	h := r.open()
+	defer h.Close()
+	ev := listen(h)
+	s, _ := h.Start("one")
+	s.Send("user", "go")
+	r.until(s, "approval")
+	h.File().Close() // trak now refuses every group without running it
+	s.Stop()
+	r.until(s, "broken")
+	if s.Err() == nil || !ev.has("note", "could not be written") {
+		t.Errorf("err %v, notes %q", s.Err(), ev.texts("note"))
+	}
+	close(release)
+	h.call(func() {})
+	h.call(func() {})
+	if s.job != nil && s.job.job != nil {
+		t.Error("the program started")
+	}
+	if _, err := h.Start("two"); err == nil {
+		t.Error("a session started")
+	}
+}

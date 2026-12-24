@@ -195,13 +195,23 @@ func (h *Host) run(t task) {
 		t.f()
 	} else {
 		h.touched = map[*Session]bool{}
+		ran := false
 		err := h.file.Together(func(g *trak.Group) error {
-			h.g, h.gerr = g, nil
+			ran, h.g, h.gerr = true, g, nil
 			defer func() { h.g = nil }()
 			t.f()
 			return h.gerr
 		})
-		if err != nil {
+		switch {
+		case err != nil && !ran:
+			// The file takes nothing more: every session stops, as if each
+			// had written to it, and the task runs without a group, so that
+			// Close and Start still answer. A stopped session records nothing.
+			for _, s := range h.sessions {
+				s.breakDown(fmt.Errorf("the record could not be written: %w", err))
+			}
+			t.f()
+		case err != nil:
 			h.unrecorded(err)
 		}
 		for s := range h.touched {
@@ -277,6 +287,10 @@ func (h *Host) Start(name string) (*Session, error) {
 	var s *Session
 	var err error
 	cerr := h.call(func() {
+		if h.g == nil {
+			err = errors.New("host: the record takes nothing more")
+			return
+		}
 		s = newSession(h, len(h.sessions)+1)
 		if err = s.configure(); err != nil {
 			return
