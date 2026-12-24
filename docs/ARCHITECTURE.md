@@ -70,7 +70,7 @@ A module adds new words. It can never take over one of these.
 
 The host has no messaging to a person, no settings, no login and no HTTP. It knows a person only as the source of messages.
 
-**Its interface**, in full. A module needs nothing else. (Changed 2026-12-24 to match the code after its review: `Spec.Runner` takes a `RunnerConfig`, since a runner needs the prefix, the no-op words and the tail size as well as the commands; `Module.Types` and `Module.Words`, `Options.Now`, the "note" event, `Limits.Kill`, `Event.Program` and `Event.Prompt` for the chat and web, `Session.Output` for a running job's output, and `Session.Err` with the state `broken` were needed and are now written down.)
+**Its interface**, in full. A module needs nothing else. (Changed 2026-12-24 to match the code after its review: `Spec.Runner` takes a `RunnerConfig`, since a runner needs the prefix, the no-op words and the tail size as well as the commands; `Module.Types` and `Module.Words`, `Options.Now`, the "note" event, `Limits.Kill`, `Event.Program` and `Event.Prompt` for the chat and web, `Session.Output` for a running job's output, and `Session.Err` with the state `broken` were needed and are now written down. `Session.Prefix` and `Session.Done` came with messaging, whose `Check` needs the prefix and whose `blocked` ends a task as `done` does.)
 
 ```go
 type Model interface {
@@ -174,6 +174,8 @@ func (s *Session) Path() string // "sessions.N" in the record
 func (s *Session) Send(from, text string) // from: "user" or a module's name
 func (s *Session) Stop()                  // kernel ABORT
 func (s *Session) SetWatchdog(seconds int)
+func (s *Session) Prefix() string          // the command programs call
+func (s *Session) Done(program int, text string) error // the host's done, for a module's word such as messaging's blocked; from Commands only
 func (s *Session) Reconfigure()          // Spec is asked again before the next prompt
 func (s *Session) State() string         // idle, generating, running, watchdog, approval, waiting to retry, stopping, broken
 func (s *Session) Err() error            // why a broken session stopped
