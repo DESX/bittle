@@ -82,6 +82,7 @@ Where the plan was silent, the simplest thing that fits. Each can be changed.
 * In a prompt only the harness writes in the first column. Output, callbacks and notes are indented, so none of it can pass for a `user:` line.
 * A reply cut off by a length limit, and a stream that breaks off, count as failed: half a program can be valid bash.
 * A program is killed when its output file passes 100 GB, or while less than 10 GB is free on the disk of the output. 100 GB lets real work through, such as a big build log; the floor keeps a full disk from reaching other people, whatever the limit. Both are flags; the tests set small values. The size is checked every 50 ms, so a fast writer gets a little past it.
+* The same program sent again with no user line, idle or end of a watchdog chain in between: the model is told the third time; the fifth time it is not run and the session is stopped with an ABORT, which the model is told about. Five failed requests in a row end the same way. A reply longer than 256 KB (`-max-reply`) counts as failed. All of this is the host's: the kernel's text is unchanged.
 * Kills are polite first and by force after one second, for the whole process group.
 * The notes are in `.bittle/turnover-N.md`, one for each session, since one `turnover.md` would be overwritten by the others.
 * Output is in `.bittle/<name of the trak file>-output/`, next to the script that made it.

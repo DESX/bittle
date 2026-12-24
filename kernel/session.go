@@ -34,8 +34,11 @@ type session struct {
 	programs int
 	job, dog *run
 
-	last string // the last line a program printed
-	seen Session
+	last  string // the last line a program printed
+	fails int    // failed requests in a row
+	same  int    // how many programs in a row were this one, with no user line or end in between
+	prev  string
+	seen  Session
 }
 
 type message struct {
@@ -71,13 +74,17 @@ func (s *session) deliver(e Event) {
 func (s *session) message(source, text string) {
 	line := source + ": " + strings.TrimLeft(indent(text), " ")
 	s.inbox = append(s.inbox, line)
+	s.same = 0
 	s.h.append(s, "inbox", map[string]any{"source": source, "text": text})
 	s.deliver(Event{kind: INBOX})
 }
 
-func (s *session) abort() {
+func (s *session) abort() { s.halt("The user interrupted. What was running was stopped.") }
+
+// halt is an ABORT, with the reason the model is told.
+func (s *session) halt(why string) {
 	if s.state() != "idle" {
-		s.tell("The user interrupted. What was running was stopped.")
+		s.tell(why)
 	}
 	s.waiting = false // the user dropped it; it stays in the next prompt
 	s.deliver(Event{kind: ABORT})
@@ -136,9 +143,14 @@ func (s *session) resend() {
 	messages = append(messages, message{"user", ask})
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
-	kind := s.kind
+	kind, most := s.kind, int(s.h.maxReply)
 	go func() {
+		got, tooLong := 0, false
 		text, tokens, err := s.model.chat(ctx, kind, messages, func(part string) {
+			if got += len(part); got > most && !tooLong {
+				tooLong = true
+				cancel()
+			}
 			s.h.do <- func() {
 				s.h.stream(s, part, true)
 				s.deliver(Event{kind: INFERENCE_PET})
@@ -147,7 +159,10 @@ func (s *session) resend() {
 		if err == nil && strings.TrimSpace(text) == "" {
 			err = fmt.Errorf("the reply is empty")
 		}
-		if ctx.Err() != nil && err != nil {
+		switch {
+		case tooLong:
+			err = fmt.Errorf("the reply passed %v and was given up", s.h.maxReply)
+		case ctx.Err() != nil && err != nil:
 			err = fmt.Errorf("stopped, by the user or because nothing arrived any more")
 		}
 		cancel()
@@ -158,6 +173,17 @@ func (s *session) resend() {
 			}
 			s.deliver(Event{kind: INFERENCE_DONE, text: text, failed: err != nil})
 			if s.kernel.retry_pending {
+				s.fails++
+			} else {
+				s.fails = 0
+			}
+			switch {
+			case s.fails == 0:
+			case s.fails >= stopFails:
+				s.h.say(s, "[stopped: %d requests in a row failed, the last with: %v]", s.fails, err)
+				s.halt(fmt.Sprintf("The harness stopped after %d failed requests in a row.", s.fails))
+				s.fails = 0
+			default:
 				s.h.say(s, "[no reply: %v; trying again in %d s]", err, s.kernel.config.inference_retry_seconds)
 			}
 		}
@@ -191,12 +217,41 @@ func (s *session) new_context(notes string) {
 
 func (s *session) run_operational(program string) {
 	s.use("run")
-	s.job = s.start("job", program)
+	s.job = s.start("job", s.repeated("job", program))
 }
 
 func (s *session) run_watchdog(program string) {
 	s.use("run")
-	s.dog = s.start("watchdog", program)
+	s.dog = s.start("watchdog", s.repeated("watchdog", program))
+}
+
+// A model that sends the same program again and again gets the same output, and
+// the kernel would ask it forever. The third time it is told, the fifth time
+// the program is not run and the session is stopped, as if the user had.
+const warnSame, stopSame = 3, 5
+
+// Requests that keep failing, such as with a wrong key, end in a stop too.
+const stopFails = 5
+
+func (s *session) repeated(kind, program string) string {
+	key := kind + " " + strings.Join(strings.Fields(program), " ")
+	if key != s.prev {
+		s.prev, s.same = key, 0
+	}
+	switch s.same++; s.same {
+	case warnSame:
+		s.tell(fmt.Sprintf("Your last %d programs were the same, so their output will be the same. Do something else, or end with bittle-done.", warnSame))
+	case stopSame:
+		s.h.append(s, "notes", fmt.Sprintf("program not run: the same for the %d. time in a row", stopSame))
+		go func() {
+			s.h.do <- func() {
+				s.h.say(s, "[stopped: the model sent the same program %d times in a row]", stopSame)
+				s.halt(fmt.Sprintf("The harness stopped you: you sent the same program %d times in a row.", stopSame))
+			}
+		}()
+		return "echo 'not run: the same program again'"
+	}
+	return program
 }
 
 func (s *session) run_monitor() {
@@ -221,7 +276,7 @@ func (s *session) inbox_empty() bool { return len(s.inbox) == 0 && !s.waiting }
 
 func (s *session) context_full() bool { return s.h.limit > 0 && s.tokens >= s.h.limit }
 
-func (s *session) idle() { s.h.wentIdle(s) }
+func (s *session) idle() { s.same = 0; s.h.wentIdle(s) }
 
 // ended is called in the loop when a program is over.
 func (s *session) ended(r *run, how string) {

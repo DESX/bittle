@@ -34,8 +34,8 @@ The traces are in [KERNEL_NOTES.md](KERNEL_NOTES.md).
 
 1. **The lost message.** Either contract (c) says that a message waits again when its inference is dropped, or the kernel remembers that the dropped inference carried one and doesn't go idle. The first needs no change to the text.
 2. **A timer after `kill_operational`.** Now a job that can't be killed hangs the session for good.
-3. **A limit on the length of a reply and on turns in a row.** A model that streams forever, or never calls stop, is not bounded. A real one repeated the same broken reply at least 16 times.
-4. **A growing retry pause.** A wrong key is tried every 10 s until the user aborts.
+3. **A limit on the length of a reply and on turns in a row.** The kernel does not bound a model that streams forever or never calls stop; a real one repeated the same broken reply at least 16 times. The harness now bounds both from outside: a reply past 256 KB fails, five failed requests in a row stop the session, and so does the same program five times in a row. A model that never calls stop with programs that differ is still not bounded.
+4. **A growing retry pause.** A wrong key is tried every 10 s; the harness stops the session after five tries.
 
 The wait of a message is also longer than "grace plus inference": a watchdog program under way and one monitor run come on top. The README says so.
 
@@ -51,6 +51,7 @@ All pass, on a clock 20 times faster; also with Go's race detector (before the l
 * two failed requests, then success; a silent model
 * a background job that posts back; a late command from an ended program is refused
 * 2 MB of output, cut for the model, complete on disk; a printed `user:` line does not pass for the user
+* the same program five times in a row: a warning the third time, a stop the fifth; watchdog turns that let the job go on do not count. Five failed requests in a row stop the session; a reply past the length limit counts as failed
 * a program that writes past the output limit is killed, and so is one that runs while too little is free on the disk (tested with a limit of 1 MB and a floor above any disk's size)
 * two sessions at once, a switch, the recap, the notice of a question
 * `kill -9` in the middle of a job, and at 24 different moments: the sessions go on, the leftover process is ended, the trak file is valid
@@ -109,7 +110,7 @@ Other things seen: the 4B model made up its own input data in three of six fix r
 
 A longer explanation of `bittle-stop` in the system prompt was tried on 2026-12-20. The 14B model still stopped too early, and in watchdog turns it now called `bittle-kill`, four times out of four. That prompt was dropped.
 
-**The loop coped with all of it:** broken scripts, prose, cut-off replies, needless kills and early stops never left a session stuck. But nothing ends a model that repeats the same broken reply; the 1.5B model did so until its time was up. It ends when the user aborts.
+**The loop coped with all of it:** broken scripts, prose, cut-off replies, needless kills and early stops never left a session stuck. The 1.5B model repeated the same broken reply until its time was up. Since then the harness warns a model the third time it sends the same program, and stops the session the fifth time, as an abort would.
 
 With its thinking on, the 4B model needed 36 s to say hello, and used up 400 tokens without a program when it was given a job.
 

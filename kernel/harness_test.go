@@ -480,8 +480,8 @@ func TestOutputCap(t *testing.T) {
 		t.Errorf("output file: %v %v", info, err)
 	}
 	r.stop()
-	if text := record(t, r.dir, "sessions.0.prompts.1.text"); !strings.Contains(text, "killed by the harness: its output passed 1 MB") {
-		t.Errorf("prompt: %.300s", text)
+	if prompts := allPrompts(t, r.dir); !strings.Contains(strings.Join(prompts, "\n"), "killed by the harness: its output passed 1 MB") {
+		t.Errorf("not in the prompts: %.300q", prompts)
 	}
 
 	r = launch(t, t.TempDir(), nil, append(quick, "-min-free", "1000T")...)
@@ -507,4 +507,61 @@ func TestSize(t *testing.T) {
 	if s := size(100 << 30).String(); s != "100 GB" {
 		t.Error(s)
 	}
+}
+
+// The same program again and again: a warning the third time, a stop the fifth.
+// Watchdog turns that let the job go on are not a repeat.
+func TestSameProgramAgain(t *testing.T) {
+	r := fakeRig(t)
+	r.line(strings.Repeat(`<bash>echo again</bash>`, 6))
+	r.wait("[stopped: the model sent the same program 5 times in a row]", "ABORT", "idle")
+	if n := strings.Count(r.out.String(), "\nagain\n"); n != 4 {
+		t.Errorf("run %d times", n)
+	}
+	r.line(`<bash>sleep 2.6; echo finished; bittle-done</bash>` + strings.Repeat(`<watch>echo it goes on; bittle-ok</watch>`, 6))
+	r.wait("finished", "OPERATIONAL_DONE: idle")
+	r.stop()
+	if n := strings.Count(r.out.String(), "STOP: watchdog"); n < 5 {
+		t.Errorf("%d looks", n)
+	}
+	r.never("6 times")
+	prompts := allPrompts(t, r.dir)
+	// Prompt 0 is the user's line; the first program runs after it.
+	for i, want := range map[int]string{3: "Your last 3 programs were the same", 5: "The harness stopped you"} {
+		if i >= len(prompts) || !strings.Contains(prompts[i], want) {
+			t.Errorf("no %q in prompt %d of %d", want, i, len(prompts))
+		}
+	}
+}
+
+// allPrompts gives the prompts of the first session, in order.
+func allPrompts(t *testing.T, dir string) []string {
+	t.Helper()
+	f, err := trak.Open(filepath.Join(dir, ".bittle", "bittle.trak"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var prompts []string
+	for i := 0; ; i++ {
+		text, err := f.Latest().Text(fmt.Sprintf("sessions.0.prompts.%d.text", i))
+		if err != nil {
+			return prompts
+		}
+		prompts = append(prompts, text)
+	}
+}
+
+// Requests that keep failing stop the session; so does a reply without end.
+func TestNoEndlessRetries(t *testing.T) {
+	r := fakeRig(t)
+	r.line(`<bash fail=9>echo never</bash>`)
+	r.wait("trying again", "[stopped: 5 requests in a row failed, the last with: the fake model was told to fail]", "ABORT", "idle")
+	r.stop()
+	r.never("echo never")
+
+	r = launch(t, t.TempDir(), nil, append(quick, "-max-reply", "1K")...)
+	r.line(`<bash>echo ` + strings.Repeat("x", 2000) + `</bash>`)
+	r.wait("the reply passed 1 KB and was given up; trying again", "INFERENCE_TIMEOUT", "idle") // the fake's next reply is short
+	r.stop()
 }

@@ -300,6 +300,9 @@ func (h *harness) command(req request) string {
 	default:
 		return "unknown command"
 	}
+	if watchdog && (e.kind == STOP || e.kind == KILL) {
+		s.same = 0 // the chain of watchdog turns is over
+	}
 	s.deliver(e)
 	return "ok"
 }
