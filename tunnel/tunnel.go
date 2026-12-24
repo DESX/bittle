@@ -207,7 +207,7 @@ func (ts *Tunnels) Args(socket, remote, target string) []string {
 	args := []string{"-N",
 		"-o", "ExitOnForwardFailure=yes",
 		"-o", "StrictHostKeyChecking=ask",
-		"-o", "UserKnownHostsFile=" + ts.o.KnownHosts,
+		"-o", `UserKnownHostsFile="` + ts.o.KnownHosts + `"`, // ssh splits it at spaces otherwise
 		"-o", "ControlPath=none",
 		"-o", "ServerAliveInterval=15",
 		"-o", "ServerAliveCountMax=3",

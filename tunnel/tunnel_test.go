@@ -224,7 +224,7 @@ func TestPendingAndArgs(t *testing.T) {
 	ts = &Tunnels{o: Options{KnownHosts: "/k"}} // apart from the running tunnels
 	got := strings.Join(ts.Args("/d/1.sock", "localhost:80", "me@box"), " ")
 	for _, want := range []string{"-N ", "-o ExitOnForwardFailure=yes", "-o StrictHostKeyChecking=ask",
-		"-o UserKnownHostsFile=/k", "-o BatchMode=yes", "-L /d/1.sock:localhost:80 -- me@box"} {
+		`-o UserKnownHostsFile="/k"`, "-o BatchMode=yes", "-L /d/1.sock:localhost:80 -- me@box"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("args %q lack %q", got, want)
 		}
