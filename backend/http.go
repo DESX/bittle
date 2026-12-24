@@ -12,88 +12,130 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
+
+	"github.com/desx/bittle/host"
 )
 
-// HTTP is the kind for chat-completions endpoints: POST a list of messages,
-// get the reply as a stream of server-sent events.
-func HTTP() Kind {
-	return Kind{
-		Name:  "http",
-		Label: "Chat completions endpoint (HTTP)",
-		Options: []Field{
-			{Name: "url", Label: "Endpoint URL", Desc: "Up to and including the version, such as http://localhost:8000/v1"},
-			{Name: "model", Label: "Model", Desc: "Used by sessions that don't name one", Optional: true},
-			{Name: "limit", Label: "Context size in tokens", Optional: true},
-			{Name: "login", Label: "Login", Words: []string{"needed", "none"}, Default: "needed"},
-			{Name: "silence", Label: "Seconds without a piece of the reply before it is given up", Optional: true, Default: "120"},
-			{Name: "key_env", Label: "Environment variable holding the key", Desc: "Read at each request; then no login is needed", Optional: true},
-		},
-		Methods: []Method{{
-			Name: "key", Label: "API key",
-			Fields: []Field{{Name: "key", Label: "Key", Secret: true}},
-			Do: func(_ context.Context, _ Conn, v map[string]string) (Credential, error) {
-				key := strings.TrimSpace(v["key"])
-				if key == "" {
-					return Credential{}, errors.New("the key is empty")
-				}
-				note := "key set"
-				if len(key) > 12 {
-					note = "key ending " + key[len(key)-4:]
-				}
-				return Credential{Headers: map[string]string{"Authorization": "Bearer " + key}, Note: note}, nil
-			},
-		}},
-		New: func(c Conn) (Backend, error) {
-			url := strings.TrimRight(strings.TrimSpace(c.Options["url"]), "/")
-			if !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
-				return nil, errors.New("url must start with http:// or https://")
-			}
-			if !strings.HasSuffix(url, "/chat/completions") {
-				url += "/chat/completions"
-			}
-			limit, _ := strconv.ParseInt(c.Options["limit"], 10, 64)
-			silence := 120 * time.Second
-			if s := strings.TrimSpace(c.Options["silence"]); s != "" {
-				n, err := strconv.ParseFloat(s, 64)
-				if err != nil || n <= 0 {
-					return nil, errors.New("silence must be a number of seconds above 0")
-				}
-				silence = time.Duration(n * float64(time.Second))
-			}
-			return &httpBackend{url: url, opt: c.Options, limit: limit, silence: silence}, nil
-		},
+// HTTPOptions configure an HTTP model.
+type HTTPOptions struct {
+	URL   string // up to and including the version, such as http://127.0.0.1:11434/v1
+	Model string // sent as "model"; empty: none is sent, for endpoints with one model
+
+	// Headers is asked before each request for the headers that log in, such
+	// as those the connections module makes from a login. They are added after
+	// the key's. An error fails the request as a LoginError.
+	Headers func() (http.Header, error)
+	// A key, sent as "Authorization: Bearer KEY", read again at each request
+	// from an environment variable or a file the application names. The key
+	// itself is never an option, so it is never written down with them.
+	KeyEnv, KeyFile string
+
+	Body     map[string]any // more fields of the request body, such as reasoning_effort
+	Silence  time.Duration  // the longest wait for the answer or its next bytes; default 120 s
+	MaxReply int            // the longest reply in bytes; default 4 MiB
+	Client   *http.Client   // default: one that follows no redirects
+}
+
+// HTTP is a model behind an OpenAI-style chat-completions endpoint. It asks
+// for a stream of server-sent events and also takes a whole JSON answer.
+type HTTP struct {
+	o   HTTPOptions
+	url string
+}
+
+// ErrSilent is the error, wrapped, of a reply that stopped arriving.
+var ErrSilent = errors.New("nothing arrived from the endpoint")
+
+// noRedirects is the default client. A redirect would carry the login's
+// headers to wherever it points; it fails instead, as an answer that is not 200.
+var noRedirects = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+// NewHTTP checks the options and fills in the defaults.
+func NewHTTP(o HTTPOptions) (*HTTP, error) {
+	url := strings.TrimRight(strings.TrimSpace(o.URL), "/")
+	if !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
+		return nil, errors.New("the url must start with http:// or https://")
 	}
-}
-
-type httpBackend struct {
-	url     string
-	opt     map[string]string
-	limit   int64
-	silence time.Duration // the longest wait for the answer or its next piece
-
-	mu   sync.Mutex
-	cred *Credential
-}
-
-func (b *httpBackend) SetCredential(c *Credential) {
-	b.mu.Lock()
-	b.cred = c
-	b.mu.Unlock()
-}
-
-func (b *httpBackend) envKey() string {
-	if n := b.opt["key_env"]; n != "" {
-		return os.Getenv(n)
+	if !strings.HasSuffix(url, "/chat/completions") {
+		url += "/chat/completions"
 	}
-	return ""
+	if o.Silence < 0 || o.MaxReply < 0 {
+		return nil, errors.New("silence and the reply size limit can't be below 0")
+	}
+	if o.Silence == 0 {
+		o.Silence = 120 * time.Second
+	}
+	if o.MaxReply == 0 {
+		o.MaxReply = 4 << 20
+	}
+	if o.Client == nil {
+		o.Client = noRedirects
+	}
+	return &HTTP{o: o, url: url}, nil
 }
 
-func (b *httpBackend) NeedsLogin() bool { return b.opt["login"] != "none" && b.envKey() == "" }
+// Chat asks the endpoint and streams the reply's text to part. It returns
+// soon after ctx ends, and gives up when nothing arrives for the silence
+// limit. A reply that is not whole is an error: half a program can be valid
+// bash and do something else than the whole one. No error text holds a
+// header's value.
+func (m *HTTP) Chat(ctx context.Context, r host.Request, part func(text string)) (host.Reply, error) {
+	sent, err := m.headers()
+	if err != nil {
+		return host.Reply{}, err
+	}
+	quiet, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	silent := fmt.Errorf("%w for %v", ErrSilent, m.o.Silence)
+	watch := time.AfterFunc(m.o.Silence, func() { cancel(silent) })
+	defer watch.Stop()
+	reply, err := m.chat(quiet, r, sent, part, func() { watch.Reset(m.o.Silence) })
+	switch {
+	case err == nil:
+	case ctx.Err() != nil:
+		err = ctx.Err()
+	case context.Cause(quiet) == silent:
+		err = silent
+	}
+	return reply, hide(err, sent)
+}
 
-type wireUsage struct {
-	Total int64 `json:"total_tokens"`
+// headers gathers what logs in: the key, then the Headers option's.
+func (m *HTTP) headers() (http.Header, error) {
+	h := http.Header{}
+	key, from := "", ""
+	switch {
+	case m.o.KeyEnv != "":
+		key, from = os.Getenv(m.o.KeyEnv), "the environment variable "+m.o.KeyEnv
+	case m.o.KeyFile != "":
+		b, err := os.ReadFile(m.o.KeyFile)
+		if err != nil {
+			return nil, &LoginError{Msg: "the key file can't be read: " + err.Error()}
+		}
+		key, from = string(b), "the key file "+m.o.KeyFile
+	}
+	if from != "" {
+		if key = strings.TrimSpace(key); key == "" {
+			return nil, &LoginError{Msg: from + " holds no key"}
+		}
+		h.Set("Authorization", "Bearer "+key)
+	}
+	if m.o.Headers != nil {
+		more, err := m.o.Headers()
+		if err != nil {
+			return nil, &LoginError{Msg: err.Error()}
+		}
+		for k, v := range more {
+			h[http.CanonicalHeaderKey(k)] = v
+		}
+	}
+	return h, nil
+}
+
+type wireMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
 }
 
 // wireChunk covers both a streamed piece (delta) and a whole answer (message).
@@ -103,163 +145,182 @@ type wireChunk struct {
 		Message struct{ Content string }
 		Finish  string `json:"finish_reason"`
 	}
-	Usage *wireUsage
+	Usage *struct {
+		Prompt     int `json:"prompt_tokens"`
+		Completion int `json:"completion_tokens"`
+		Total      int `json:"total_tokens"`
+	}
 	Error json.RawMessage
 }
 
-// Chat gives up when nothing arrives for b.silence: an endpoint that takes the
-// connection and never answers would hold the session for good.
-func (b *httpBackend) Chat(ctx context.Context, r Request, onText func(string)) (Reply, error) {
-	quiet, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	silent := fmt.Errorf("nothing arrived from the endpoint for %v", b.silence)
-	watch := time.AfterFunc(b.silence, func() { cancel(silent) })
-	defer watch.Stop()
-	reply, err := b.chat(quiet, r, onText, func() { watch.Reset(b.silence) })
-	if err != nil && ctx.Err() == nil && context.Cause(quiet) == silent {
-		err = silent
+func (m *HTTP) chat(ctx context.Context, r host.Request, sent http.Header, part func(string), heard func()) (host.Reply, error) {
+	body := map[string]any{}
+	for k, v := range m.o.Body {
+		body[k] = v
 	}
-	return reply, err
-}
-
-func (b *httpBackend) chat(ctx context.Context, r Request, onText func(string), heard func()) (Reply, error) {
-	type msg struct {
-		Role    string `json:"role"`
-		Content string `json:"content"`
+	body["stream"] = true
+	body["stream_options"] = map[string]any{"include_usage": true}
+	if m.o.Model != "" {
+		body["model"] = m.o.Model
 	}
-	model := r.Model
-	if model == "" {
-		model = b.opt["model"]
+	if r.MaxTokens > 0 {
+		body["max_tokens"] = r.MaxTokens
 	}
-	body := map[string]any{"stream": true, "stream_options": map[string]any{"include_usage": true}}
-	if model != "" {
-		body["model"] = model
+	msgs := make([]wireMessage, 0, len(r.Messages)+1)
+	if r.System != "" {
+		msgs = append(msgs, wireMessage{"system", r.System})
 	}
-	if r.Effort != "" {
-		body["reasoning_effort"] = r.Effort
-	}
-	msgs := make([]msg, len(r.Messages))
-	for i, m := range r.Messages {
-		msgs[i] = msg{m.Role, m.Text}
+	for _, msg := range r.Messages {
+		msgs = append(msgs, wireMessage{msg.Role, msg.Text})
 	}
 	body["messages"] = msgs
 	data, err := json.Marshal(body)
 	if err != nil {
-		return Reply{}, err
+		return host.Reply{}, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.url, bytes.NewReader(data))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, m.url, bytes.NewReader(data))
 	if err != nil {
-		return Reply{}, err
+		return host.Reply{}, err
+	}
+	for k, v := range sent {
+		req.Header[k] = v
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream, application/json")
-	b.mu.Lock()
-	cred := b.cred
-	b.mu.Unlock()
-	if cred != nil {
-		for k, v := range cred.Headers {
-			req.Header.Set(k, v)
-		}
-	} else if key := b.envKey(); key != "" {
-		req.Header.Set("Authorization", "Bearer "+key)
-	} else if b.NeedsLogin() {
-		return Reply{}, &LoginError{Msg: "not logged in"}
-	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := m.o.Client.Do(req)
 	if err != nil {
-		return Reply{}, err
+		return host.Reply{}, err
 	}
 	defer resp.Body.Close()
+	heard()
+	in := &heardReader{r: resp.Body, heard: heard}
 	if resp.StatusCode != http.StatusOK {
-		return Reply{}, statusError(resp)
+		return host.Reply{}, statusError(resp, in)
 	}
-	var text strings.Builder
-	out := Reply{Limit: b.limit}
-	finished, why := false, ""
-	take := func(c *wireChunk) error {
-		if len(c.Error) > 0 && string(c.Error) != "null" {
-			return fmt.Errorf("the endpoint reported: %s", snip(string(c.Error)))
-		}
-		if c.Usage != nil {
-			out.Used = c.Usage.Total
-		}
-		if len(c.Choices) > 0 {
-			if f := c.Choices[0].Finish; f != "" {
-				finished, why = true, f
-			}
-			s := c.Choices[0].Delta.Content + c.Choices[0].Message.Content
-			if s != "" {
-				text.WriteString(s)
-				onText(s)
-			}
-		}
-		return nil
-	}
+
+	var a answer
+	a.max, a.part = m.o.MaxReply, part
 	if !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
-		var c wireChunk
-		if err := json.NewDecoder(resp.Body).Decode(&c); err != nil {
-			return Reply{}, fmt.Errorf("unreadable answer: %w", err)
-		}
-		if err := take(&c); err != nil {
-			return Reply{}, err
-		}
-		out.Text = text.String()
-		return out, whole(out.Text, true, why)
-	}
-	rd := bufio.NewReader(resp.Body)
-	for done := false; !done; {
-		line, err := rd.ReadString('\n')
-		heard()
-		if d, ok := strings.CutPrefix(strings.TrimRight(line, "\r\n"), "data:"); ok {
-			d = strings.TrimSpace(d)
-			if d == "[DONE]" {
-				done, finished = true, true
-			} else if d != "" {
-				var c wireChunk
-				if jerr := json.Unmarshal([]byte(d), &c); jerr != nil {
-					return Reply{}, fmt.Errorf("unreadable piece of the answer: %w", jerr)
-				}
-				if terr := take(&c); terr != nil {
-					return Reply{}, terr
-				}
-			}
-		}
-		if err == io.EOF {
-			break
-		}
+		limit := a.max + 64<<10 // the reply and its JSON around it
+		b, err := io.ReadAll(io.LimitReader(in, int64(limit)+1))
 		if err != nil {
-			return Reply{}, err
+			return host.Reply{}, err
+		}
+		if len(b) > limit {
+			return host.Reply{}, a.tooLong()
+		}
+		var c wireChunk
+		if err := json.Unmarshal(b, &c); err != nil {
+			return host.Reply{}, fmt.Errorf("unreadable answer: %w", err)
+		}
+		if err := a.take(&c); err != nil {
+			return host.Reply{}, err
+		}
+		return a.reply(true)
+	}
+	sc := bufio.NewScanner(in)
+	sc.Buffer(make([]byte, 0, 64<<10), a.max+64<<10) // one line holds one piece, at most the whole reply
+	for sc.Scan() {
+		d, ok := strings.CutPrefix(sc.Text(), "data:")
+		if d = strings.TrimSpace(d); !ok || d == "" {
+			continue // a comment, an event name or a keep-alive
+		}
+		if d == "[DONE]" {
+			return a.reply(true)
+		}
+		var c wireChunk
+		if err := json.Unmarshal([]byte(d), &c); err != nil {
+			return host.Reply{}, fmt.Errorf("unreadable piece of the answer: %w", err)
+		}
+		if err := a.take(&c); err != nil {
+			return host.Reply{}, err
 		}
 	}
-	out.Text = text.String()
-	return out, whole(out.Text, finished, why)
+	if errors.Is(sc.Err(), bufio.ErrTooLong) {
+		return host.Reply{}, a.tooLong()
+	}
+	if sc.Err() != nil {
+		return host.Reply{}, sc.Err()
+	}
+	return a.reply(false)
 }
 
-// whole refuses a reply that is not all there: half a script can be valid
-// bash and do something else than the whole one.
-func whole(text string, finished bool, why string) error {
-	switch {
-	case why == "length":
-		return errors.New("the endpoint cut the reply off at its length limit")
-	case text == "":
-		return errors.New("the endpoint sent an empty reply")
-	case !finished:
-		return errors.New("the endpoint ended the reply before it was complete")
+// answer gathers a reply from its pieces.
+type answer struct {
+	text   strings.Builder
+	tokens int
+	finish string
+	max    int
+	part   func(string)
+}
+
+func (a *answer) take(c *wireChunk) error {
+	if len(c.Error) > 0 && string(c.Error) != "null" {
+		return fmt.Errorf("the endpoint reported an error: %s", errorText(c.Error))
+	}
+	if u := c.Usage; u != nil {
+		a.tokens = u.Total
+		if a.tokens == 0 {
+			a.tokens = u.Prompt + u.Completion
+		}
+	}
+	if len(c.Choices) == 0 {
+		return nil
+	}
+	if f := c.Choices[0].Finish; f != "" {
+		a.finish = f
+	}
+	s := c.Choices[0].Delta.Content + c.Choices[0].Message.Content
+	if a.text.Len()+len(s) > a.max {
+		return a.tooLong()
+	}
+	if s != "" {
+		a.text.WriteString(s)
+		a.part(s)
 	}
 	return nil
 }
 
-func snip(s string) string {
-	s = strings.TrimSpace(s)
-	if len(s) > 500 {
-		s = strings.ToValidUTF8(s[:500], "") + "…"
-	}
-	return s
+func (a *answer) tooLong() error {
+	return fmt.Errorf("the reply passed the size limit of %d bytes", a.max)
 }
 
-func statusError(resp *http.Response) error {
-	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	msg := resp.Status + " " + snip(string(b))
+// reply refuses a reply that is not all there.
+func (a *answer) reply(ended bool) (host.Reply, error) {
+	out := host.Reply{Text: a.text.String(), Tokens: a.tokens}
+	switch {
+	case a.finish == "length":
+		return out, errors.New("the endpoint cut the reply off at its length limit")
+	case out.Text == "":
+		return out, errors.New("the endpoint sent an empty reply")
+	case !ended && a.finish == "":
+		return out, errors.New("the endpoint ended the reply before it was complete")
+	}
+	return out, nil
+}
+
+// heardReader tells of every byte that arrives, for the silence limit.
+type heardReader struct {
+	r     io.Reader
+	heard func()
+}
+
+func (h *heardReader) Read(p []byte) (int, error) {
+	n, err := h.r.Read(p)
+	if n > 0 {
+		h.heard()
+	}
+	return n, err
+}
+
+// statusError makes an answer that is not 200 into an error: a LoginError
+// for 401 and 403, a QuotaError for 429.
+func statusError(resp *http.Response, body io.Reader) error {
+	b, _ := io.ReadAll(io.LimitReader(body, 64<<10))
+	msg := "the endpoint answered " + resp.Status
+	if s := errorText(b); s != "" {
+		msg += ": " + s
+	}
 	switch resp.StatusCode {
 	case http.StatusUnauthorized, http.StatusForbidden:
 		return &LoginError{Msg: msg}
@@ -275,3 +336,70 @@ func statusError(resp *http.Response) error {
 	}
 	return errors.New(msg)
 }
+
+// errorText finds the message in an error body, such as {"error":
+// {"message": "..."}}, or else gives the body, short.
+func errorText(b []byte) string {
+	var e struct {
+		Error   json.RawMessage
+		Message string
+	}
+	if json.Unmarshal(b, &e) == nil {
+		var inner struct{ Message, Type string }
+		var s string
+		switch {
+		case json.Unmarshal(e.Error, &inner) == nil && inner.Message != "":
+			return snip(inner.Message)
+		case json.Unmarshal(e.Error, &s) == nil && s != "":
+			return snip(s)
+		case e.Message != "":
+			return snip(e.Message)
+		}
+	}
+	return snip(string(b))
+}
+
+func snip(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) > 500 {
+		s = strings.ToValidUTF8(s[:500], "") + "…"
+	}
+	return s
+}
+
+// hide takes every header value that was sent out of an error's text, in
+// case the endpoint echoed one back.
+func hide(err error, sent http.Header) error {
+	if err == nil {
+		return nil
+	}
+	var secrets []string
+	for _, vs := range sent {
+		for _, v := range vs {
+			secrets = append(secrets, v)
+			secrets = append(secrets, strings.Fields(v)...) // the key without "Bearer"
+		}
+	}
+	clean := func(s string) string {
+		for _, v := range secrets {
+			if len(v) >= 6 {
+				s = strings.ReplaceAll(s, v, "[hidden]")
+			}
+		}
+		return s
+	}
+	var login *LoginError
+	var quota *QuotaError
+	switch {
+	case errors.As(err, &login):
+		return &LoginError{Msg: clean(login.Msg)}
+	case errors.As(err, &quota):
+		return &QuotaError{Until: quota.Until, Msg: clean(quota.Msg)}
+	}
+	if s := clean(err.Error()); s != err.Error() {
+		return errors.New(s)
+	}
+	return err
+}
+
+var _ host.Model = (*HTTP)(nil)
