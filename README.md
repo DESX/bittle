@@ -1,8 +1,13 @@
 # Bittle
 
-Bittle is a small kernel for agent harnesses: one step function that decides, for one session, what runs next. Around it, this repository has its one host, `host`, with modules and applications on it, among them `bittle term`, a minimal terminal harness; and an older engine with a web interface, which other programs embed until the modules replace it.
+Bittle is a toolkit for agents whose every reply is one bash program. The model has no tools to pick from: its reply runs, and it gets the program's output. A long program goes on while the model looks at it now and then, and a message typed meanwhile reaches the model soon.
 
-The model has no tools to pick from. Every reply is run as one bash program, and the model gets its output.
+The toolkit has four layers:
+
+* **A kernel**, [`kernel/kernel.go`](kernel/kernel.go): one step function that decides, for one session, what runs next. It does no input or output.
+* **One host**, [`host`](host): sessions in one [trak](https://github.com/DESX/trak) file, each on the kernel; it asks the model, runs the replies, records everything and resumes after a crash.
+* **Opt-in modules**, each its own Go package: messaging, history, the web API, tunnels, logins and more (the list is below). The host switches none on by itself.
+* **Applications** that pick modules: `bittle serve`, a page in the browser; `bittle term`, a terminal harness for trying models; the `bittle` command line, a client of a running `bittle serve`. [Sophie](https://github.com/DESX/sophie) is an application outside this repository built from the same modules.
 
 ## Install
 
@@ -11,25 +16,82 @@ You need Linux, bash and Go 1.22 or newer.
     git clone https://github.com/DESX/bittle
     cd bittle
     go build ./cmd/bittle
+    ./bittle -h
 
-## Quick start
+## Quick start: `bittle serve`
 
-`bittle term` is the minimal terminal harness. It needs a model behind an OpenAI-compatible API, such as a local server:
+You need a model behind an OpenAI-style chat-completions endpoint, such as a local server on `http://127.0.0.1:11434/v1`.
 
-    ./bittle term -url http://127.0.0.1:11434/v1 -model NAME -reasoning none   # none: no minutes of thinking first
+    ./bittle serve
+
+It listens on `127.0.0.1:7717` (`-addr`; port 0 picks a free one), keeps everything in `bittle/bittle.trak` in your config folder (`-data FILE`), and prints a link:
+
+    bittle serve: open this link in a browser; it works once (bittle link makes another)
+
+      http://127.0.0.1:7717/_bittle/login?code=...
+
+1. **Open the link.** It logs this browser in and works once; `./bittle link` prints a new one while the server runs.
+2. **Add a connection.** Under "Model connections", "Add a connection": name it `main`, the URL up to its version (`http://127.0.0.1:11434/v1`), the model's name, and a login method: `none` for a local server, or a key, typed into the page and held in memory only. "Check" sends a tiny request. A session asks the connection `main` unless its `model` setting names another.
+3. **Start a session.** Under "New session", a name, optionally a folder and a run context (this machine, or SSH, a container, WSL), then Start. Pick it in the list and type into the box under the chat; Enter sends.
+
+The page also has approval mode (a setting, `approve`), the session's own settings, the defaults and the global settings, and the tunnels the agent asked for. `./bittle serve -h` lists the flags.
+
+From a terminal, against the same server (`-data` if you gave it to serve):
+
+    ./bittle list
+    ./bittle start NAME "the first message"
+    ./bittle send 1 "and another"
+    ./bittle show 1 --last 3
+    ./bittle follow 1
+
+`./bittle -h` lists every command.
+
+## Quick start: `bittle term`
+
+`bittle term` is the terminal harness, mainly for trying a model. It needs no server and no login:
+
+    ./bittle term -url http://127.0.0.1:11434/v1 -model NAME -reasoning none
     ./bittle term -url https://openrouter.ai/api/v1 -model NAME -key-env OPENROUTER_API_KEY
 
-A key comes from a variable (`-key-env`) or a file (`-key-file`), never from the command line. Each line you type goes to the current session as a message; you see the reply as it streams, the program's output, the agent's messages and the session's state. `:new NAME`, `:ls`, `:go N`, `:stop` and `:quit` are the commands, `:help` lists them, and `bittle term -h` lists the flags. Ctrl-C leaves, as does the end of the input once every session is idle, so `echo TASK | ./bittle term` works in a pipe.
+`-reasoning none` keeps a model that thinks first from thinking for minutes. A key comes from a variable (`-key-env`) or a file (`-key-file`), never from the command line. Each line you type goes to the current session as a message; you see the reply as it streams, the program's output, the agent's messages and the session's state. `:new NAME`, `:ls`, `:go N`, `:stop` and `:quit` are the commands; `./bittle term -h` lists them and the flags. Ctrl-C leaves, and so does the end of the input once every session is idle, so `echo TASK | ./bittle term ...` works in a pipe. Everything is kept in `.bittle/term.trak` (`-file`), and the next start goes on from there.
 
-A program is killed if its output passes 100 GB or the disk has less than 10 GB free.
+## Who can reach it
 
-**The programs run as you, with your rights, without asking.** Use a container or an account of its own for a model you don't trust.
+* **Loopback.** `bittle serve` listens on `127.0.0.1` unless `-addr` says otherwise, and each tunnel on a loopback port of its own.
+* **A token, always, on loopback too,** since the agent's own programs can reach loopback. `guard` checks it on every request, with the Host and the exact Origin, and refuses cross-site requests.
+* **A one-time login link** carries a code, never the token: opening it sets the token as a cookie, and the link is spent. An unused one ends after 24 hours.
+* **The token file**, `FILE.token` beside the record (mode 0600), keeps the token across restarts and is how the command line finds the server.
+* **Programs run as you, with your rights, without asking** (unless approval mode is on for that session). On a local run context they can read the token file, and anything else you can. Use a container, a remote host or an account of its own for a model you don't trust. A program is killed if its output passes 100 GB or the disk has less than 10 GB free.
 
-Everything is kept in `.bittle/term.trak` (`-file`), and the next start goes on from there.
+[docs/SECURITY.md](docs/SECURITY.md) says what each module protects and what it does not.
+
+## Modules
+
+| Module | What it is |
+|---|---|
+| [`kernel`](kernel) | the step function and `Machine`, which a host drives |
+| [`host`](host) | the one host: sessions, the loop, the record, resume |
+| [`shell`](shell) | runs programs on this machine, over SSH, in a container or WSL, or a chain of those |
+| [`backend`](backend) | the model adapter for OpenAI-style endpoints, and a scripted fake for tests |
+| [`messaging`](messaging) | the agent's messages to the person: every reply opens with `bittle start LEVEL "message"` |
+| [`history`](history) | the whole session as plain text, to the agent (`bittle history`) and over HTTP |
+| [`web`](web) | the HTTP API: sessions, sending, the event stream, program output, `client.js` |
+| [`guard`](guard) | who may reach the HTTP: the token, login links, the token file, security headers |
+| [`cli`](cli) | the command line as a client of `web` |
+| [`settings`](settings) | typed values in three scopes, which supply each session's model, runner and limits |
+| [`connections`](connections) | named model connections and their logins, held in memory |
+| [`approve`](approve) | approval mode: each job waits for the person to approve, edit or reject it |
+| [`secret`](secret) | ssh passwords and host keys asked of the person, never stored |
+| [`tunnel`](tunnel) | SSH tunnels to web UIs at the far end, each on its own origin |
+| [`frame`](frame) | the widget that shows a tunnel's page inside the application |
+| [`widgets`](widgets) | the shared look, the table, the chat and the compose box |
+| [`term`](term) | the terminal harness |
+
+Each has a small example host under [`examples/`](examples).
 
 ## The kernel
 
-[`kernel/kernel.go`](kernel/kernel.go) is 253 lines: a `Session` struct and `step(event, now)`, with 12 events and 3 timers. It calls its host to ask the model and to start and kill programs. The host reports each end as another event. The kernel itself does no waiting and no input or output. After a crash, a host loads the last struct and reports what was in flight as over.
+[`kernel/kernel.go`](kernel/kernel.go) is 253 lines: a `Session` struct and `step(event, now)`, with 12 events and 3 timers. It calls its host to ask the model and to start and kill programs. The host reports each end as another event. After a crash, the host loads the last state and reports what was in flight as over.
 
 It guarantees three things, if the host keeps the [contract](docs/KERNEL.md):
 
@@ -37,12 +99,7 @@ It guarantees three things, if the host keeps the [contract](docs/KERNEL.md):
 2. **No job runs past the watchdog maximum without the model looking.** The job goes on during the look.
 3. **Nothing in a watchdog context outlives its timeout.** For a program that is its running time. For a model reply it is the time without a new piece, not the total length.
 
-A test goes through every state the kernel can reach with small timer values, 64,504 of them. It found one gap in the contract, which the host has to close. [The notes](docs/KERNEL-NOTES.md) describe it.
-
-## trak and Sophie
-
-* [trak](https://github.com/DESX/trak) is the file format and library Bittle keeps its sessions in: append-only, readable as text, with the whole history.
-* [Sophie](https://github.com/DESX/sophie) is an application that shows agent sessions in the browser. It uses the engine in this repository: the Go library at the top level, the `bittle` command and the web widgets. Since 2026-12-24 the engine's loop runs on the kernel, through `kernel.Machine`. Their interface is in [docs/INTERFACE.md](docs/INTERFACE.md).
+A test goes through every state the kernel can reach with small timer values, 64,504 of them. It found one gap in the contract, which the host closes; [the notes](docs/KERNEL-NOTES.md) describe it.
 
 ## Comparison
 
@@ -58,18 +115,14 @@ What happens to a command that takes long, and to a message typed meanwhile. The
 
 The table was checked on 2026-12-20. These tools change quickly.
 
-## What has been run
+## More
 
-On Linux:
+* [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): the design, each module's contract and interface, its line budget.
+* [docs/SECURITY.md](docs/SECURITY.md): what is protected and what is not.
+* [docs/DECISIONS.md](docs/DECISIONS.md): the choices the design left open, module by module.
+* [docs/STATUS.md](docs/STATUS.md): what was built, what was run, what is not mature yet.
 
-* the kernel, in every reachable state;
-* the minimal harness with the fake model: long jobs, messages in between, compaction, abort, failed requests, several sessions, and being killed at any moment;
-* the minimal harness with six models from 1.5B to 35B, in short conversations. From 4B up they mostly wrote runnable bash and handled watchdog turns, but all of them, also at 30B, often stopped before a task of several steps was finished. Only qwen3.5 35B-A3B finished such tasks alone, two of six. The smallest mostly wrote prose;
-* the engine: 13 of its 14 scenarios and a new one, with the fake backend, also on the kernel and with the race detector; its widgets in a headless Chromium.
-
-Not run: OpenRouter with a real key, models larger than 35B, long real sessions, compaction by a real model, macOS, the engine over a real SSH connection or on Windows. The minimal harness did not support Windows.
-
-`go test ./kernel` repeats the first in a few seconds; the minimal harness's tests are the host's now (`go test ./host ./term`). Details are in [docs/STATUS.md](docs/STATUS.md) for the kernel and the minimal harness, and in [docs/STATUS-engine.md](docs/STATUS-engine.md) for the older engine.
+`go test ./...` runs the tests; the browser tests are the `browser.mjs` files under `examples/` and `cmd/bittle`.
 
 ## Licence
 
