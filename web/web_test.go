@@ -422,3 +422,44 @@ func TestOutput(t *testing.T) {
 		t.Errorf("the default range is %d bytes", len(body))
 	}
 }
+
+// The output file is in the program's folder, which the program can change:
+// web serves no link, never waits on a FIFO, and takes an ended program's
+// size from its record. (A hostile review's probe.)
+func TestOutputFileTheProgramChanged(t *testing.T) {
+	r := open(t, t.TempDir(),
+		"echo original; bittle done",
+		"echo two; bittle done",
+		"echo three; bittle done",
+		`f=$(find . -path '*out/1.txt'); rm "$f"; ln -s /etc/hostname "$f"
+f=$(find . -path '*out/2.txt'); rm "$f"; mkfifo "$f"
+f=$(find . -path '*out/3.txt'); echo more >> "$f"; bittle done`)
+	ch, stop := r.stream("")
+	defer stop()
+	r.post("/sessions", `{"name":"o","text":"go"}`)
+	for i, text := range []string{"two", "three", "tamper"} {
+		next(t, ch, "idle", state("idle"))
+		r.post("/sessions/1/send", fmt.Sprintf(`{"text":%q}`, text))
+		next(t, ch, fmt.Sprint("program ", i+2), func(e event) bool { return e.Data["kind"] == fmt.Sprintf("programs.%d.end", i+1) })
+	}
+	next(t, ch, "idle", state("idle"))
+
+	if code, body, _ := r.do("GET", "/sessions/1/programs/1/output", "", false); code != 404 || strings.Contains(body, "original") {
+		t.Errorf("a link: %d %q", code, body)
+	}
+	c := &http.Client{Timeout: 2 * time.Second}
+	for i := 0; i < 5; i++ {
+		res, err := c.Get(r.srv.URL + "/sessions/1/programs/2/output")
+		if err != nil {
+			t.Fatalf("a FIFO holds the request: %v", err)
+		}
+		res.Body.Close()
+		if res.StatusCode != 404 {
+			t.Errorf("a FIFO: %d", res.StatusCode)
+		}
+	}
+	code, body, hd := r.do("GET", "/sessions/1/programs/3/output", "", false)
+	if code != 200 || body != "three\n" || hd.Get("X-Bittle-Size") != "6" {
+		t.Errorf("a file that grew after its end: %d %q %v", code, body, hd)
+	}
+}

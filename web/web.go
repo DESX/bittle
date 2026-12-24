@@ -41,9 +41,11 @@ func Module() host.Module {
 // session comes from host.Options.Spec.
 type Options struct {
 	// Open opens a program's output file, as its runner named it, for the
-	// output endpoint. nil: os.Open, right for programs that run on this
-	// machine; an application with remote run contexts sets its own, or one
-	// that refuses.
+	// output endpoint. nil: a careful os.Open, right for programs that run
+	// on this machine: only a regular file of this user's, not through a
+	// link at its last step, without waiting (see openOutput). An application
+	// with remote run contexts sets its own, or one that refuses; web takes
+	// only a regular file from either.
 	Open func(s *host.Session, file string) (*os.File, error)
 	Beat time.Duration // the event stream's heartbeat; 0: 15 s
 }
@@ -70,7 +72,7 @@ type meta struct {
 // New serves h. Close ends what it started.
 func New(h *host.Host, o Options) *Web {
 	if o.Open == nil {
-		o.Open = func(_ *host.Session, file string) (*os.File, error) { return os.Open(file) }
+		o.Open = openOutput
 	}
 	if o.Beat <= 0 {
 		o.Beat = 15 * time.Second
