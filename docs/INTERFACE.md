@@ -16,7 +16,7 @@ go get github.com/desx/bittle@main
 |---|---|
 | `github.com/desx/bittle` | `Open`, `Config`, `Engine`: the loop, sessions, tasks, audits, run contexts, settings |
 | `github.com/desx/bittle/backend` | The model backend interface, login methods, and the built-in kinds: `fake`, `http`, `replay` |
-| `github.com/desx/bittle/web` | `Handler`: the HTTP API, the live event stream and the widget files |
+| `github.com/desx/bittle/legacy/web` | `Handler`: the HTTP API, the live event stream and the widget files |
 | `github.com/desx/bittle/cli` | `Main`: the command line, for `sophie <command>` |
 | `github.com/desx/bittle/rig` | Scenario files and the generator |
 

@@ -15,13 +15,13 @@ import (
 	"math/rand"
 	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/desx/bittle/widgets"
 )
 
 //go:embed index.html page.css app.js
@@ -148,14 +148,10 @@ func table(rows []row) http.HandlerFunc {
 func main() {
 	addr := flag.String("addr", "127.0.0.1:8090", "where to listen")
 	n := flag.Int("rows", 100000, "how many rows to make up")
-	widgets := flag.String("widgets", "widgets", "the folder of the widgets")
 	flag.Parse()
-	if _, err := os.Stat(filepath.Join(*widgets, "table.js")); err != nil {
-		log.Fatalf("no widgets in %s: run this from the repository's root, or give -widgets", *widgets)
-	}
 
 	mux := http.NewServeMux()
-	mux.Handle("/widgets/", http.StripPrefix("/widgets/", http.FileServer(http.Dir(*widgets))))
+	mux.Handle("/widgets/", http.StripPrefix("/widgets", widgets.Handler()))
 	mux.Handle("/rows", table(generate(*n)))
 	mux.Handle("/", http.FileServerFS(page))
 	strict := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
