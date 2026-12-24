@@ -92,13 +92,14 @@ func (f *Fake) Chat(ctx context.Context, r host.Request, part func(text string))
 		stop = nil
 	}
 	wait := func(d time.Duration) error {
-		t := time.NewTimer(d)
-		if d < 0 {
-			t.Stop() // a stall: no end of its own
+		var end <-chan time.Time // nil for a stall: no end of its own
+		if d >= 0 {
+			t := time.NewTimer(d)
+			defer t.Stop()
+			end = t.C
 		}
-		defer t.Stop()
 		select {
-		case <-t.C:
+		case <-end:
 			return nil
 		case <-stop:
 			return ctx.Err()

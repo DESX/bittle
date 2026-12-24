@@ -87,3 +87,28 @@ func TestFakeStalls(t *testing.T) {
 		t.Error("a closed stall gave a reply")
 	}
 }
+
+// A stall has no end of its own: none of many ends before Close. A timer
+// of -1, stopped after it was made, could fire first (Go 1.22).
+func TestFakeStallNeverEndsAlone(t *testing.T) {
+	const n = 1000
+	ended := make(chan struct{}, n)
+	fakes := make([]*Fake, n)
+	for i := range fakes {
+		fakes[i] = NewFake(Step{Text: "x", Stall: true, Deaf: true})
+		go func(f *Fake) {
+			f.Chat(context.Background(), hello, func(string) {})
+			ended <- struct{}{}
+		}(fakes[i])
+	}
+	time.Sleep(50 * time.Millisecond)
+	if len(ended) > 0 {
+		t.Errorf("%d of %d stalls ended on their own", len(ended), n)
+	}
+	for _, f := range fakes {
+		f.Close()
+	}
+	for i := 0; i < n; i++ {
+		<-ended
+	}
+}
