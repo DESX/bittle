@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync/atomic"
 
 	"github.com/desx/bittle/kernel"
 	trak "github.com/desx/trak/go"
@@ -152,13 +153,21 @@ type item struct {
 	End      *trak.List
 }
 
+// read is trak.Items, counted: a test checks that Open reads little.
+func read[T any](l *trak.List, lo, hi uint64) ([]T, error) {
+	itemsRead.Add(int64(hi - lo))
+	return trak.Items[T](l, lo, hi)
+}
+
+var itemsRead atomic.Int64
+
 // last reads the last item of a list, if there is one.
 func last[T any](v *trak.View, path string) (x T, ok bool, err error) {
 	l, err := v.List(path)
 	if err != nil || l.Len() == 0 {
 		return x, false, err
 	}
-	xs, err := trak.Items[T](l, l.Len()-1, l.Len())
+	xs, err := read[T](l, l.Len()-1, l.Len())
 	if err != nil || len(xs) == 0 {
 		return x, false, err
 	}
@@ -175,7 +184,7 @@ func since[T any](v *trak.View, path string, version uint64) ([]T, error) {
 	if err != nil {
 		return nil, err
 	}
-	return trak.Items[T](l, lo, l.Len())
+	return read[T](l, lo, l.Len())
 }
 
 // back reads a list from its end, in pieces, until more says no; it returns
@@ -189,7 +198,7 @@ func back[T any](v *trak.View, path string, more func(x T) bool) (uint64, []T, e
 	var got []T
 	for hi > 0 {
 		lo := hi - min(hi, 64)
-		xs, err := trak.Items[T](l, lo, hi)
+		xs, err := read[T](l, lo, hi)
 		if err != nil {
 			return 0, nil, err
 		}
@@ -270,7 +279,7 @@ func (s *Session) load(v *trak.View) error {
 	for _, r := range replies {
 		first = min(first, max(r.Prompt, 0))
 	}
-	prompts, err := trak.Items[item](pl, uint64(first), pl.Len())
+	prompts, err := read[item](pl, uint64(first), pl.Len())
 	if err != nil {
 		return err
 	}
@@ -335,6 +344,7 @@ func (s *Session) load(v *trak.View) error {
 	if err != nil {
 		return err
 	}
+	itemsRead.Add(int64(notes.Len() - lo))
 	err = notes.Range(lo, notes.Len(), func(_ uint64, x any) error {
 		leaf, _ := x.(trak.Leaf)
 		a, err := leaf.Created()
@@ -360,7 +370,7 @@ func (s *Session) load(v *trak.View) error {
 	s.programs = int(pg.Len())
 	for i, p := range programs {
 		n := int(row) + i + 1
-		files, err := trak.Items[string](p.Output, 0, p.Output.Len())
+		files, err := read[string](p.Output, 0, p.Output.Len())
 		if err != nil {
 			return err
 		}
@@ -368,7 +378,7 @@ func (s *Session) load(v *trak.View) error {
 		if len(files) > 0 {
 			file = files[0]
 		}
-		ends, err := trak.Items[struct {
+		ends, err := read[struct {
 			Created trak.Append `trak:",created"`
 			How     string
 			Seconds int

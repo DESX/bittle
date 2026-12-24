@@ -22,8 +22,9 @@ type noRunner struct{}
 func (noRunner) Run(int, string, []string) (Job, error) { return nil, fmt.Errorf("no runs") }
 func (noRunner) Close() error                           { return nil }
 
-// Open reads only what resume needs: on a file of many turns it takes a
-// small part of the time that reading every item takes.
+// Open reads only what resume needs: on a file of many turns it reads a few
+// hundred items of each session, whatever the number of turns. The times are
+// only logged, since a busy machine makes them say little.
 func TestLoadReadsLittle(t *testing.T) {
 	const sessions, turns = 10, 2000
 	file := filepath.Join(t.TempDir(), "big.trak")
@@ -92,6 +93,7 @@ func TestLoadReadsLittle(t *testing.T) {
 	all := time.Since(began)
 
 	began = time.Now()
+	itemsRead.Store(0)
 	h, err := Open(Options{File: file, Spec: func(*Session) (Spec, error) {
 		return Spec{Model: idleModel{}, Runner: func(RunnerConfig) (Runner, error) { return noRunner{}, nil }}, nil
 	}})
@@ -103,11 +105,12 @@ func TestLoadReadsLittle(t *testing.T) {
 	var history int
 	h.call(func() { history = len(s.history) })
 	h.Close()
-	t.Logf("Open: %v; reading every item: %v", load, all)
+	read := itemsRead.Load()
+	t.Logf("Open: %v, %d items; reading every item: %v, %d", load, read, all, sessions*turns*10)
 	if history != 18 { // the 9 turns after the notes
 		t.Errorf("history: %d messages", history)
 	}
-	if load > all/3 {
-		t.Errorf("Open took %v, reading everything %v", load, all)
+	if read > sessions*300 {
+		t.Errorf("Open read %d items", read)
 	}
 }
