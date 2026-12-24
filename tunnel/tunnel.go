@@ -61,7 +61,6 @@ type Tunnel struct {
 	cookie string // the value of the login cookie
 	codes  map[string]time.Time
 	far    map[string]bool // names of cookies the far end set
-	auth   bool            // the far end asked for HTTP authentication
 	stop   context.CancelFunc
 	done   chan struct{} // closed once the forward has stopped for good
 	run    int           // numbers the forward's runs

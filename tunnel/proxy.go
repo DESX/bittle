@@ -7,7 +7,9 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/http/httputil"
+	"net/textproto"
 	"net/url"
 	"strings"
 	"time"
@@ -31,12 +33,12 @@ func (discard) Write(p []byte) (int, error) { return len(p), nil }
 // all but the login path need the tunnel's cookie.
 func (ts *Tunnels) proxy(t *Tunnel) http.Handler {
 	rp := &httputil.ReverseProxy{
-		Transport: &http.Transport{
+		Transport: informational{&http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 				return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "unix", t.socket)
 			},
 			ResponseHeaderTimeout: time.Minute,
-		},
+		}},
 		Rewrite:        func(r *httputil.ProxyRequest) { ts.outbound(t, r) },
 		ModifyResponse: func(r *http.Response) error { ts.inbound(t, r); return nil },
 		ErrorLog:       quiet,
@@ -94,35 +96,71 @@ func (ts *Tunnels) login(t *Tunnel, w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
-// outbound passes on only what belongs to the far end: its own cookies, and
-// a login it asked for. The far end sees its own host and origin.
+// passed are the request headers that go on to the far end, besides its own
+// cookies and the Origin, which is rewritten. Every other header a browser
+// adds by itself (Referer, Sec-Fetch-*, client hints, Forwarded, Proxy-*) is
+// dropped. Authorization passes: a browser sends it to an origin only from
+// that origin's own challenge or script, and each tunnel's origin is new.
+var passed = map[string]bool{
+	"Accept": true, "Accept-Encoding": true, "Accept-Language": true, "Authorization": true,
+	"Cache-Control": true, "Content-Encoding": true, "Content-Language": true, "Content-Type": true,
+	"Last-Event-Id": true, "Pragma": true, "Range": true, "User-Agent": true,
+	"Connection": true, "Te": true, "Upgrade": true, // the proxy's own, after it dropped the hop-by-hop ones
+}
+
+// passes is true for a header in passed, a conditional (If-*), a websocket's
+// own, or an X- header that the tunnel's page set for its far end (a
+// browser adds none by itself), but not the forwarding ones.
+func passes(k string) bool {
+	return passed[k] || strings.HasPrefix(k, "If-") || strings.HasPrefix(k, "Sec-Websocket-") ||
+		strings.HasPrefix(k, "X-") && !strings.HasPrefix(k, "X-Forwarded-") && k != "X-Real-Ip"
+}
+
+// outbound passes on only what belongs to the far end: the headers above and
+// the cookies it set itself. The far end sees its own host and origin.
 func (ts *Tunnels) outbound(t *Tunnel, r *httputil.ProxyRequest) {
 	r.Out.URL.Scheme, r.Out.URL.Host, r.Out.Host = "http", t.Remote, t.Remote
+	for k := range r.Out.Header {
+		if !passes(k) {
+			delete(r.Out.Header, k)
+		}
+	}
 	ts.mu.Lock()
-	far, auth := t.far, t.auth
 	var keep []string
 	for _, c := range r.In.Cookies() {
-		if far[c.Name] && c.Name != cookieName {
+		if t.far[c.Name] && c.Name != cookieName {
 			keep = append(keep, c.String())
 		}
 	}
 	ts.mu.Unlock()
-	r.Out.Header.Del("Cookie")
 	if len(keep) > 0 {
 		r.Out.Header.Set("Cookie", strings.Join(keep, "; "))
 	}
-	if !auth {
-		r.Out.Header.Del("Authorization")
-	}
-	r.Out.Header.Del("Proxy-Authorization")
-	r.Out.Header.Del("Referer")
 	if r.In.Header.Get("Origin") == t.Origin {
 		r.Out.Header.Set("Origin", "http://"+t.Remote)
 	}
 }
 
+// informational keeps only Link in a 1xx answer (103 Early Hints): the
+// reverse proxy passes those on as they come, before ModifyResponse, so a
+// Set-Cookie in one would skip inbound. Its trace hook is added to the
+// request last, so it runs before the proxy's own, on the same header map.
+type informational struct{ http.RoundTripper }
+
+func (i informational) RoundTrip(r *http.Request) (*http.Response, error) {
+	trace := &httptrace.ClientTrace{Got1xxResponse: func(_ int, h textproto.MIMEHeader) error {
+		for k := range h {
+			if k != "Link" {
+				delete(h, k)
+			}
+		}
+		return nil
+	}}
+	return i.RoundTripper.RoundTrip(r.WithContext(httptrace.WithClientTrace(r.Context(), trace)))
+}
+
 // inbound drops a cookie of the tunnel's name and any CORS grant, and
-// remembers which cookies and logins the far end uses.
+// remembers which cookies the far end uses.
 func (ts *Tunnels) inbound(t *Tunnel, r *http.Response) {
 	h := r.Header
 	var keep []string
@@ -133,9 +171,6 @@ func (ts *Tunnels) inbound(t *Tunnel, r *http.Response) {
 			t.far[name] = true
 			keep = append(keep, framed(line))
 		}
-	}
-	if h.Get("WWW-Authenticate") != "" {
-		t.auth = true
 	}
 	ts.mu.Unlock()
 	h.Del("Set-Cookie")

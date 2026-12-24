@@ -9,8 +9,11 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
+	"net/textproto"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,6 +30,24 @@ func farEnd(w http.ResponseWriter, r *http.Request) {
 		rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
 		rw.Flush()
 		io.Copy(c, rw)
+		return
+	}
+	if r.URL.Path == "/early" { // 103 Early Hints, with a cookie meant for every localhost
+		w.Header().Set("Link", "</a.css>; rel=preload")
+		w.Header().Set("Set-Cookie", "early=1; Domain=localhost")
+		w.WriteHeader(http.StatusEarlyHints)
+		w.Header().Del("Set-Cookie")
+		w.Header().Del("Link")
+		io.WriteString(w, "late")
+		return
+	}
+	if r.URL.Path == "/headers" {
+		var names []string
+		for k := range r.Header {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		io.WriteString(w, strings.Join(names, " "))
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: "far", Value: "1", Domain: "localhost", SameSite: http.SameSiteLaxMode})
@@ -113,7 +134,7 @@ func TestProxy(t *testing.T) {
 	}
 	_, body = do(t, c, "GET", tun.Origin+"/", map[string]string{
 		"Cookie": "evil=2; far=1; " + mine, "Authorization": "Bearer app-token"})
-	if !strings.Contains(body, "cookies=[far=1] auth=[]") {
+	if !strings.Contains(body, "cookies=[far=1] auth=[Bearer app-token]") {
 		t.Fatalf("far end got %s", body)
 	}
 
@@ -464,4 +485,36 @@ func TestCloseWaits(t *testing.T) {
 		t.Fatalf("Close returned before the forward ended: %v", err)
 	}
 	ts.CloseAll()
+}
+
+// Only the far end's own headers go to it, and a 1xx answer can't set a
+// cookie past the rewrite.
+func TestHeadersAndEarlyHints(t *testing.T) {
+	ts, tun, c := setup(t)
+	link, _ := ts.Login(ref(tun))
+	r, _ := do(t, c, "GET", link, nil)
+	mine := cookieName + "=" + r.Cookies()[0].Value
+	_, body := do(t, c, "GET", tun.Origin+"/headers", map[string]string{"Cookie": mine,
+		"Referer": "http://127.0.0.1:7717/secret", "X-Forwarded-For": "1.2.3.4", "Forwarded": "for=x",
+		"Proxy-Authorization": "Basic x", "Sec-Fetch-Dest": "document", "Sec-Ch-Ua": "x", "Dnt": "1",
+		"X-Real-Ip": "1.2.3.4", "Via": "x", "X-Xsrftoken": "t", "If-None-Match": `"e"`, "Accept": "*/*"})
+	if body != "Accept Accept-Encoding If-None-Match User-Agent X-Xsrftoken" {
+		t.Fatalf("the far end got the headers %q", body)
+	}
+
+	var early []http.Header
+	trace := &httptrace.ClientTrace{Got1xxResponse: func(code int, h textproto.MIMEHeader) error {
+		early = append(early, http.Header(h).Clone())
+		return nil
+	}}
+	req, _ := http.NewRequestWithContext(httptrace.WithClientTrace(context.Background(), trace), "GET", tun.Origin+"/early", nil)
+	req.Header.Set("Cookie", mine)
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if len(early) != 1 || early[0].Get("Set-Cookie") != "" || early[0].Get("Link") == "" {
+		t.Fatalf("103 passed on as %v", early)
+	}
 }
