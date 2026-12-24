@@ -54,6 +54,7 @@ func farEnd(w http.ResponseWriter, r *http.Request) {
 	}
 	http.SetCookie(w, &http.Cookie{Name: "far", Value: "1", Domain: "localhost", SameSite: http.SameSiteLaxMode})
 	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: "forged"})
+	w.Header().Add("Set-Cookie", "="+cookieName+"=nameless; Path=/") // a browser reads a cookie of the tunnel's name
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	io.WriteString(w, "cookies=["+r.Header.Get("Cookie")+"] auth=["+r.Header.Get("Authorization")+"] origin=["+r.Header.Get("Origin")+"]")
 }
@@ -71,10 +72,12 @@ func fake(ctx context.Context, socket string, args, env []string, stderr *bytes.
 }
 
 func setup(t *testing.T) (*Tunnels, Tunnel, *http.Client) {
-	ts, err := New(Options{Dir: t.TempDir(), Forward: fake, Allowed: []string{"me@box", "me@box db:5432"}})
+	ts, err := New(Options{Dir: t.TempDir(), Forward: fake, Allowed: []string{"me@box", "me@box db:5432"},
+		Ancestors: []string{"http://127.0.0.1:7717", "http://x; script-src *"}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	ts.burst, ts.tokens = 100, 100 // the rate is TestAgentRate's
 	t.Cleanup(ts.CloseAll)
 	if ts.Command([]string{"open", "me@box", "8080", "--name", "ui"}, io.Discard) != 0 {
 		t.Fatal("open failed: ", ts.List())
@@ -108,16 +111,20 @@ func do(t *testing.T, c *http.Client, method, u string, h map[string]string) (*h
 
 func TestProxy(t *testing.T) {
 	ts, tun, c := setup(t)
-	if r, _ := do(t, c, "GET", tun.Origin+"/", nil); r.StatusCode != 401 {
-		t.Fatalf("no cookie: %d, want 401", r.StatusCode)
+	const policy = "connect-src 'self'; frame-src 'self'; form-action 'self'; frame-ancestors 'self' http://127.0.0.1:7717"
+	if r, _ := do(t, c, "GET", tun.Origin+"/", nil); r.StatusCode != 401 || r.Header.Get("Content-Security-Policy") != policy {
+		t.Fatalf("no cookie: %d %v, want 401 and the policy", r.StatusCode, r.Header)
 	}
 	link, _ := ts.Login(ref(tun))
 	r, _ := do(t, c, "GET", link, nil)
-	if r.StatusCode != 303 || r.Header.Get("Location") != "/" || len(r.Cookies()) != 1 {
+	if r.StatusCode != 303 || r.Header.Get("Location") != "/" || len(r.Cookies()) != 2 || r.Cookies()[0].Value != r.Cookies()[1].Value {
 		t.Fatalf("login: %d %v", r.StatusCode, r.Header)
 	}
-	if set := r.Header.Get("Set-Cookie"); !strings.Contains(set, "HttpOnly") || strings.Contains(set, "Domain") {
-		t.Fatalf("cookie: %s", set)
+	// Lax without Secure first (WebKit keeps it), then None and Secure.
+	sets := r.Header.Values("Set-Cookie")
+	if !strings.HasSuffix(sets[0], "HttpOnly; SameSite=Lax") || !strings.HasSuffix(sets[1], "HttpOnly; SameSite=None; Secure") ||
+		strings.Contains(sets[0]+sets[1], "Domain") {
+		t.Fatalf("cookie: %q", sets)
 	}
 	if r, _ := do(t, c, "GET", link, nil); r.StatusCode != 401 {
 		t.Fatalf("used link again: %d", r.StatusCode)
@@ -126,16 +133,22 @@ func TestProxy(t *testing.T) {
 
 	// The first page lets the far end set its cookie; then only it goes on.
 	got, body := do(t, c, "GET", tun.Origin+"/", map[string]string{"Cookie": mine})
-	if got.StatusCode != 200 || got.Header.Get("Referrer-Policy") != "no-referrer" || got.Header.Get("Access-Control-Allow-Origin") != "" {
+	if got.StatusCode != 200 || got.Header.Get("Referrer-Policy") != "no-referrer" || got.Header.Get("Access-Control-Allow-Origin") != "" ||
+		got.Header.Get("Content-Security-Policy") != policy {
 		t.Fatalf("page: %d %v", got.StatusCode, got.Header)
 	}
-	for _, set := range got.Header.Values("Set-Cookie") {
-		if strings.HasPrefix(set, cookieName) || strings.Contains(set, "Domain") || !strings.Contains(set, "SameSite=None; Secure") {
+	far := got.Header.Values("Set-Cookie")
+	if len(far) != 2 || !strings.HasSuffix(far[0], "SameSite=Lax") || !strings.HasSuffix(far[1], "SameSite=None; Secure") {
+		t.Fatalf("far end's cookies: %q", far)
+	}
+	for _, set := range far {
+		if !strings.HasPrefix(set, "far=1") || strings.Contains(set, "Domain") {
 			t.Fatalf("far end's cookie passed as: %s", set)
 		}
 	}
+	// A cookie of the tunnel's name that another port set comes first.
 	_, body = do(t, c, "GET", tun.Origin+"/", map[string]string{
-		"Cookie": "evil=2; far=1; " + mine, "Authorization": "Bearer app-token"})
+		"Cookie": cookieName + "=junk; evil=2; far=1; " + mine, "Authorization": "Bearer app-token"})
 	if !strings.Contains(body, "cookies=[far=1] auth=[Bearer app-token]") {
 		t.Fatalf("far end got %s", body)
 	}
@@ -211,7 +224,7 @@ func TestPendingAndArgs(t *testing.T) {
 	ts = &Tunnels{o: Options{KnownHosts: "/k"}} // apart from the running tunnels
 	got := strings.Join(ts.Args("/d/1.sock", "localhost:80", "me@box"), " ")
 	for _, want := range []string{"-N ", "-o ExitOnForwardFailure=yes", "-o StrictHostKeyChecking=ask",
-		"-o UserKnownHostsFile=/k", "-o BatchMode=yes", "-L /d/1.sock:localhost:80 -- me@box"} {
+		`-o UserKnownHostsFile="/k"`, "-o BatchMode=yes", "-L /d/1.sock:localhost:80 -- me@box"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("args %q lack %q", got, want)
 		}
@@ -222,6 +235,10 @@ func TestPendingAndArgs(t *testing.T) {
 	}
 	if strings.Contains(strings.Join(ts.Args("s", "r", "t"), " "), "BatchMode") {
 		t.Error("batch mode with askpass")
+	}
+	ts.o.SSHFor = func(target string) []string { return []string{"-o", "HostKeyAlias=" + target} }
+	if got := strings.Join(ts.Args("s", "r", "me@box"), " "); !strings.HasSuffix(got, "-o HostKeyAlias=me@box -L s:r -- me@box") {
+		t.Errorf("SSHFor: %s", got)
 	}
 }
 
@@ -548,5 +565,71 @@ func TestHandler(t *testing.T) {
 	}
 	if code, body := post("/login", string(now)); code != 200 || !strings.Contains(body, loginPath+"?code=") {
 		t.Errorf("login: %d %s", code, body)
+	}
+}
+
+// The agent's opens are a token bucket; closing and opening again counts.
+func TestAgentRate(t *testing.T) {
+	ts, _, _ := setup(t)
+	ts.burst, ts.tokens, ts.refill = 3, 3, 300*time.Millisecond
+	for i := 0; i < 3; i++ {
+		if ts.Command([]string{"open", "x@far", "10.0.0.5:2375", "--name", "f"}, io.Discard) != 0 {
+			t.Fatalf("open %d refused", i)
+		}
+		ts.Command([]string{"close", "f"}, io.Discard)
+	}
+	var out bytes.Buffer
+	if ts.Command([]string{"open", "x@far", "10.0.0.5:2375", "--name", "f"}, &out) == 0 || !strings.Contains(out.String(), "at once") {
+		t.Fatalf("a fourth open at once: %q", out.String())
+	}
+	if _, err := ts.Open("me@box", "81", "person", false); err != nil {
+		t.Fatalf("the person was limited too: %v", err)
+	}
+	time.Sleep(350 * time.Millisecond)
+	if ts.Command([]string{"open", "x@far", "10.0.0.5:2375", "--name", "f"}, io.Discard) != 0 {
+		t.Fatal("no open after the refill")
+	}
+}
+
+// Targets and remotes that could pass for an option, or are too long.
+func TestTargets(t *testing.T) {
+	ts, _, _ := setup(t)
+	for _, c := range []struct {
+		target, remote string
+		ok             bool
+	}{
+		{"box", "80", true}, {"me@box.example", "db:5432", true}, {"a.b_c@h-1", "80", true},
+		{"a@-ebash", "80", false}, {"-oProxyCommand=x", "80", false}, {"-a@b", "80", false}, {"a@", "80", false},
+		{"@b", "80", false}, {"a@b@c", "80", false}, {"me@" + strings.Repeat("h", 300), "80", false},
+		{"me@box", strings.Repeat("h", 300) + ":80", false}, {"me@box", "-x:80", false},
+	} {
+		_, err := ts.Open(c.target, c.remote, "", false)
+		if (err == nil) != c.ok {
+			t.Errorf("%.40s %.40s: %v, want ok %v", c.target, c.remote, err, c.ok)
+		}
+	}
+}
+
+// The agent's list and check see only its own tunnels.
+func TestAgentSeesItsOwn(t *testing.T) {
+	ts, _, _ := setup(t) // the agent's "ui"
+	if _, err := ts.Open("me@secret-box", "9000", "private", false); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	ts.Command([]string{"list"}, &out)
+	if !strings.Contains(out.String(), "ui up") || strings.Contains(out.String(), "secret-box") {
+		t.Fatalf("the agent's list: %q", out.String())
+	}
+	out.Reset()
+	if ts.Command([]string{"check", "private"}, &out) == 0 || strings.Contains(out.String(), "up") {
+		t.Fatalf("the agent checked the person's tunnel: %q", out.String())
+	}
+	if ts.Command([]string{"check", "ui"}, io.Discard) != 0 {
+		t.Fatal("the agent could not check its own")
+	}
+	waitState(t, ts, "private", "up")
+	if s, err := ts.Check("private"); err != nil || !strings.HasPrefix(s, "up") {
+		t.Fatalf("the application's Check: %q %v", s, err)
 	}
 }

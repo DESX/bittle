@@ -17,6 +17,7 @@ summary { cursor: pointer; font-weight: 600; }
 #none { padding: 12px; color: var(--bittle-dim); }
 #status { padding: 6px 12px; border-bottom: 1px solid var(--bittle-line); }
 #approve { margin: 6px 12px; }
+#secret { margin: 6px 12px; }
 #chat { flex: 1; height: auto; }
 #compose { border-top: 1px solid var(--bittle-line); }
 input, select, textarea, button { font: inherit; color: inherit; background: var(--bittle-bg); border: 1px solid var(--bittle-line); border-radius: 4px; padding: 3px 6px; }

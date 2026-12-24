@@ -28,7 +28,10 @@ import (
 type Options struct {
 	SSH        string   // the ssh program; "" is "ssh"
 	SSHOptions []string // more options, before the target, such as "-p", "2222"
-	KnownHosts string   // the application's own known-hosts file; required
+	// SSHFor gives more options for one target, after SSHOptions, such as
+	// secret.SSHOptions with the target's own HostKeyAlias. Nil: none.
+	SSHFor     func(target string) []string
+	KnownHosts string // the application's own known-hosts file; required
 	// Askpass gives the environment for one ssh process, such as SSH_ASKPASS,
 	// SSH_ASKPASS_REQUIRE and a one-time token. Nil: ssh runs in batch mode
 	// and can ask nothing.
@@ -38,8 +41,14 @@ type Options struct {
 	// "user@host HOST:PORT" allows that one remote too. Anything else the far
 	// end can reach, such as 169.254.169.254:80, waits for the person.
 	Allowed []string
-	Dir     string // the folder for the sockets, made 0700; "" is a new temporary one
-	Logf    func(format string, args ...any)
+	// Ancestors are the origins that may show a tunnel in a frame: the
+	// application's own, as the browser reaches it, such as
+	// "http://127.0.0.1:7717" (and "http://localhost:7717" if that is used
+	// too). Each tunnel's answers carry them as frame-ancestors; empty, no
+	// other page may frame a tunnel, and it opens in a tab.
+	Ancestors []string
+	Dir       string // the folder for the sockets, made 0700; "" is a new temporary one
+	Logf      func(format string, args ...any)
 	// Forward keeps the forward up until ctx ends or it fails. Nil runs ssh;
 	// tests put a fake here that serves on the socket itself.
 	Forward func(ctx context.Context, socket string, args, env []string, stderr *bytes.Buffer) error
@@ -80,19 +89,40 @@ type Tunnels struct {
 
 	pendingLife time.Duration // a pending tunnel nobody allowed goes after this
 	retry       time.Duration // the first wait before a forward is tried again
+
+	csp string // what every answer of a tunnel carries
+
+	// The agent's opens, a token bucket: it holds at most burst, and one
+	// more comes every refill. A close and an open again count as an open.
+	burst, tokens float64
+	refill        time.Duration
+	filled        time.Time
 }
 
 const (
 	maxDir     = 80 // leaves room for "/NNNNNNNNNN.sock" in a socket's path
 	maxTunnels = 32
 	maxAgent   = 8 // of them asked for by the agent, pending or not
+	maxLen     = 255
+	agentBurst = 4                // opens the agent may make at once
+	agentEvery = 15 * time.Second // and then one more each
 )
 
 var (
-	validTarget = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.@%-]*$`)
-	validHost   = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
-	validName   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,40}$`)
+	validUser = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.%-]*$`)
+	validHost = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
+	validName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,40}$`)
 )
+
+// validTarget is true for "host" or "user@host", each of which starts with a
+// letter, digit or underscore, so neither can pass for an option.
+func validTarget(target string) bool {
+	user, host, hasUser := strings.Cut(target, "@")
+	if !hasUser {
+		user, host = "", user
+	}
+	return len(target) <= maxLen && validHost.MatchString(host) && (!hasUser || validUser.MatchString(user))
+}
 
 // New makes the socket folder; it opens no tunnel.
 func New(o Options) (*Tunnels, error) {
@@ -136,10 +166,11 @@ func New(o Options) (*Tunnels, error) {
 		return nil, err
 	}
 	ts := &Tunnels{o: o, allowed: map[string]bool{}, all: map[string]*Tunnel{}, pendingLife: 10 * time.Minute,
-		retry: time.Second, tmp: tmp}
+		retry: time.Second, tmp: tmp, burst: agentBurst, tokens: agentBurst, refill: agentEvery, filled: time.Now(),
+		csp: csp(o.Ancestors)}
 	for _, a := range o.Allowed {
 		target, remote, pair := strings.Cut(strings.TrimSpace(a), " ")
-		if !validTarget.MatchString(target) {
+		if !validTarget(target) {
 			return nil, fmt.Errorf("tunnel: Options.Allowed: not a target: %q", a)
 		}
 		if pair {
@@ -157,6 +188,9 @@ func New(o Options) (*Tunnels, error) {
 // remoteOf checks "host:port", and makes a bare port one on the far end's
 // own localhost.
 func remoteOf(remote string) (string, error) {
+	if len(remote) > maxLen {
+		return "", fmt.Errorf("not host:port: %d bytes", len(remote))
+	}
 	if !strings.Contains(remote, ":") {
 		remote = "localhost:" + remote
 	}
@@ -173,7 +207,7 @@ func (ts *Tunnels) Args(socket, remote, target string) []string {
 	args := []string{"-N",
 		"-o", "ExitOnForwardFailure=yes",
 		"-o", "StrictHostKeyChecking=ask",
-		"-o", "UserKnownHostsFile=" + ts.o.KnownHosts,
+		"-o", `UserKnownHostsFile="` + ts.o.KnownHosts + `"`, // ssh splits it at spaces otherwise
 		"-o", "ControlPath=none",
 		"-o", "ServerAliveInterval=15",
 		"-o", "ServerAliveCountMax=3",
@@ -183,6 +217,9 @@ func (ts *Tunnels) Args(socket, remote, target string) []string {
 		args = append(args, "-o", "BatchMode=yes")
 	}
 	args = append(args, ts.o.SSHOptions...)
+	if ts.o.SSHFor != nil {
+		args = append(args, ts.o.SSHFor(target)...)
+	}
 	return append(args, "-L", socket+":"+remote, "--", target)
 }
 
@@ -198,8 +235,8 @@ func (ts *Tunnels) env(target string) []string {
 // localhost) through target. A tunnel the agent asks for that Allowed does
 // not cover waits as pending until Approve.
 func (ts *Tunnels) Open(target, remote, name string, byAgent bool) (Tunnel, error) {
-	if !validTarget.MatchString(target) {
-		return Tunnel{}, fmt.Errorf("not a target: %q", target)
+	if !validTarget(target) {
+		return Tunnel{}, fmt.Errorf("not a target: %.80q", target)
 	}
 	remote, err := remoteOf(remote)
 	if err != nil {
@@ -238,6 +275,8 @@ func (ts *Tunnels) Open(target, remote, name string, byAgent bool) (Tunnel, erro
 		err = fmt.Errorf("%d tunnels are open, the most there can be", maxTunnels)
 	case byAgent && agents >= maxAgent:
 		err = fmt.Errorf("the agent has %d tunnels open, the most it may; close one first", maxAgent)
+	case byAgent && !ts.take():
+		err = fmt.Errorf("the agent opens at most %.0f tunnels at once, then one every %v; try again later", ts.burst, ts.refill)
 	}
 	if err != nil {
 		ln.Close()
@@ -258,6 +297,18 @@ func (ts *Tunnels) Open(target, remote, name string, byAgent bool) (Tunnel, erro
 		time.AfterFunc(ts.pendingLife, func() { ts.expire(t) })
 	}
 	return t.view(), nil
+}
+
+// take spends one of the agent's opens, if it has one. ts.mu is held.
+func (ts *Tunnels) take() bool {
+	now := time.Now()
+	ts.tokens = min(ts.burst, ts.tokens+float64(now.Sub(ts.filled))/float64(ts.refill))
+	ts.filled = now
+	if ts.tokens < 1 {
+		return false
+	}
+	ts.tokens--
+	return true
 }
 
 // allows is true for a pair that Allowed names, or for the far end's own
@@ -539,14 +590,23 @@ func (ts *Tunnels) Origins() []string {
 }
 
 // Check says whether the socket takes a connection, and whether HTTP answers.
-func (ts *Tunnels) Check(name string) (string, error) {
+func (ts *Tunnels) Check(name string) (string, error) { return ts.check(name, false) }
+
+// check is Check; byAgent only for a tunnel the agent opened.
+func (ts *Tunnels) check(name string, byAgent bool) (string, error) {
 	ts.mu.Lock()
 	t := ts.all[name]
+	if t != nil && byAgent && !t.ByAgent {
+		t = nil
+	}
 	var state, socket, remote string
 	if t != nil {
 		state, socket, remote = t.State, t.socket, t.Remote
 	}
 	ts.mu.Unlock()
+	if t == nil && byAgent {
+		return "", fmt.Errorf("no tunnel %s that the agent opened", name)
+	}
 	if t == nil {
 		return "", fmt.Errorf("no tunnel %s", name)
 	}

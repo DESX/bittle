@@ -10,8 +10,10 @@
 // start call, builds bittle and runs `bittle serve` with a temporary HOME and
 // -data, logs in through the printed link, adds a connection (method none)
 // to the fake, starts a session from the form, sends a message and sees the
-// agent's answer in the chat. The cli then lists the session and shows the
-// same answer. Guard's CSP is never broken and nothing is logged as an error.
+// agent's answer in the chat. The agent's job also asks for a tunnel, which
+// waits in the tunnels widget until the person refuses it. The cli then lists
+// the session and shows the same answer. Guard's CSP is never broken and
+// nothing is logged as an error.
 
 import { spawn, execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -32,7 +34,7 @@ const failures = [];
 const check = (ok, what) => { console.log((ok ? 'ok   ' : 'FAIL ') + what); if (!ok) failures.push(what); };
 
 // The fake model: a person's message gets a job that opens with the start
-// call; anything else (a program's end) gets a lone done.
+// call and asks for a tunnel; anything else (a program's end) gets a lone done.
 const ANSWER = 'Hello from the fake model';
 let asked = 0;
 const fake = createServer((req, res) => {
@@ -42,7 +44,7 @@ const fake = createServer((req, res) => {
     asked++;
     const messages = JSON.parse(body || '{}').messages || [];
     const last = String(messages.at(-1)?.content || '');
-    const content = /user:/.test(last) ? `bittle start 1 "${ANSWER}"\necho busy\nbittle done` : 'bittle done';
+    const content = /user:/.test(last) ? `bittle start 1 "${ANSWER}"\nbittle tunnel open ops@far.invalid 10.0.0.5:2375 --name metrics\nbittle done` : 'bittle done';
     res.setHeader('Content-Type', 'application/json');
     res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }] }));
   });
@@ -128,6 +130,15 @@ try {
   const chat = await page.locator('#chat').textContent();
   check(!/could not start|not run|refused/.test(chat) && (chat.match(new RegExp(ANSWER, 'g')) || []).length === 1,
     'one answer, its program ran, nothing was refused');
+
+  // The agent's tunnel waits for the person, apart from the tunnels; they refuse it.
+  const request = page.locator('bittle-tunnels .b-asked tr', { hasText: 'metrics' });
+  await request.waitFor();
+  check((await request.textContent()).includes('ops@far.invalid10.0.0.5:2375'), "the agent's tunnel waits in the tunnels widget");
+  await request.getByRole('button', { name: 'Refuse metrics' }).click();
+  await request.waitFor({ state: 'detached' });
+  await page.locator('bittle-tunnels .b-none').waitFor();
+  check(true, 'the person refused it; no tunnel is open');
 
   // The cli, against the same server.
   const list = cli('list');

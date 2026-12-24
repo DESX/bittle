@@ -9,6 +9,8 @@ import '/widgets/approve.js';
 import '/widgets/settings.js';
 import '/widgets/new-session.js';
 import '/widgets/connections.js';
+import '/widgets/frame.js';
+import '/widgets/tunnels.js';
 
 const $ = (id) => document.getElementById(id);
 const table = $('sessions');

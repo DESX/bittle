@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/widgets/bittle.css">
   <link rel="stylesheet" href="/widgets/chat.css">
   <link rel="stylesheet" href="/widgets/approve.css">
+  <link rel="stylesheet" href="/widgets/tunnels.css">
   <link rel="stylesheet" href="/page.css">
   <script type="module" src="/api/secret/secret.js"></script>
   <script type="module" src="/app.js"></script>
@@ -17,6 +18,7 @@
     <h1>Bittle</h1>
     <span id="connection" role="status"></span>
   </header>
+  <bittle-secret id="secret" src="/api/secret/"></bittle-secret>
   <main>
     <aside id="list" aria-label="Sessions">
       <details id="new-box">
@@ -28,7 +30,6 @@
     <section id="detail" aria-label="The session" data-none>
       <p id="none">Start a session, or pick one from the list.</p>
       <bittle-status id="status"></bittle-status>
-      <bittle-secret src="/api/secret/"></bittle-secret>
       <bittle-approve id="approve"></bittle-approve>
       <bittle-chat id="chat"></bittle-chat>
       <bittle-compose id="compose"></bittle-compose>
@@ -37,6 +38,10 @@
       <details open>
         <summary>Model connections</summary>
         <bittle-connections></bittle-connections>
+      </details>
+      <details id="tunnels-box" open>
+        <summary>Tunnels</summary>
+        <bittle-tunnels id="tunnels"></bittle-tunnels>
       </details>
       <details id="own-box" hidden>
         <summary id="own-title">This session's settings</summary>
