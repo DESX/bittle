@@ -48,6 +48,18 @@ type localJob struct {
 	cmd  *exec.Cmd
 	done chan struct{}
 	res  Result
+	mu   sync.Mutex
+	fns  []func([]byte)
+}
+
+// Write hands live output to Output's callbacks.
+func (j *localJob) Write(b []byte) (int, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for _, fn := range j.fns {
+		fn(append([]byte(nil), b...))
+	}
+	return len(b), nil
 }
 
 func newRunner(t *testing.T, dir string) func(RunnerConfig) (Runner, error) {
@@ -97,7 +109,8 @@ func (r *localRunner) Run(n int, program string, env []string) (Job, error) {
 	j.cmd = exec.Command("bash", "-c", program)
 	j.cmd.Dir = r.dir
 	j.cmd.Env = append(append(append([]string{}, r.env...), env...), fmt.Sprintf("HOST_TEST_PROGRAM=%d", n))
-	j.cmd.Stdout, j.cmd.Stderr = out, out
+	w := io.MultiWriter(out, j)
+	j.cmd.Stdout, j.cmd.Stderr = w, w
 	j.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := j.cmd.Start(); err != nil {
 		out.Close()
@@ -113,13 +126,13 @@ func (r *localRunner) Run(n int, program string, env []string) (Job, error) {
 	return j, nil
 }
 
-func (r *localRunner) Close() error       { return nil }
-func (j *localJob) File() string          { return j.file }
-func (j *localJob) Output(func([]byte))   {}
-func (j *localJob) Size() int64           { info, _ := os.Stat(j.file); return info.Size() }
-func (j *localJob) Done() <-chan struct{} { return j.done }
-func (j *localJob) Result() Result        { return j.res }
-func (j *localJob) Kill()                 { syscall.Kill(-j.cmd.Process.Pid, syscall.SIGKILL) }
+func (r *localRunner) Close() error        { return nil }
+func (j *localJob) File() string           { return j.file }
+func (j *localJob) Output(fn func([]byte)) { j.mu.Lock(); j.fns = append(j.fns, fn); j.mu.Unlock() }
+func (j *localJob) Size() int64            { info, _ := os.Stat(j.file); return info.Size() }
+func (j *localJob) Done() <-chan struct{}  { return j.done }
+func (j *localJob) Result() Result         { return j.res }
+func (j *localJob) Kill()                  { syscall.Kill(-j.cmd.Process.Pid, syscall.SIGKILL) }
 
 // script is a model that replies from a list, and records what it was asked.
 type script struct {
@@ -163,6 +176,8 @@ type rig struct {
 	t     *testing.T
 	dir   string
 	model *script
+	chat  Model                        // instead of model, if set
+	spec  func(*Session) (Spec, error) // instead of the rig's, if set
 	h     *Host
 	mods  []Module
 	gate  Gate
@@ -176,10 +191,17 @@ func newRig(t *testing.T, replies ...string) *rig {
 }
 
 func (r *rig) open() *Host {
-	h, err := Open(Options{File: filepath.Join(r.dir, "record.trak"), Modules: r.mods, Gate: r.gate,
-		Spec: func(*Session) (Spec, error) {
-			return Spec{Model: r.model, Runner: newRunner(r.t, r.dir), Limits: r.lim}, nil
-		}})
+	spec := r.spec
+	if spec == nil {
+		spec = func(*Session) (Spec, error) {
+			var m Model = r.model
+			if r.chat != nil {
+				m = r.chat
+			}
+			return Spec{Model: m, Runner: newRunner(r.t, r.dir), Limits: r.lim}, nil
+		}
+	}
+	h, err := Open(Options{File: filepath.Join(r.dir, "record.trak"), Modules: r.mods, Gate: r.gate, Spec: spec})
 	if err != nil {
 		r.t.Fatal(err)
 	}
