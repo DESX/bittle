@@ -232,3 +232,33 @@ Where the plan was silent, the simplest thing that fits. Each can be changed.
 * An argument `-` is standard input's text, as from a heredoc: shell does that for every command. The last newline goes.
 * Tests: `TestParse` (34 cases) and the problems; through host, `shell.Runner` and `backend.Fake`: the messages and their numbers, start as a no-op, chat mid-program and from stdin, done's and blocked's text and the lone forms, a refusal's problem in the next prompt, LEVEL against the first look, a watchdog reply's chat.
 * One real check (qwen3.5:4b, local, "make notes.txt with 1 to 5, then tell me how many lines it has"): the first reply opened with a right start call and nothing was refused, but the model told the count with `echo` and ended with a bare `done`, as the host's own prompt teaches, so the person never read it. The fragment now says that messages replace `echo` for talking to the user; that sentence is not yet checked against a model.
+
+## history
+
+* TURN is the prompt's number, from 1, as `Event.Prompt` counts; the record's `replies.prompt` counts from 0, so a reply's turn is that plus one. A message of the inbox belongs to the prompt that told it to the model, the next one, so a message and the reply to it share a turn. A program and a message of messaging belong to the last prompt before them. TIME is UTC to the second: the model's clock and zone may differ from the host's.
+* Turns come from versions, the file's order: an item's turn is the number of prompts written before it. Every append has its own version, so this is exact.
+* Without messaging, `agent` is the replies. In `all` a reply that ran is already its script, so only the others show there (refused, not run, dropped). A failed reply is the host's error, not the agent's, and shows nowhere. The host's own look at a job (`monitor`) shows only over HTTP.
+* `outputs` shows the head and tail the record keeps; where they overlap, the output once, whole; else a line says how many bytes are left out. The file is named for the rest.
+* One line is cut at 1,000 bytes, and says so; `--grep` still searches the whole text. Nothing found exits 1, as grep does, and prints nothing.
+* `--session N` is off unless the application sets `Options.Others`: sessions in one file may be other projects, or other people's, and a program reading them is a door between them. Reading is all it does.
+* The command flushes its output every 16 KB, so a long answer reaches the program as it is read.
+* The HTTP pages are of the record's lists (`inbox`, `messages`, `replies`, `programs`), not of the command's kinds. An offset into a merge of whole lists can be found without reading what comes before; an offset into a kind that is part of a list (the jobs of `programs`, the user's messages of `inbox`) could not. Each row says its kind, and the chat picks the lists it shows.
+* `?q=` reads every item of the lists asked for, to count the matches; it goes with `offset` and `limit` only. `?after=` with `wait=S` holds the request until something comes, at most 60 s, so the chat follows without polling. The version it takes is the page's `version`, or a host event's once events carry it.
+* No JavaScript: the chat and the table read the endpoints themselves.
+* **Reading fast where sessions interleave.** `List.After(v)` reads the stretch of the file around v (up to 4,000 appends) to find v's place: about 6 ms on a fresh file of 50 sessions. History never calls it. It finds rows by the items' own versions instead (`Created`, one small read each) and searches near a guess: a list's versions grow about evenly with its rows, so the guess for a version, or for an offset in a merge, is close, and a gallop from there reads rows that lie close together. Rows spread over a list cost about 200 µs each on a fresh file, since each needs index lines of its own; rows close together, a few µs. The turner, which gives each item its turn, walks the prompts forward the same way. `Range(r, r+1)` per probe is the simplest call that gives a row's version.
+* A program's end and file are read only where they are shown (`outputs`, `all`, HTTP): its head and tail are most of what a scan reads.
+* **Timings**, Go, from a fresh `trak.Open` each, median of three (a full scan once), on this machine (`history/timing_test.go`, without -race):
+
+  | 10,000 turns, 11,432 prompts | alone, 56 MB | among 49 sessions of 1,000 turns, 353 MB | target |
+  |---|---:|---:|---:|
+  | last 50, user and agent | 0.2 ms | 0.4 ms | 10 ms |
+  | last 50, all four lists | 0.4 ms | 0.6 ms | 10 ms |
+  | 100 from offsets 1,000, 6,543, 11,000, user and agent | 1.4 to 1.8 ms | 6.8 to 7.6 ms | 10 ms |
+  | the same, all four lists | 2.5 to 2.7 ms | 7.3 to 7.6 ms (12 once) | 10 ms |
+  | the page at turn 5,000 | 1.8 ms | 8 to 10 ms, 14 ms once on a busy machine | 10 ms |
+  | `scripts --last 50` | 0.4 ms | 1.6 ms | 10 ms |
+  | all of user / agent / scripts | 53 / 115 / 163 ms | 320 / 369 / 400 ms | 1 s |
+  | all of outputs / watchdog / compactions | 469 / 113 / 59 ms | 642 / 317 / 249 ms | 1 s |
+
+  The page at a turn is the tightest: its prompt, and the rows of each list after it, are three places of the file read fresh. Other sessions slow a fresh read by about four, which is the format's own cost where sessions interleave: the same rows need more index lines. A second read of the same rows is under 1 ms either way. The test file is written by `gen_test.go` straight through trak, list by list as `host/record.go` writes them, on a file the host made, so its schema is the host's: 10,000 turns in 0.5 s, the 50 sessions in 4 s.
+* Lines: about 890 Go lines without tests, blank lines and comments, against 500. The searches near a guess, the turner and the offset in a merge are about 150 of them, and the targets in a file of interleaved sessions need them; the HTTP side, with its four ways to pick a page and its answer types, about 240.

@@ -281,14 +281,41 @@ Each module has a tiny example host under `examples/<module>/`. The example uses
 
 **messaging** (a). This is talk with a chat window, which the kernel does not have. Its prompt fragment tells the model that every reply opens with the start call, `bittle start LEVEL "message"` (the prefix is the host's), which carries the message for the person. Its `Check` reads the start call from the reply's first line, after blank and comment lines, and refuses a reply without it, with a problem that shows a start call to copy. The one exception is a reply that is only `bittle done` or `bittle blocked`, with an optional TEXT, so a finished agent is not refused. Its `Started` hook keeps the message until the record has the program, and its `Events` then records it in the session's `messages` list, with the program and the prompt it came from; that append is the event a UI follows. It also turns `LEVEL` (1 to 4) into a watchdog time through `SetWatchdog`: 10, 30, 120 and 240 seconds (`messaging.Levels`). In bash the start call does nothing: messaging tells `shell` to make `start` a no-op word. `bittle chat TEXT` adds a message from the middle of a program, a watchdog program too, which is how a question typed while a job runs is answered. `bittle blocked TEXT` ends with a question, as `done` does, through `Session.Done`, and `done`'s TEXT becomes the last message. An application turns it on with `host.Options{Modules: []host.Module{messaging.Module()}}`.
 
-**history** (b). The whole session as plain text, before compactions too, read through trak and nothing else. Inside a program the model runs `bittle history KIND [flags]`. The kinds are `user`, `agent`, `scripts`, `outputs`, `watchdog`, `compactions` and `all`. Each item is one line, `TURN TIME KIND text…`, ready for grep. The flags:
+**history** (b). The whole session as plain text, before compactions too, read through trak and nothing else. Inside a program the model runs `bittle history KIND [flags]`. Each item is one line, `TURN TIME KIND text`, ready for grep:
 
-- `--full` prints the whole text of each item;
-- `--range A:B`, or `--last N`, picks the turns;
-- `--session N` reads another session;
-- `--grep TEXT` filters the items.
+```
+$ bittle history all --range 3:5
+3 2026-12-24T08:00:02Z compaction the user said hello⏎notes line
+4 2026-12-24T08:00:02Z user Second MESSAGE
+4 2026-12-24T08:00:02Z post program 1: background done
+5 2026-12-24T08:00:03Z script #3 seq 3000
+5 2026-12-24T08:00:03Z output #3 exit code 0, 3000 bytes, all in /tmp/bittle/sessions.0/3.out:⏎line 00000⏎line 00001⏎line 00002…
+```
 
-`outputs` prints the head and tail that the record keeps, and the file's path, which the program can read itself. Output streams to the program as it is read, so 10,000 turns cost no more memory than one. The prompt fragment says the tool exists, and tells the model to use it to recheck the user's own words, above all after a compaction. The same views are HTTP endpoints, in pages, with `?after=` to follow live and `?q=` to search; the chat widget and the table read them. It is judged by these targets, on a 10,000-turn session in a large file, from a fresh process: the last 50 items in under 10 ms, any page of 100 in under 10 ms, and all of one kind, one line per item, in under a second.
+- **TURN** is the number of the prompt an item belongs to, from 1: what came after prompt N, and the messages that prompt N told the model (a message no prompt has told yet is in the next turn). **TIME** is when it was recorded, UTC, to the second.
+- **The kinds:** `user`, the person's messages (the inbox, from `user`); `agent`, messaging's `messages` list if the session has one, read by name, not imported, or else the replies; `scripts`, the jobs, and `watchdog`, the watchdog programs, each as `#N` and its text; `outputs`, each program's end with the head and tail the record keeps, and the file that holds all of it; `compactions`, the notes that replaced the conversation; and `all`, these in the record's order, with messages from programs and modules as `post`, an output right after its program, and without messaging only the replies that did not run.
+- **One line:** a newline shows as `⏎`, and a text past 1,000 bytes is cut, saying how much more there is: the last line above ends `… (2611 bytes more: --full shows all)`.
+- **The flags:** `--full` prints each item whole, after a line `=== TURN TIME KIND`; `--range A:B` (or `A:`, `:B`) and `--last N` pick turns; `--grep TEXT` keeps items that hold TEXT, in any case; `--session N` reads another session, only if the application allows it (`Options.Others`), since sessions may belong to different people's projects.
+- Nothing found exits 1, as grep does. Output streams to the program as it is read, so 10,000 turns cost no more memory than one.
+
+The prompt fragment says the tool exists, and tells the model to use it to recheck the user's own words, above all after a compaction. The application gives the module the host's file: `history.Module(history.Options{File: func() *trak.File { return h.File().File }})`.
+
+The same items are HTTP pages, from `history.Handler(file)`, which the application mounts behind guard. `GET ?session=N` answers in the table widget's shape, with what the chat needs besides, such as:
+
+```
+{"total": 12000, "offset": 11950, "version": 1690231, "turns": 11432,
+ "columns": [{"name": "turn", "label": "Turn", "kind": "num"}, {"name": "time", ...}, {"name": "kind", ...}, {"name": "text", ...}],
+ "rows": [{"id": "sessions.0.inbox.1999",
+           "cells": {"turn": 11431, "time": 1766563200000, "kind": "user", "text": "...", "version": 1690101, "source": "user"}}]}
+```
+
+- `lists=` picks the record's lists, `inbox`, `messages`, `replies`, `programs`, and `agent` for messages or, without messaging, replies; `inbox,agent` by default. Rows are their items in the file's order. A row's `kind` is `user` or `post`, `agent`, `reply` or `compaction`, `script`, `watchdog` or `monitor`; a program's row also has its `program`, `how`, `bytes`, `file` and `output`.
+- `offset=O&limit=L` is a page: O from 0, or below 0 from the end, so `offset=-50` is the last 50; L up to 1,000, 100 by default. `offset` in the answer is the first row's index.
+- `turn=T` is the page from turn T's first item on, so a jump is one request.
+- `after=V` gives the items after version V, the answer's `version` or a host event's; `wait=S` waits up to 60 s for one.
+- `q=TEXT` keeps items whose text or output holds TEXT, in any case, with `offset` and `limit`. It reads every item of those lists.
+
+The chat widget reads these endpoints directly, so history has no JavaScript of its own. It is judged by these targets, on a 10,000-turn session in a large file, from a fresh process: the last 50 items in under 10 ms, any page of 100 in under 10 ms, and all of one kind, one line per item, in under a second. `history/timing_test.go` measures them, alone and among 49 other sessions ([DECISIONS.md](DECISIONS.md)).
 
 **tunnel** (c). It opens and keeps SSH tunnels to a host, lists them, checks their health and closes them, and brings one back when it drops. `ssh -L` forwards to a unix socket in a folder only this user can open, never to a TCP port. A proxied tunnel reverse-proxies a web UI or dashboard at the far end, websockets included, from its own origin.
 
