@@ -292,3 +292,38 @@ func FuzzWrap(f *testing.F) {
 		}
 	})
 }
+
+func TestFileKeepsToken(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "token")
+	a, err := New(Options{Addr: "127.0.0.1:7717", File: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// After a restart, even on another port, the token is the same.
+	b, err := New(Options{Addr: "127.0.0.1:7718", File: path})
+	if err != nil || b.token != a.token {
+		t.Fatalf("token %q after a restart, want %q (%v)", b.token, a.token, err)
+	}
+	if addr, _, _ := ReadTokenFile(path); addr != "127.0.0.1:7718" {
+		t.Errorf("the file names %q, want the new address", addr)
+	}
+	// A given token wins and is written down.
+	c, _ := New(Options{Token: tok, Addr: "127.0.0.1:7717", File: path})
+	if _, got, _ := ReadTokenFile(path); c.token != tok || got != tok {
+		t.Errorf("given token: %q, file %q", c.token, got)
+	}
+	// A file that is not private, or holds no good token, gives a new one.
+	if runtime.GOOS != "windows" {
+		os.Chmod(path, 0o644)
+		if d, _ := New(Options{Addr: "127.0.0.1:7717", File: path}); d.token == tok {
+			t.Error("the token of a file others may read was used")
+		}
+	}
+	os.WriteFile(path, []byte("127.0.0.1:7717\nshort\n"), 0o600)
+	if e, _ := New(Options{Addr: "127.0.0.1:7717", File: path}); len(e.token) != 32 {
+		t.Errorf("a bad token in the file was used: %q", e.token)
+	}
+	if _, err := New(Options{Addr: "127.0.0.1:7717", File: filepath.Join(path, "under-a-file")}); err == nil {
+		t.Error("a token file that can't be written was taken")
+	}
+}

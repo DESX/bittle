@@ -41,7 +41,8 @@ const (
 )
 
 type Options struct {
-	Token  string          // empty: a new random 128-bit token; else at least 22 letters and digits
+	Token  string          // empty: File's, else a new random 128-bit token; else at least 22 letters and digits
+	File   string          // if set, the token file: its token is used again, and New writes it
 	Addr   string          // host:port as the browser reaches it, such as 127.0.0.1:7717
 	Frames func() []string // origins a page may frame, usually tunnel's list; nil: none
 	CSP    string          // more CSP directives, appended; they can't loosen guard's own
@@ -61,14 +62,25 @@ func New(o Options) (*Guard, error) {
 	if err != nil || host == "" || port == "" {
 		return nil, fmt.Errorf("guard: listen address %q: want host:port", o.Addr)
 	}
+	if o.Token == "" && o.File != "" {
+		// The same token after a restart, so open pages and the cli go on.
+		if _, t, err := ReadTokenFile(o.File); err == nil && valid(t) {
+			o.Token = t
+		}
+	}
 	if o.Token == "" {
 		o.Token = random()
-	} else if len(o.Token) < 22 || strings.Trim(o.Token, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != "" {
+	} else if !valid(o.Token) {
 		return nil, errors.New("guard: a token needs at least 22 letters and digits")
 	}
 	// Cookies are not kept apart by port, so the name carries it.
 	g := &Guard{token: o.Token, addr: o.Addr, cookie: "bittle_" + port, csp: o.CSP, frames: o.Frames,
 		hosts: map[string]bool{}, links: map[string]time.Time{}}
+	if o.File != "" {
+		if err := g.TokenFile(o.File); err != nil {
+			return nil, fmt.Errorf("guard: token file: %w", err)
+		}
+	}
 	for _, h := range []string{host, "localhost", "127.0.0.1", "::1"} {
 		g.hosts[strings.ToLower(net.JoinHostPort(h, port))] = true
 		if port == "80" { // a browser leaves out the default port
@@ -80,6 +92,10 @@ func New(o Options) (*Guard, error) {
 		}
 	}
 	return g, nil
+}
+
+func valid(t string) bool {
+	return len(t) >= 22 && strings.Trim(t, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") == ""
 }
 
 func random() string {
