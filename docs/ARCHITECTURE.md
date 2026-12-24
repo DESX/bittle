@@ -70,7 +70,7 @@ A module adds new words. It can never take over one of these.
 
 The host has no messaging to a person, no settings, no login and no HTTP. It knows a person only as the source of messages.
 
-**Its interface**, in full. A module needs nothing else. (Changed 2026-12-24 to match the code after its review: `Spec.Runner` takes a `RunnerConfig`, since a runner needs the prefix, the no-op words and the tail size as well as the commands; `Module.Types` and `Module.Words`, `Options.Now`, the "note" event, `Limits.Kill`, `Event.Program` and `Event.Prompt` for the chat and web, `Session.Output` for a running job's output, and `Session.Err` with the state `broken` were needed and are now written down. `Session.Prefix` and `Session.Done` came with messaging, whose `Check` needs the prefix and whose `blocked` ends a task as `done` does. Added in the host's second review: `Limits.Start`, for a runner that never starts a program, and `Event.Version`, so a UI that got `lost` reads the record from where it was.)
+**Its interface**, in full. A module needs nothing else. (Changed 2026-12-24 to match the code after its review: `Spec.Runner` takes a `RunnerConfig`, since a runner needs the prefix, the no-op words and the tail size as well as the commands; `Module.Types` and `Module.Words`, `Options.Now`, the "note" event, `Limits.Kill`, `Event.Program` and `Event.Prompt` for the chat and web, `Session.Output` for a running job's output, and `Session.Err` with the state `broken` were needed and are now written down. `Session.Prefix` and `Session.Done` came with messaging, whose `Check` needs the prefix and whose `blocked` ends a task as `done` does. Added in the host's second review: `Limits.Start`, for a runner that never starts a program, and `Event.Version`, so a UI that got `lost` reads the record from where it was. Added with approve: `Session.Held`, so a gate can name the job it holds, which its `program` string can't, since the same text may come again.)
 
 ```go
 type Model interface {
@@ -181,6 +181,7 @@ func (s *Session) Done(program int, text string) error // the host's done, for a
 func (s *Session) Reconfigure()          // Spec is asked again before the next prompt
 func (s *Session) State() string         // idle, generating, running, watchdog, approval, waiting to retry, stopping, broken
 func (s *Session) Err() error            // why a broken session stopped
+func (s *Session) Held() (prompt, program int) // in the Gate: the prompt the held job's reply answers and the number it gets if it runs, from 1
 func (s *Session) Append(list string, v any) error // from a hook: in the hook's record group, its event in order; elsewhere: written at once, its event later
 // Output follows a running program: file holds its output, offset bytes of
 // which the host has seen; fn gets each later part until cancel or the end.
@@ -232,12 +233,12 @@ An application picks a model and a runner for each session through `Spec`. The m
 
 A module adds its own lists through `Module.Session` and `Module.Root`. The schema is written into the file, so `less` reads it. Appends that belong together go in one trak group, which survives a crash whole or not at all: everything one task of the loop writes, such as an event with what it caused and the kernel's state after it, a reply with its use, or a program's end with its event. Events are told only once their group is written. The record never holds a secret, and the host keeps a known key out of everything it writes or shows.
 
-**Resuming.** Open reads only what this needs, whatever the size of the file. The last `kernel` item is the kernel's state. The conversation is the prompts whose replies were run, since the last notes. What was in flight is reported as over, in this order: the job, the watchdog program, then the request, as failed. A job that waited at the gate or was being started is told to the model as not run. A message that came while nothing was in flight is delivered again. A program can't be reattached. The runner kills what is left of the old one: `shell` keeps each program's process group in a file and kills those groups when it starts again. If the far end can't be reached, its programs may live on until it can, and the record says so.
+**Resuming.** Open reads only what this needs, whatever the size of the file. The last `kernel` item is the kernel's state. The conversation is the prompts whose replies were run, since the last notes. What was in flight is reported as over, in this order: the job, the watchdog program, then the request, as failed. A job that waited at the gate waits there again, if the host has a `Gate`: the gate is asked again with the same text and the same `Held`, and the model is told nothing of the restart. Without a `Gate`, or for a job that was being started, the model is told it was not run. A message that came while nothing was in flight is delivered again. A program can't be reattached. The runner kills what is left of the old one: `shell` keeps each program's process group in a file and kills those groups when it starts again. If the far end can't be reached, its programs may live on until it can, and the record says so.
 
 ### 3.3 Rules the host keeps, so the kernel's promise holds
 
 1. **Every kill is followed by its done, within a bounded time.** That holds for the request, the job and the watchdog program, whatever the far end does. If a model ignores its context, or an ssh connection hangs, the host gives up on it after `Limits.Kill`, ends it locally, and reports the done anyway. A program the runner never starts, as when a dial hangs, is reported lost after `Limits.Start`, killed or not. A request that was out when the host stopped is reported failed on resume, and the kernel may kill it first without harm. Requests are numbered, so the late reply of one that was given up on is ignored. With all timers at zero after an `ABORT`, a missing done would leave the session unable to take any message.
-2. **The Gate runs after `RunOperational` returns,** with a context that `Stop` and `KillOperational` cancel. A cancelled or rejected program is reported as done, and the person's no is told to the model. While it waits, the session's state is `approval`. A look the kernel asks for meanwhile is answered by the host without the model: no watchdog program runs, the look ends at once with `STOP`, and the next look is armed. Meanwhile `InboxEmpty` says yes, so a message can't make the kernel ask for a look at once, again and again. When the gate lets the program run with a message waiting, the kernel gets `INBOX` again. The kernel's loop is never blocked.
+2. **The Gate runs after `RunOperational` returns,** with a context that `Stop` and `KillOperational` cancel. A cancelled or rejected program is reported as done, and the person's no is told to the model, with the gate's reason. A program the gate changed runs as changed, and the next prompt says so and shows what ran ("The user edited your last program before it ran. This ran instead:", then the program, indented); the record's `programs` item holds what ran. While it waits, the session's state is `approval`. A look the kernel asks for meanwhile is answered by the host without the model: no watchdog program runs, the look ends at once with `STOP`, and the next look is armed. Meanwhile `InboxEmpty` says yes, so a message can't make the kernel ask for a look at once, again and again. When the gate lets the program run with a message waiting, the kernel gets `INBOX` again. The kernel's loop is never blocked.
 3. **A refusal is a program that did not run.** When a module's `Check` refuses a reply, the host gives it the problem as the program's output and reports `OperationalDone` at once. The model learns why in the next prompt. The request is never resent unchanged. Only operational replies are checked. A watchdog reply is always run, since its time is short and the kernel wants an answer.
 4. **Compaction is the kernel's.** After `NewContext` the context size is zero until a reply reports it, so `ContextFull` can't ask for a second compaction at once. A message that comes during a compaction waits and goes in the next prompt. A compaction is never stopped for it.
 5. **The defined stop.** A guard stops a session like the person's Stop: a note says why, then `ABORT`. The reply that the Same guard stops is recorded as `refused` and runs nothing. The stop is shown to the person. Messages already waiting go to the model after it. Messages that went with failed requests were dropped with them, so the session goes idle, and a new message from the person clears the counters.
@@ -342,7 +343,40 @@ Nothing is accepted silently. [SECURITY.md](SECURITY.md) says what this does not
 
 **frame** (d). A widget that shows a proxied page in a window inside the application. The page is untrusted. It comes from its tunnel's own origin, so `sandbox="allow-scripts allow-same-origin allow-forms"` is safe: the origin it keeps is the tunnel's, not the application's. It gets no top navigation and no popups that escape the sandbox. The application sends `frame-ancestors 'none'`, so a proxied page can't frame the application and trick clicks on approve or accept. The widget holds no logic beyond a title, reload and close.
 
-**approve.** Approval mode: a `Gate` that holds each program until a person approves it, edits it or rejects it, through its handler and widget. The decision is recorded in the session's `approvals` list.
+**approve.** Approval mode: a `Gate` that holds each job until a person approves it, edits it or rejects it, through its handler and widget. The decision is recorded in the session's `approvals` list. Its interface, in full:
+
+```go
+type Options struct {
+	On      func(s *host.Session) bool // approval mode for s, asked for each job, off the loop; nil: Default
+	Default bool
+}
+type Pending struct{ Session, Prompt, Program int; Text string; Since int64 } // Prompt names it; Since in ms
+type Decision struct{ Decision, Text, Reason string } // approve, edit (Text runs) or reject (Reason is told)
+const MaxReason = 4096
+var Widgets embed.FS // approve.js and approve.css, for widgets.Handler
+
+func New(o Options) *Approve
+func (a *Approve) Module() host.Module // the approvals list; no command, no prompt
+func (a *Approve) Gate(ctx context.Context, s *host.Session, program string) (string, bool, error) // host.Options.Gate
+func (a *Approve) Handler(h *host.Host) http.Handler
+func (a *Approve) Waiting(session int) (Pending, bool)
+func (a *Approve) Decide(session, prompt int, d Decision) error
+```
+
+- **The two doors.** The person decides only through `Handler`, behind guard. The agent has no word, no prompt fragment and nothing in its environment that reaches a decision, and `Decide` is for the application's own code, never for a module's command.
+- **What waits.** One job a session at most, named by `Prompt`, the prompt its reply answers (`host.Session.Held`), since the same text may be proposed again and a rejected job's number goes to the next one. A decision that names any other prompt, or a job no longer waiting, is refused, so a stale page never decides the next job.
+- **The record.** Each decision appends to `approvals` an item with `prompt`, `program` (the number it ran as, or would have), `proposed`, `decision` (`approve`, `edit`, `reject`), `ran` (an edit's text), `reason` and `time` (ms since 1970). If the append fails, nothing runs. An edit equal to the proposed text is an approval. Stop is no decision: nothing is recorded, the gate ends with its context, and the host tells the model the program was stopped while it waited. A rejection's reason is told to the model ("the user said no. REASON"); an edit runs as edited and the model is told what ran (section 3.2).
+- **A restart.** What waits is kept in memory only. On Open the host asks the gate again for the job that waited, with the same `Held`, so the widget shows it again and an open page's decision still applies.
+- **Watchdog and monitor programs are never held.** The gate sees only jobs. A watchdog program exists only while a job the person approved runs, its time is short and the kernel needs its answer (rule 3.3.3); holding it would leave the approved job unwatched, and a session in approval needs no look. A monitor program is the host's own. So approval mode is a check on each job the agent starts, not a sandbox: a model can still run commands in its watchdog programs while an approved job runs, and Stop ends both.
+
+Its endpoints, under the mount (beside web's, as `api/approve/`):
+
+| Endpoint | Answer |
+|---|---|
+| `GET ?session=N` | `{session, state, pending}`: `pending` is `{session, prompt, program, text, since}` or null. The host's state says `approval` a moment before the gate is asked, so in that state with nothing waiting yet it waits up to 2 s |
+| `POST decide?session=N` `{prompt, decision, text?, reason?}` | `{decision}`, as recorded; 409 for a prompt that does not wait, 400 for a bad decision, an empty edit or a reason past 4096 bytes, 404 for no such session |
+
+A POST needs `X-Bittle: 1` (403 without) and a body of at most 1 MiB; an error is `{"error": ...}`. `<bittle-approve session="N" src="approve/">` reads `src` through `client.js`, under web's base, again on the session's `state` and `approvals` events and after a reset. It shows the program as text only, in monospace, scrollable and at most 40% of the window high (past 100,000 characters only Edit shows the rest), with Approve, Edit (a textarea: Ctrl+Enter runs it, Escape leaves it) and Reject with a reason (Enter rejects). It is a labelled region, every control is reached with Tab, a new job is announced politely, and an edit under way is kept while the same job waits. It needs nothing inline; the page links `approve.css` after `bittle.css`.
 
 **settings.** Typed, named values kept in trak, in three scopes:
 
