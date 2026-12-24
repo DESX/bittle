@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -30,15 +32,20 @@ type rig struct {
 	*Server
 	t      *testing.T
 	dir    string
+	tmp    string // TMPDIR while the test runs
 	http   http.Handler
 	mu     sync.Mutex
 	logs   bytes.Buffer
 	events []Event
 }
 
-func newRig(t *testing.T) *rig {
+// newRig points TMPDIR at a folder of the test's own, so that the server,
+// ssh and sshd write there and noLeak searches only that.
+func newRig(t *testing.T, opts ...func(*Options)) *rig {
 	r := &rig{t: t, dir: t.TempDir()}
-	s, err := New(Options{Timeout: 5 * time.Second,
+	r.tmp = t.TempDir()
+	t.Setenv("TMPDIR", r.tmp)
+	o := Options{Timeout: 5 * time.Second,
 		Logf: func(f string, a ...any) {
 			r.mu.Lock()
 			fmt.Fprintf(&r.logs, f+"\n", a...)
@@ -48,7 +55,11 @@ func newRig(t *testing.T) *rig {
 			r.mu.Lock()
 			r.events = append(r.events, e)
 			r.mu.Unlock()
-		}})
+		}}
+	for _, f := range opts {
+		f(&o)
+	}
+	s, err := New(o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,6 +80,12 @@ func (r *rig) waiting() Question {
 	return Question{}
 }
 
+func (r *rig) logText() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.logs.String()
+}
+
 func (r *rig) post(path, id, body string) int {
 	req := httptest.NewRequest("POST", path+"?id="+id, strings.NewReader(body))
 	req.Header.Set("X-Bittle", "1")
@@ -80,9 +97,19 @@ func (r *rig) post(path, id, body string) int {
 // fakeSSH runs a shell script that calls askpass as ssh would, with the
 // prompt as its argument. It returns what ssh would read, and its stderr.
 func fakeSSH(t *testing.T, env []string, prompt string) (*exec.Cmd, *bytes.Buffer, *bytes.Buffer) {
+	return fakeChain(t, env, prompt, 1)
+}
+
+// fakeChain is fakeSSH in hops shells, each started by the one before, as
+// ssh starts a ProxyJump hop.
+func fakeChain(t *testing.T, env []string, prompt string, hops int) (*exec.Cmd, *bytes.Buffer, *bytes.Buffer) {
 	script := filepath.Join(t.TempDir(), "ssh")
 	os.WriteFile(script, []byte("#!/bin/sh\n\"$SSH_ASKPASS\" \"$1\"\ncode=$?\necho \"askpass ended: $code\" >&2\nexit $code\n"), 0o700)
-	cmd := exec.Command("/bin/sh", script, prompt)
+	args := []string{script, prompt}
+	for i := 1; i < hops; i++ {
+		args = append([]string{"-c", `"$0" "$@"; exit $?`, "/bin/sh"}, args...)
+	}
+	cmd := exec.Command("/bin/sh", args...)
 	cmd.Env = append(os.Environ(), env...)
 	var out, errs bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errs
@@ -98,8 +125,9 @@ func randomSecret() string {
 	return "pw-" + hex.EncodeToString(b)
 }
 
-// noLeak searches the logs, the events, the environment, the folders and
-// the given texts for the secret.
+// noLeak searches the logs, the events, the environment, the test's own
+// folders and the given texts for the secret. Files are searched in pieces,
+// and only their first 64 MiB, so a big file costs no memory.
 func (r *rig) noLeak(secret string, more map[string]string) {
 	r.t.Helper()
 	r.mu.Lock()
@@ -110,18 +138,44 @@ func (r *rig) noLeak(secret string, more map[string]string) {
 	for k, v := range more {
 		where[k] = v
 	}
-	for _, root := range []string{r.dir, r.Server.dir, os.TempDir()} {
+	for k, v := range where {
+		if strings.Contains(v, secret) {
+			r.t.Errorf("the secret is in %s", k)
+		}
+	}
+	for _, root := range []string{r.dir, r.tmp, r.Server.dir} {
 		filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-			if err == nil && d.Type().IsRegular() {
-				b, _ := os.ReadFile(p)
-				where[p] = string(b)
+			if err == nil && d.Type().IsRegular() && fileHas(p, []byte(secret)) {
+				r.t.Errorf("the secret is in %s", p)
 			}
 			return nil
 		})
 	}
-	for k, v := range where {
-		if strings.Contains(v, secret) {
-			r.t.Errorf("the secret is in %s", k)
+}
+
+// fileHas searches the first 64 MiB of a file, 64 KiB at a time.
+func fileHas(path string, s []byte) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	in := io.LimitReader(f, 64<<20)
+	buf := make([]byte, len(s)-1+64<<10)
+	kept := 0 // the end of the last piece, so a match across pieces is found
+	for {
+		n, err := in.Read(buf[kept:])
+		if bytes.Contains(buf[:kept+n], s) {
+			return true
+		}
+		if err != nil {
+			return false
+		}
+		if kept+n >= len(s)-1 {
+			copy(buf, buf[kept+n-(len(s)-1):kept+n])
+			kept = len(s) - 1
+		} else {
+			kept += n
 		}
 	}
 }
@@ -171,15 +225,15 @@ func TestTokens(t *testing.T) {
 		}
 	}
 	// A process that ssh did not start: here, the test itself.
-	if askpass(r.path, strings.TrimPrefix(env[3], tokenEnv+"="), "password: ", &bytes.Buffer{}) || len(r.Pending()) > 0 {
+	if askpass(r.path, envValue(env, tokenEnv), "password: ", &bytes.Buffer{}) || len(r.Pending()) > 0 {
 		t.Fatal("a process this one did not start was let in")
 	}
-	if !strings.Contains(r.logs.String(), "was not started by this process") {
-		t.Fatalf("logs: %s", r.logs.String())
+	if !strings.Contains(r.logText(), "was not started by this process") {
+		t.Fatalf("logs: %s", r.logText())
 	}
 
 	// One host-key question, then one secret; nothing more.
-	cmd, out, _ := fakeSSH(t, env, "ED25519 key fingerprint is SHA256:abc+/=.\nAre you sure you want to continue connecting (yes/no/[fingerprint])? ")
+	cmd, out, _ := fakeSSH(t, env, unknownKey)
 	q := r.waiting()
 	if q.Kind != KindHostKey || q.Fingerprint != "SHA256:abc+/=" {
 		t.Fatalf("question %+v", q)
@@ -188,10 +242,17 @@ func TestTokens(t *testing.T) {
 	if cmd.Wait() != nil || out.String() != "yes\n" {
 		t.Fatalf("host key: %q", out)
 	}
-	cmd, _, _ = fakeSSH(t, env, "Are you sure (yes/no)? ")
+	cmd, _, _ = fakeSSH(t, env, unknownKey)
 	if cmd.Wait() == nil {
 		t.Fatal("a second host-key question was let in")
 	}
+	// That voided the token.
+	cmd, _, _ = fakeSSH(t, env, "Password: ")
+	if cmd.Wait() == nil {
+		t.Fatal("a token was let in after a false host-key question")
+	}
+	env, done2 := r.Env(Target{User: "bob", Host: "127.0.0.1"})
+	defer done2(false)
 	cmd, _, _ = fakeSSH(t, env, "Password: ")
 	r.post("/cancel", r.waiting().ID, "")
 	if cmd.Wait() == nil {
@@ -200,6 +261,138 @@ func TestTokens(t *testing.T) {
 	cmd, _, _ = fakeSSH(t, env, "Password: ")
 	if cmd.Wait() == nil {
 		t.Fatal("a token was let in after its secret question")
+	}
+}
+
+const unknownKey = "The authenticity of host '[127.0.0.1]:2222 ([127.0.0.1]:2222)' can't be established.\n" +
+	"ED25519 key fingerprint is SHA256:abc+/=.\nThis key is not known by any other names.\n" +
+	"Are you sure you want to continue connecting (yes/no/[fingerprint])? "
+
+func envValue(env []string, name string) string {
+	for _, e := range env {
+		if v, ok := strings.CutPrefix(e, name+"="); ok {
+			return v
+		}
+	}
+	return ""
+}
+
+func TestClassify(t *testing.T) {
+	other := strings.Replace(unknownKey, "established.", "established\nbut keys of different type are already known for this host.", 1)
+	for _, c := range []struct {
+		prompt   string
+		first    bool
+		kind, fp string
+	}{
+		{unknownKey, true, KindHostKey, "SHA256:abc+/="},
+		{strings.Replace(unknownKey, "This key is not known by any other names.\n", "", 1), true, KindHostKey, "SHA256:abc+/="},
+		{other, true, KindNewKeyType, "SHA256:abc+/="},
+		{unknownKey, false, "", ""},                  // only as the first question
+		{"(alice@host) " + unknownKey, true, "", ""}, // a server's prompt
+		{strings.TrimSuffix(unknownKey, " "), true, "", ""},
+		{unknownKey + "x", true, "", ""},
+		{"Are you sure (yes/no)? SHA256:abc", true, "", ""},
+		{"(alice@host) Verification code: ", true, KindSecret, ""},
+		{"alice@127.0.0.1's password: ", true, KindSecret, ""},
+	} {
+		if kind, fp := classify(c.prompt, c.first); kind != c.kind || fp != c.fp {
+			t.Errorf("%q, first %v: %q %q", c.prompt, c.first, kind, fp)
+		}
+	}
+}
+
+func TestTokenLife(t *testing.T) {
+	r := newRig(t, func(o *Options) { o.TokenLife = 300 * time.Millisecond })
+	env, done := r.Env(Target{User: "dave", Host: "127.0.0.1"})
+	defer done(false)
+	time.Sleep(400 * time.Millisecond)
+	if cmd, _, _ := fakeSSH(t, env, "Password: "); cmd.Wait() == nil || len(r.Pending()) > 0 {
+		t.Fatal("an expired token was let in")
+	}
+	// The life starts again when a question ends.
+	env, done = r.Env(Target{User: "dave", Host: "127.0.0.1"})
+	defer done(false)
+	cmd, _, _ := fakeSSH(t, env, unknownKey)
+	q := r.waiting()
+	time.Sleep(400 * time.Millisecond) // the person takes their time
+	r.post("/accept", q.ID, "")
+	if cmd.Wait() != nil {
+		t.Fatal("a slow answer was refused")
+	}
+	time.Sleep(400 * time.Millisecond)
+	if cmd, _, _ := fakeSSH(t, env, "Password: "); cmd.Wait() == nil {
+		t.Fatal("a token was let in long after its host-key question")
+	}
+	if !strings.Contains(r.logText(), "expired") {
+		t.Fatalf("logs: %s", r.logText())
+	}
+}
+
+// Each kind of question takes only its own answer.
+func TestReplyKinds(t *testing.T) {
+	r := newRig(t)
+	env, done := r.Env(Target{User: "erin", Host: "127.0.0.1"})
+	defer done(false)
+	cmd, out, _ := fakeSSH(t, env, unknownKey)
+	q := r.waiting()
+	if r.post("/answer", q.ID, "yes") != http.StatusNotFound {
+		t.Fatal("a host-key question took an answer")
+	}
+	r.post("/accept", q.ID, "")
+	cmd.Wait()
+	cmd, out, _ = fakeSSH(t, env, "Password: ")
+	q = r.waiting()
+	if r.post("/accept", q.ID, "") != http.StatusNotFound {
+		t.Fatal("a secret question took an accept")
+	}
+	r.post("/answer", q.ID, "pw")
+	if cmd.Wait() != nil || out.String() != "pw\n" {
+		t.Fatalf("ssh read %q", out)
+	}
+}
+
+// The newline after askpass's call can arrive after the call was read; it
+// must not cancel the question. The lengths are where the decoder's buffer
+// ends just before it.
+func TestPromptLengths(t *testing.T) {
+	r := newRig(t)
+	for _, base := range []int{424, 1448, 3496, 7592, 15784} {
+		for n := base - 1; n <= base+1; n++ {
+			env, done := r.Env(Target{User: "fay", Host: "127.0.0.1"})
+			cmd, out, _ := fakeSSH(t, env, strings.Repeat("a", n))
+			q := r.waiting()
+			time.Sleep(20 * time.Millisecond)
+			if code := r.post("/answer", q.ID, "pw"); code != http.StatusNoContent {
+				t.Errorf("prompt of %d: answer %d", n, code)
+			}
+			if cmd.Wait() != nil || out.String() != "pw\n" {
+				t.Errorf("prompt of %d: ssh read %q", n, out)
+			}
+			done(true)
+		}
+	}
+}
+
+// ssh gives a ProxyJump hop its own environment, token and all; only the
+// first hop may ask.
+func TestInnerHop(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the peer check is Linux's")
+	}
+	r := newRig(t)
+	env, done := r.Env(Target{User: "gus", Host: "127.0.0.1", Hop: 1})
+	defer done(false)
+	cmd, out, _ := fakeChain(t, env, "Password: ", 2)
+	if cmd.Wait() == nil || out.Len() > 0 || len(r.Pending()) > 0 {
+		t.Fatal("an inner hop was let in")
+	}
+	if !strings.Contains(r.logText(), "inner hop") {
+		t.Fatalf("logs: %s", r.logText())
+	}
+	cmd, out, _ = fakeSSH(t, env, "Password: ")
+	r.post("/answer", r.waiting().ID, "pw")
+	if cmd.Wait() != nil || out.String() != "pw\n" {
+		t.Fatal("the first hop was refused")
 	}
 }
 

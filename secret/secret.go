@@ -9,6 +9,7 @@
 package secret
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -19,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -96,6 +98,7 @@ func (t Target) String() string {
 const (
 	KindSecret     = "secret"     // a password, passphrase or code
 	KindHostKey    = "hostkey"    // ssh asks whether to trust an unknown key
+	KindNewKeyType = "newkeytype" // unknown, though keys of other types are known for the host
 	KindChangedKey = "changedkey" // the key changed; replace it?
 )
 
@@ -123,18 +126,23 @@ type Event struct {
 }
 
 type Options struct {
-	Dir     string                           // where the socket's folder is made; "" is the temp dir
-	Timeout time.Duration                    // how long a question waits; 0 is 5 minutes
-	Logf    func(format string, args ...any) // never given a value
-	Events  func(Event)                      // for web's event stream; the widget polls without it
+	Dir     string        // where the socket's folder is made; "" is the temp dir
+	Timeout time.Duration // how long a question waits; 0 is 5 minutes
+	// TokenLife is how long a token waits for its next question: from Env
+	// to the first, and from the end of one to the next. 0 is 1 minute. Make
+	// it at least ssh's ConnectTimeout, once for each hop of a chain.
+	TokenLife time.Duration
+	Logf      func(format string, args ...any) // never given a value
+	Events    func(Event)                      // for web's event stream; the widget polls without it
 }
 
 type ticket struct {
-	target  Target
-	ctx     context.Context
-	cancel  context.CancelFunc
-	hostKey bool // a host-key question was asked already
-	busy    bool
+	target Target
+	ctx    context.Context
+	cancel context.CancelFunc
+	until  time.Time // the next question must come before this
+	asked  int       // questions so far
+	busy   bool
 }
 
 // Server holds the socket, the tokens and the waiting questions.
@@ -155,6 +163,9 @@ type Server struct {
 func New(o Options) (*Server, error) {
 	if o.Timeout == 0 {
 		o.Timeout = 5 * time.Minute
+	}
+	if o.TokenLife == 0 {
+		o.TokenLife = time.Minute
 	}
 	if o.Logf == nil {
 		o.Logf = func(string, ...any) {}
@@ -204,15 +215,17 @@ func (s *Server) Close() error {
 }
 
 // Env issues a token for one ssh process and returns what to add to its
-// environment. Call done when that ssh has ended; it voids the token and
-// ends a question that still waits.
+// environment. Call done once the login is known to have worked or failed,
+// and at the latest when that ssh has ended: it voids the token and ends a
+// question that still waits. A token that is not used within
+// Options.TokenLife is void too.
 func (s *Server) Env(t Target) (env []string, done func(ok bool)) {
 	b := make([]byte, 32)
 	rand.Read(b)
 	tok := hex.EncodeToString(b)
 	ctx, cancel := context.WithCancel(context.Background())
 	s.mu.Lock()
-	s.tickets[tok] = &ticket{target: t, ctx: ctx, cancel: cancel}
+	s.tickets[tok] = &ticket{target: t, ctx: ctx, cancel: cancel, until: time.Now().Add(s.o.TokenLife)}
 	s.mu.Unlock()
 	env = []string{"SSH_ASKPASS=" + s.self, "SSH_ASKPASS_REQUIRE=force", socketEnv + "=" + s.path, tokenEnv + "=" + tok}
 	if os.Getenv("DISPLAY") == "" {
@@ -234,7 +247,29 @@ func (s *Server) void(tok string) {
 	s.mu.Unlock()
 }
 
-var fingerprint = regexp.MustCompile(`SHA256:[A-Za-z0-9+/=]+`)
+// hostKeyQuestion is ssh's own question about an unknown host key, as
+// OpenSSH writes it. A server's keyboard-interactive prompt reaches askpass
+// as "(user@host) ...", so it can't match from its start.
+var hostKeyQuestion = regexp.MustCompile(`\AThe authenticity of host '[^\n]*' can't be established` +
+	`(\.|\nbut keys of different type are already known for this host\.)\n` +
+	`[A-Za-z0-9-]+ key fingerprint is (SHA256:[A-Za-z0-9+/]+=*)\.\n` +
+	`(?:(?s:.*)\n)?Are you sure you want to continue connecting \(yes/no/\[fingerprint\]\)\? \z`)
+
+// classify says what a prompt asks. Only ssh's own host-key question, and
+// only as a token's first, is a host-key question; any other prompt that
+// speaks of yes/no is refused (""), so remote text can't pass for one.
+func classify(prompt string, first bool) (kind, fp string) {
+	if m := hostKeyQuestion.FindStringSubmatch(prompt); m != nil && first {
+		if m[1] != "." {
+			return KindNewKeyType, m[2]
+		}
+		return KindHostKey, m[2]
+	}
+	if strings.Contains(strings.ToLower(prompt), "yes/no") {
+		return "", ""
+	}
+	return KindSecret, ""
+}
 
 func (s *Server) serve(c net.Conn) {
 	defer c.Close()
@@ -248,39 +283,56 @@ func (s *Server) serve(c net.Conn) {
 		return
 	}
 	c.SetDeadline(time.Time{})
-	q := &Question{Kind: KindSecret, Prompt: strings.TrimSpace(in.Prompt), Remote: true}
-	if strings.Contains(strings.ToLower(q.Prompt), "yes/no") {
-		q.Kind, q.Fingerprint = KindHostKey, fingerprint.FindString(q.Prompt)
-	}
 
-	// A token serves one secret, and before it at most one host-key question.
+	// A token serves one secret, and before it at most one host-key
+	// question, each within TokenLife of the one before.
 	s.mu.Lock()
 	t := s.tickets[in.Token]
-	if t != nil && !t.busy && !(q.Kind == KindHostKey && t.hostKey) {
-		t.busy, t.hostKey = true, t.hostKey || q.Kind == KindHostKey
-		if q.Kind == KindSecret {
+	kind, fp, why := "", "", "an unknown or used token"
+	switch {
+	case t == nil:
+	case t.busy:
+		why = "a second question while one waits"
+	case time.Now().After(t.until):
+		why = "an expired token"
+		delete(s.tickets, in.Token)
+	default:
+		if kind, fp = classify(in.Prompt, t.asked == 0); kind == "" {
+			why = "a prompt that looks like a host-key question but is not ssh's first"
 			delete(s.tickets, in.Token)
 		}
-	} else {
-		t = nil
+	}
+	if kind != "" {
+		t.busy = true
+		t.asked++
+		if kind == KindSecret {
+			delete(s.tickets, in.Token)
+		}
 	}
 	s.mu.Unlock()
-	if t == nil {
-		s.o.Logf("secret: refused a question with an unknown or used token")
+	if kind == "" {
+		s.o.Logf("secret: refused a question: %s", why)
 		return
 	}
-	q.Target = t.target
+	q := &Question{Kind: kind, Target: t.target, Prompt: strings.TrimSpace(in.Prompt), Remote: true, Fingerprint: fp}
 
-	// ssh going away ends the question.
+	// ssh going away ends the question. It sends nothing more, but the
+	// newline after its call may still be on the way.
 	ctx, cancel := context.WithCancel(t.ctx)
 	defer cancel()
 	go func() {
-		c.Read(make([]byte, 1))
+		b := make([]byte, 64)
+		for {
+			n, err := c.Read(b)
+			if err != nil || len(bytes.TrimSpace(b[:n])) > 0 {
+				break
+			}
+		}
 		cancel()
 	}()
 	v := s.ask(ctx, q)
 	s.mu.Lock()
-	t.busy = false
+	t.busy, t.until = false, time.Now().Add(s.o.TokenLife)
 	s.mu.Unlock()
 	if v == nil {
 		s.void(in.Token)
@@ -324,13 +376,13 @@ func (s *Server) ask(ctx context.Context, q *Question) []byte {
 	return v
 }
 
-// reply hands an answer, or nil for a refusal, to a waiting question. The
-// question owns v from then on.
-func (s *Server) reply(id string, v []byte) bool {
+// reply hands an answer, or nil for a refusal, to a waiting question of one
+// of the kinds given. The question owns v from then on.
+func (s *Server) reply(id string, v []byte, kinds ...string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	q := s.pending[id]
-	if q == nil {
+	if q == nil || !slices.Contains(kinds, q.Kind) {
 		return false
 	}
 	select {

@@ -12,15 +12,28 @@ import (
 	"strings"
 )
 
-// SSHOptions are the options every ssh of the application gets, so that a
-// user setting can't weaken the host-key check: an unknown key is asked
-// about, a changed key fails, nothing is added silently.
-func SSHOptions(knownHosts string) []string {
+// SSHOptions are the options every ssh of the application to t gets, so
+// that a user setting can't weaken the host-key check: an unknown key is
+// asked about, a changed key fails, nothing is added or trusted silently.
+// Options on the command line win over the user's config, which is still
+// read for the rest (keys, proxies). The known-hosts name is the
+// application's own, so a HostKeyAlias can't borrow another host's key.
+// They apply to the first hop only: ssh does not pass them to a ProxyJump
+// hop, and such a hop can't ask (see checkPeer).
+func SSHOptions(knownHosts string, t Target) []string {
 	return []string{
 		"-o", "StrictHostKeyChecking=ask",
 		"-o", `UserKnownHostsFile="` + knownHosts + `"`,
+		"-o", "GlobalKnownHostsFile=/dev/null",
+		"-o", "KnownHostsCommand=none",
+		"-o", "HostKeyAlias=" + knownName(t),
+		"-o", "VerifyHostKeyDNS=no",
 		"-o", "UpdateHostKeys=no",
 		"-o", "CheckHostIP=no",
+		"-o", "ControlMaster=no", // a master of the user's would skip the check
+		"-o", "ControlPath=none",
+		"-o", "ForwardAgent=no",
+		"-o", "ForwardX11=no", // Env may set DISPLAY
 		"-o", "BatchMode=no",
 		"-o", "NumberOfPasswordPrompts=1", // a token serves one secret
 	}

@@ -258,8 +258,8 @@ An agent uses it as `bittle tunnel open|list|check|close`, and a person through 
 
 Nothing is remembered: a reconnect asks again, which also avoids lockouts from replayed passwords. The agent learns only that the login worked or failed. Host keys are checked:
 
-- ssh gets `-o StrictHostKeyChecking=ask` and a known-hosts file the application names, so a user setting can't weaken them;
-- ssh's question about an unknown key goes to the person, with its fingerprint;
+- ssh gets `-o StrictHostKeyChecking=ask`, a known-hosts file the application names, and the other host-key options pinned (no DNS, no global file, no known-hosts command, its own alias, no control master), so a user setting can't weaken them;
+- ssh's own question about an unknown key, recognised by its exact form and only as a token's first, goes to the person, with its fingerprint;
 - a changed key makes ssh fail. The module reads that failure, shows both fingerprints, and replaces the key in that file only when the person accepts. A reconnect that meets a changed key stops; it never prompts in a loop.
 
 Nothing is accepted silently. [SECURITY.md](SECURITY.md) says what this does not protect against.

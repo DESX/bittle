@@ -49,9 +49,17 @@ class BittleSecret extends HTMLElement {
     this.#clear();
     if (!q) return;
     this.#shown = q.id;
-    const head = q.kind === 'secret' ? 'ssh asks for a secret' : q.kind === 'hostkey'
-      ? 'ssh does not know this host key' : 'This host key has changed';
+    const head = {
+      secret: 'ssh asks for a secret',
+      hostkey: 'ssh does not know this host key',
+      newkeytype: 'This host is known by a key of another type',
+      changedkey: 'This host key has changed',
+    }[q.kind] || 'ssh asks';
     this.append(el('h3', head), el('p', 'For ' + where(q.target), 'target'));
+    if (q.kind === 'newkeytype') {
+      this.append(el('p', 'A host that is known by one key seldom offers a new type of key. ' +
+        'Someone in the middle may be offering it. Accept only if you know why.', 'warn'));
+    }
     if (q.prompt) {
       this.append(el('p', q.remote ? 'Written by ssh or the remote side, not by this application:' : '', 'dim'),
         el('pre', q.prompt, 'prompt'));
@@ -76,7 +84,9 @@ class BittleSecret extends HTMLElement {
     });
     form.append(box, this.#buttons(['Send', null], ['Cancel', () => { box.value = ''; this.#post('cancel'); }]));
     this.append(form);
-    box.focus();
+    // Not away from something the person is typing into.
+    const now = document.activeElement;
+    if (!now || now === document.body) box.focus();
   }
 
   #buttons(...list) {
