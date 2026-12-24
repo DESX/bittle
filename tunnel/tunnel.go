@@ -1,0 +1,386 @@
+// Package tunnel opens and keeps SSH tunnels to web UIs at a far end, and
+// serves each one from its own origin: its own host name, loopback port and
+// token. An agent asks for tunnels through prefix commands; a person opens,
+// approves and closes them through Handler and the tunnels.js widget.
+package tunnel
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Options are what the application decides.
+type Options struct {
+	SSH        string   // the ssh program; "" is "ssh"
+	SSHOptions []string // more options, before the target, such as "-p", "2222"
+	KnownHosts string   // the application's own known-hosts file; required
+	// Askpass gives the environment for one ssh process, such as SSH_ASKPASS,
+	// SSH_ASKPASS_REQUIRE and a one-time token. Nil: ssh runs in batch mode
+	// and can ask nothing.
+	Askpass func(target string) []string
+	Allowed []string // targets the agent may open without asking the person
+	Dir     string   // the folder for the sockets, made 0700; "" is a new temporary one
+	Logf    func(format string, args ...any)
+	// Forward keeps the forward up until ctx ends or it fails. Nil runs ssh;
+	// tests put a fake here that serves on the socket itself.
+	Forward func(ctx context.Context, socket string, args, env []string, stderr *bytes.Buffer) error
+}
+
+// Tunnel is one tunnel, as List shows it.
+type Tunnel struct {
+	Name    string `json:"name"`
+	Target  string `json:"target"` // user@host
+	Remote  string `json:"remote"` // host:port at the far end
+	State   string `json:"state"`  // pending, starting, up, down, failed
+	Error   string `json:"error,omitempty"`
+	Origin  string `json:"origin"`
+	ByAgent bool   `json:"by_agent"`
+
+	socket string
+	host   string // t-RANDOM.localhost:PORT
+	cookie string // the value of the login cookie
+	codes  map[string]time.Time
+	far    map[string]bool // names of cookies the far end set
+	auth   bool            // the far end asked for HTTP authentication
+	stop   context.CancelFunc
+	server *http.Server
+}
+
+// Tunnels holds all tunnels of one application.
+type Tunnels struct {
+	o    Options
+	mu   sync.Mutex
+	all  map[string]*Tunnel
+	next int // numbers the sockets
+}
+
+const maxTunnels = 32
+
+var (
+	validTarget = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.@%-]*$`)
+	validHost   = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
+	validName   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,40}$`)
+)
+
+// New makes the socket folder; it opens no tunnel.
+func New(o Options) (*Tunnels, error) {
+	if o.KnownHosts == "" && o.Forward == nil {
+		return nil, errors.New("tunnel: Options.KnownHosts is required")
+	}
+	if o.SSH == "" {
+		o.SSH = "ssh"
+	}
+	if o.Logf == nil {
+		o.Logf = func(string, ...any) {}
+	}
+	if o.Dir == "" {
+		d, err := os.MkdirTemp("", "bittle-tunnel-")
+		if err != nil {
+			return nil, err
+		}
+		o.Dir = d
+	} else if err := os.MkdirAll(o.Dir, 0o700); err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(o.Dir, 0o700); err != nil {
+		return nil, err
+	}
+	return &Tunnels{o: o, all: map[string]*Tunnel{}}, nil
+}
+
+// Args are ssh's arguments for one forward.
+func (ts *Tunnels) Args(socket, remote, target string) []string {
+	args := []string{"-N",
+		"-o", "ExitOnForwardFailure=yes",
+		"-o", "StrictHostKeyChecking=ask",
+		"-o", "UserKnownHostsFile=" + ts.o.KnownHosts,
+		"-o", "ControlPath=none",
+		"-o", "ServerAliveInterval=15",
+		"-o", "ServerAliveCountMax=3",
+		"-o", "StreamLocalBindUnlink=yes",
+	}
+	if ts.o.Askpass == nil {
+		args = append(args, "-o", "BatchMode=yes")
+	}
+	args = append(args, ts.o.SSHOptions...)
+	return append(args, "-L", socket+":"+remote, "--", target)
+}
+
+func (ts *Tunnels) env(target string) []string {
+	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}
+	if ts.o.Askpass != nil {
+		env = append(env, ts.o.Askpass(target)...)
+	}
+	return env
+}
+
+// Open adds a tunnel to remote ("host:port", or a port on the far end's
+// localhost) through target. A tunnel the agent asks for, to a target that is
+// not allowed, waits as pending until Approve.
+func (ts *Tunnels) Open(target, remote, name string, byAgent bool) (Tunnel, error) {
+	if !strings.Contains(remote, ":") {
+		remote = "localhost:" + remote
+	}
+	h, p, err := net.SplitHostPort(remote)
+	port, _ := strconv.Atoi(p)
+	switch {
+	case !validTarget.MatchString(target):
+		return Tunnel{}, fmt.Errorf("not a target: %q", target)
+	case err != nil || !validHost.MatchString(h) || port < 1 || port > 65535:
+		return Tunnel{}, fmt.Errorf("not host:port: %q", remote)
+	}
+	if name == "" {
+		name = strings.Trim(regexp.MustCompile(`[^a-z0-9]+`).ReplaceAllString(strings.ToLower(target+"-"+p), "-"), "-")
+	}
+	if !validName.MatchString(name) {
+		return Tunnel{}, fmt.Errorf("not a name: %q (a-z, 0-9 and -)", name)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return Tunnel{}, err
+	}
+	t := &Tunnel{Name: name, Target: target, Remote: remote, ByAgent: byAgent, State: "pending",
+		cookie: random(64), codes: map[string]time.Time{}, far: map[string]bool{}}
+	t.host = fmt.Sprintf("t-%s.localhost:%d", random(8), ln.Addr().(*net.TCPAddr).Port)
+	t.Origin = "http://" + t.host
+
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	if ts.all[name] != nil || len(ts.all) >= maxTunnels {
+		ln.Close()
+		return Tunnel{}, fmt.Errorf("a tunnel named %s is open, or too many are", name)
+	}
+	ts.next++
+	t.socket = filepath.Join(ts.o.Dir, strconv.Itoa(ts.next)+".sock")
+	t.server = &http.Server{Handler: ts.proxy(t), ReadHeaderTimeout: 10 * time.Second, ErrorLog: quiet}
+	go t.server.Serve(ln)
+	ts.all[name] = t
+	if !byAgent || ts.allowed(target) {
+		ts.start(t)
+	}
+	return *t, nil
+}
+
+func (ts *Tunnels) allowed(target string) bool {
+	for _, a := range ts.o.Allowed {
+		if a == target {
+			return true
+		}
+	}
+	return false
+}
+
+// Approve lets a pending tunnel start: only the person's door calls it.
+func (ts *Tunnels) Approve(name string) error {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	t := ts.all[name]
+	if t == nil || t.State != "pending" {
+		return fmt.Errorf("no pending tunnel %s", name)
+	}
+	ts.start(t)
+	return nil
+}
+
+// start runs the forward and brings it back when it drops. ts.mu is held.
+func (ts *Tunnels) start(t *Tunnel) {
+	ctx, stop := context.WithCancel(context.Background())
+	t.stop = stop
+	t.State = "starting"
+	go func() {
+		wait := time.Second
+		for ctx.Err() == nil {
+			began := time.Now()
+			stderr, err := ts.forward(ctx, t)
+			if ctx.Err() != nil {
+				return
+			}
+			why := lastLine(stderr)
+			if why == "" && err != nil {
+				why = err.Error()
+			}
+			ts.o.Logf("tunnel %s dropped: %s", t.Name, why)
+			fatal := strings.Contains(stderr, "Host key verification failed") ||
+				strings.Contains(stderr, "Permission denied")
+			ts.set(t, map[bool]string{true: "failed", false: "down"}[fatal], why)
+			if fatal { // trying again would loop on a prompt or lock an account
+				return
+			}
+			if time.Since(began) > 30*time.Second {
+				wait = time.Second
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(wait):
+			}
+			wait = min(wait*2, time.Minute)
+			ts.set(t, "starting", why)
+		}
+	}()
+}
+
+// forward runs one ssh, and marks the tunnel up once its socket is there.
+func (ts *Tunnels) forward(ctx context.Context, t *Tunnel) (string, error) {
+	os.Remove(t.socket)
+	args := ts.Args(t.socket, t.Remote, t.Target)
+	var stderr bytes.Buffer
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		for {
+			select {
+			case <-done:
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
+			if _, err := os.Stat(t.socket); err == nil {
+				ts.set(t, "up", "")
+				return
+			}
+		}
+	}()
+	f := ts.o.Forward
+	if f == nil {
+		f = ts.ssh
+	}
+	err := f(ctx, t.socket, args, ts.env(t.Target), &stderr)
+	b := stderr.Bytes()
+	return string(b[max(0, len(b)-2000):]), err
+}
+
+func (ts *Tunnels) ssh(ctx context.Context, socket string, args, env []string, stderr *bytes.Buffer) error {
+	cmd := exec.CommandContext(ctx, ts.o.SSH, args...)
+	cmd.Env = env
+	cmd.Stderr = stderr // ssh's own messages; a secret never passes here
+	cmd.WaitDelay = 2 * time.Second
+	return cmd.Run()
+}
+
+func (ts *Tunnels) set(t *Tunnel, state, why string) {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	if t.State != "closed" {
+		t.State, t.Error = state, why
+	}
+}
+
+// Close ends a tunnel, pending or not.
+func (ts *Tunnels) Close(name string) error {
+	ts.mu.Lock()
+	t := ts.all[name]
+	delete(ts.all, name)
+	if t != nil {
+		t.State = "closed"
+	}
+	ts.mu.Unlock()
+	if t == nil {
+		return fmt.Errorf("no tunnel %s", name)
+	}
+	if t.stop != nil {
+		t.stop()
+	}
+	t.server.Close()
+	os.Remove(t.socket)
+	return nil
+}
+
+// CloseAll ends every tunnel.
+func (ts *Tunnels) CloseAll() {
+	for _, t := range ts.List() {
+		ts.Close(t.Name)
+	}
+}
+
+// List is every tunnel, by name.
+func (ts *Tunnels) List() []Tunnel {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	list := make([]Tunnel, 0, len(ts.all))
+	for _, t := range ts.all {
+		list = append(list, *t)
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
+	return list
+}
+
+// Origins are the tunnels' origins, for the application's frame-src.
+func (ts *Tunnels) Origins() []string {
+	var o []string
+	for _, t := range ts.List() {
+		o = append(o, t.Origin)
+	}
+	return o
+}
+
+// Check says whether the socket takes a connection, and whether HTTP answers.
+func (ts *Tunnels) Check(name string) (string, error) {
+	ts.mu.Lock()
+	t := ts.all[name]
+	ts.mu.Unlock()
+	if t == nil {
+		return "", fmt.Errorf("no tunnel %s", name)
+	}
+	c, err := net.DialTimeout("unix", t.socket, 3*time.Second)
+	if err != nil {
+		return "", fmt.Errorf("%s: the socket takes no connection", t.State)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	fmt.Fprintf(c, "HEAD / HTTP/1.0\r\nHost: %s\r\n\r\n", t.Remote)
+	line := make([]byte, 64)
+	n, _ := c.Read(line)
+	status := strings.SplitN(string(line[:n]), "\r\n", 2)[0]
+	if !strings.HasPrefix(status, "HTTP/") {
+		return "up: the socket takes a connection, but no HTTP answers", nil
+	}
+	return "up: HTTP answers: " + status, nil
+}
+
+// Login gives a one-time link for the person, valid for two minutes, that
+// sets the tunnel's cookie in their browser.
+func (ts *Tunnels) Login(name string) (string, error) {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	t := ts.all[name]
+	if t == nil || t.State == "pending" {
+		return "", fmt.Errorf("no open tunnel %s", name)
+	}
+	code := random(64)
+	now := time.Now()
+	for c, at := range t.codes {
+		if now.Sub(at) > 2*time.Minute {
+			delete(t.codes, c)
+		}
+	}
+	t.codes[code] = now
+	return t.Origin + loginPath + "?code=" + code, nil
+}
+
+func random(n int) string {
+	b := make([]byte, n/2)
+	if _, err := rand.Read(b); err != nil {
+		panic(err) // the system has no randomness: nothing is safe
+	}
+	return hex.EncodeToString(b)
+}
+
+func lastLine(s string) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	return strings.TrimSpace(lines[len(lines)-1])
+}

@@ -1,0 +1,194 @@
+package tunnel
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+)
+
+// farEnd is the web UI behind the tunnel: it echoes the cookies it got, sets
+// its own and one of the tunnel's name, and echoes bytes after an upgrade.
+func farEnd(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Upgrade") == "websocket" {
+		c, rw, _ := w.(http.Hijacker).Hijack()
+		defer c.Close()
+		rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+		rw.Flush()
+		io.Copy(c, rw)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{Name: "far", Value: "1", Domain: "localhost", SameSite: http.SameSiteLaxMode})
+	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: "forged"})
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	io.WriteString(w, "cookies=["+r.Header.Get("Cookie")+"] auth=["+r.Header.Get("Authorization")+"] origin=["+r.Header.Get("Origin")+"]")
+}
+
+// fake stands in for ssh: it serves farEnd on the socket until ctx ends.
+func fake(ctx context.Context, socket string, args, env []string, stderr *bytes.Buffer) error {
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		return err
+	}
+	s := &http.Server{Handler: http.HandlerFunc(farEnd)}
+	go func() { <-ctx.Done(); s.Close() }()
+	s.Serve(ln)
+	return ctx.Err()
+}
+
+func setup(t *testing.T) (*Tunnels, Tunnel, *http.Client) {
+	ts, err := New(Options{Dir: t.TempDir(), Forward: fake, Allowed: []string{"me@box"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(ts.CloseAll)
+	if ts.Command([]string{"open", "me@box", "8080", "--name", "ui"}, io.Discard) != 0 {
+		t.Fatal("open failed: ", ts.List())
+	}
+	tun := ts.get("ui")
+	_, port, _ := net.SplitHostPort(tun.host)
+	c := &http.Client{
+		Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return net.Dial("tcp", "127.0.0.1:"+port) // whatever the URL's host says
+		}},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	return ts, tun, c
+}
+
+func do(t *testing.T, c *http.Client, method, u string, h map[string]string) (*http.Response, string) {
+	r, _ := http.NewRequest(method, u, nil)
+	for k, v := range h {
+		r.Header.Set(k, v)
+	}
+	resp, err := c.Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	return resp, string(b)
+}
+
+func TestProxy(t *testing.T) {
+	ts, tun, c := setup(t)
+	if r, _ := do(t, c, "GET", tun.Origin+"/", nil); r.StatusCode != 401 {
+		t.Fatalf("no cookie: %d, want 401", r.StatusCode)
+	}
+	link, _ := ts.Login("ui")
+	r, _ := do(t, c, "GET", link, nil)
+	if r.StatusCode != 303 || r.Header.Get("Location") != "/" || len(r.Cookies()) != 1 {
+		t.Fatalf("login: %d %v", r.StatusCode, r.Header)
+	}
+	if set := r.Header.Get("Set-Cookie"); !strings.Contains(set, "HttpOnly") || strings.Contains(set, "Domain") {
+		t.Fatalf("cookie: %s", set)
+	}
+	if r, _ := do(t, c, "GET", link, nil); r.StatusCode != 401 {
+		t.Fatalf("used link again: %d", r.StatusCode)
+	}
+	mine := cookieName + "=" + r.Cookies()[0].Value
+
+	// The first page lets the far end set its cookie; then only it goes on.
+	got, body := do(t, c, "GET", tun.Origin+"/", map[string]string{"Cookie": mine})
+	if got.StatusCode != 200 || got.Header.Get("Referrer-Policy") != "no-referrer" || got.Header.Get("Access-Control-Allow-Origin") != "" {
+		t.Fatalf("page: %d %v", got.StatusCode, got.Header)
+	}
+	for _, set := range got.Header.Values("Set-Cookie") {
+		if strings.HasPrefix(set, cookieName) || strings.Contains(set, "Domain") || !strings.Contains(set, "SameSite=None; Secure") {
+			t.Fatalf("far end's cookie passed as: %s", set)
+		}
+	}
+	_, body = do(t, c, "GET", tun.Origin+"/", map[string]string{
+		"Cookie": "evil=2; far=1; " + mine, "Authorization": "Bearer app-token"})
+	if !strings.Contains(body, "cookies=[far=1] auth=[]") {
+		t.Fatalf("far end got %s", body)
+	}
+
+	bad := []struct {
+		method string
+		h      map[string]string
+		want   int
+	}{
+		{"GET", map[string]string{"Cookie": mine, "Host": "localhost:1"}, 421},
+		{"POST", map[string]string{"Cookie": mine}, 403},
+		{"POST", map[string]string{"Cookie": mine, "Origin": "http://localhost:1"}, 403},
+		{"GET", map[string]string{"Cookie": mine, "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "cors"}, 403},
+		{"GET", map[string]string{"Cookie": mine, "Upgrade": "websocket", "Connection": "Upgrade", "Origin": "http://evil"}, 403},
+	}
+	for _, b := range bad {
+		r, _ := http.NewRequest(b.method, tun.Origin+"/", nil)
+		for k, v := range b.h {
+			r.Header.Set(k, v)
+		}
+		if h := b.h["Host"]; h != "" {
+			r.Host = h
+		}
+		resp, err := c.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != b.want {
+			t.Errorf("%s %v: %d, want %d", b.method, b.h, resp.StatusCode, b.want)
+		}
+	}
+
+	// A websocket from the tunnel's own origin goes through, both ways.
+	conn, err := c.Transport.(*http.Transport).DialContext(context.Background(), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(5 * time.Second))
+	io.WriteString(conn, "GET /ws HTTP/1.1\r\nHost: "+tun.host+"\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"+
+		"Origin: "+tun.Origin+"\r\nCookie: "+mine+"\r\n\r\n")
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil || resp.StatusCode != 101 {
+		t.Fatalf("upgrade: %v %v", resp, err)
+	}
+	io.WriteString(conn, "ping")
+	echo := make([]byte, 4)
+	if _, err := io.ReadFull(br, echo); err != nil || string(echo) != "ping" {
+		t.Fatalf("echo: %q %v", echo, err)
+	}
+}
+
+func TestPendingAndArgs(t *testing.T) {
+	ts, _, _ := setup(t)
+	var out bytes.Buffer
+	ts.Command([]string{"open", "root@elsewhere", "db:5432"}, &out)
+	if !strings.Contains(out.String(), "root-elsewhere-5432 pending") || strings.Contains(out.String(), "http") {
+		t.Fatalf("agent's open printed %q", out.String())
+	}
+	if _, err := ts.Login("root-elsewhere-5432"); err == nil {
+		t.Fatal("a login link for a pending tunnel")
+	}
+	if err := ts.Approve("root-elsewhere-5432"); err != nil {
+		t.Fatal(err)
+	}
+	if code := ts.Command([]string{"open", "-oProxyCommand=x", "80"}, io.Discard); code == 0 {
+		t.Fatal("an option as a target")
+	}
+
+	ts = &Tunnels{o: Options{KnownHosts: "/k"}} // apart from the running tunnels
+	got := strings.Join(ts.Args("/d/1.sock", "localhost:80", "me@box"), " ")
+	for _, want := range []string{"-N ", "-o ExitOnForwardFailure=yes", "-o StrictHostKeyChecking=ask",
+		"-o UserKnownHostsFile=/k", "-o BatchMode=yes", "-L /d/1.sock:localhost:80 -- me@box"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("args %q lack %q", got, want)
+		}
+	}
+	ts.o.Askpass = func(string) []string { return []string{"SSH_ASKPASS=/a"} }
+	if env := strings.Join(ts.env("me@box"), " "); !strings.HasSuffix(env, " SSH_ASKPASS=/a") || len(ts.env("")) != 3 {
+		t.Errorf("env: %s", env)
+	}
+	if strings.Contains(strings.Join(ts.Args("s", "r", "t"), " "), "BatchMode") {
+		t.Error("batch mode with askpass")
+	}
+}
