@@ -60,7 +60,8 @@ try {
   const page = await browser.newPage();
   const errors = [];
   const answers = [];
-  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  let refusing = false; // the refused login below is a 400 the browser logs
+  page.on('console', (m) => { if (m.type() === 'error' && !(refusing && /status of 400/.test(m.text()))) errors.push(m.text()); });
   page.on('pageerror', (e) => errors.push(String(e)));
   page.on('response', async (r) => { try { answers.push(r.url() + ' ' + await r.text()); } catch { /* a redirect or a stream */ } });
   await page.addInitScript(() => {
@@ -92,8 +93,9 @@ try {
   // Log in: a password box, not remembered, cleared once sent.
   await page.getByRole('button', { name: 'Log in to fake' }).click();
   const box = page.getByLabel('Key');
-  check(await box.getAttribute('type') === 'password' && await box.getAttribute('autocomplete') === 'off',
-    'the key goes in a password box with autocomplete off');
+  check(await box.getAttribute('type') === 'password' && await box.getAttribute('autocomplete') === 'new-password',
+    'the key goes in a password box with autocomplete new-password');
+  check(await page.locator('bittle-connections .b-panel .b-where').textContent() === `To ${fake}`, 'the login form shows the URL');
   await box.fill(KEY);
   const handle = await box.elementHandle();
   await box.press('Enter');
@@ -120,6 +122,23 @@ try {
   await page.getByRole('button', { name: 'Log out of fake' }).click();
   await row.locator('.b-what', { hasText: 'needs login' }).waitFor();
   check(true, 'logged in again, then out: needs login');
+
+  // Another tab changes the URL while the login form is open: refused.
+  await page.getByRole('button', { name: 'Log in to fake' }).click();
+  await page.getByLabel('Key').fill(KEY);
+  const moved = fake + '/';
+  check(await page.evaluate(async (url) => (await fetch('/api/connections/fake', { method: 'POST', headers: { 'X-Bittle': '1' },
+    body: JSON.stringify({ name: 'fake', url, model: 'm', method: 'bearer' }) })).ok, moved), 'another tab edits the URL');
+  refusing = true;
+  await page.getByLabel('Key').press('Enter');
+  await page.locator('bittle-connections .bittle-error', { hasText: 'changed since this form was opened' }).waitFor();
+  refusing = false;
+  check(await row.locator('.b-what').textContent() === 'needs login', 'a login for the URL the form showed is refused after an edit');
+  await page.getByRole('button', { name: 'Log in to fake' }).click();
+  await page.getByLabel('Key').fill(KEY);
+  await page.getByLabel('Key').press('Enter');
+  await row.locator('.b-what', { hasText: /^ready$/ }).waitFor();
+  check(true, 'a new form, for the new URL, logs in');
 
   // Edit: a new model; Escape closes a form.
   await page.getByRole('button', { name: 'Edit fake' }).click();

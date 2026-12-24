@@ -27,7 +27,8 @@ function input(form, name, label, value = '', type = 'text') {
   const l = el('label', label);
   l.htmlFor = id;
   const i = el('input');
-  Object.assign(i, { id, name, type, value, autocomplete: 'off', spellcheck: false });
+  // A password manager ignores "off" on a password box, but not "new-password".
+  Object.assign(i, { id, name, type, value, autocomplete: type === 'password' ? 'new-password' : 'off', spellcheck: false });
   form.append(l, i);
   return i;
 }
@@ -154,25 +155,29 @@ class BittleConnections extends HTMLElement {
     };
     method.addEventListener('change', fill);
     fill();
+    const plain = input(form, 'plain_http', 'Allow a login over plain http:// to another machine', '', 'checkbox');
+    plain.checked = !!c?.plain_http;
     form.append(more, buttons(['Save'], ['Cancel', () => this.#close()]));
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
-      const d = { method: method.value };
+      const d = { method: method.value, plain_http: plain.checked };
       for (const [n, i] of Object.entries(f)) if (i.isConnected) d[n] = i.value;
       if (await this.#act(() => post(c ? `${this.path}/${c.name}` : this.path, d))) this.#close();
     });
     this.#open(c ? `Edit ${c.name}` : 'Add a connection', form);
   }
 
-  // The login form of c's method: what is typed leaves in one POST.
+  // The login form of c's method: what is typed leaves in one POST, with
+  // the URL shown, so a login is refused if another tab changed it.
   #login(c) {
     const form = el('form', '', 'login');
+    form.append(el('p', `To ${c.url}`, 'where'));
     const boxes = (this.#methods[c.method] || []).map((fd) =>
       input(form, fd.name, fd.label + (fd.optional ? ' (if needed)' : ''), '', fd.secret ? 'password' : 'text'));
     form.append(buttons(['Log in'], ['Cancel', () => this.#close()]));
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
-      const typed = {};
+      const typed = { url: c.url };
       for (const b of boxes) { typed[b.name] = b.value; b.value = ''; }
       if (await this.#act(() => post(`${this.path}/${c.name}/login`, typed))) this.#close();
     });

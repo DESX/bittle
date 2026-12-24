@@ -101,3 +101,37 @@ Through one hostile review by a fresh reader; what it found, and what was done, 
 - Header stripping was a denylist, and `Authorization` passed for good after one `WWW-Authenticate`: an allowlist, and `Authorization` decided (DECISIONS.md).
 - A `Set-Cookie` in a 1xx answer skipped the rewrite: 1xx keep only `Link`.
 - The cookie on other ports of the tunnel's name: written down above, not fixed.
+
+## connections
+
+Connections has had a hostile review (2026-12-24); its findings are fixed or listed here.
+
+**What it protects.**
+
+- **A credential stays in memory.** A typed key, password, secret or token is held only in this process's memory: never in trak, a log, an event, a URL, an error text or a program's environment. A definition holds no secret, and one whose URL holds a login, a query or a fragment is refused, at `Put` and at `Load` alike. After a restart a connection that needs a login is `needs login`. A login comes only in a POST body (with `X-Bittle: 1`) and is never answered back.
+- **It goes only where it was typed for.** A login is set only on the definition it was made for: an edit, a delete and re-create, or a logout while it is under way (a token exchange takes up to 30 s) drops it. The login form shows the URL and sends it; a login for a URL that is no longer the connection's (an edit from another tab) is refused. An edit of the URL, method, header, token URL, scope or `plain_http` forgets the login. No redirect to another scheme, host or port is followed, whatever `Client` the application passes, so neither a custom header nor a token request's secret (resent on 307 and 308) goes elsewhere. A login over plain `http://` to a host that is not loopback is refused unless the definition allows it (`plain_http`).
+- **What an endpoint sends back.** Every error is scrubbed of every 4 bytes of every secret, without case, plain, URL-encoded, JSON-escaped and in base64 (the `user:password` pair too), and backend decodes an error body's JSON before that and never shows a raw body. A token endpoint's refusal shows only its status and OAuth error code. A reply, or a streamed part, that holds 8 bytes of a secret in any of those forms is refused with an error and never reaches the record, the events or a program. A secret shorter than 8 characters is refused at login (and an env or file key at each request), so a piece of it can't pass as chance.
+- **The key file.** The `file` method reads a regular file of at most 64 KiB, not through a symbolic link on Unix.
+- **Tested.** `examples/connections` sends a known key through the page's login; the endpoint echoes it URL-encoded, in base64, JSON-escaped and inside replies (one streamed in 3-byte pieces), then refuses it and echoes its end; a session runs `env` through the connection; the person logs out. The record, every file of the folder, the logs, the events, every HTTP answer and the environment hold no 4 bytes of it, nor 8 of any encoded form. With the scrubbing switched off the same search finds the echoes. `connections/review_test.go` repeats each attack of the review.
+
+**Not protected against:**
+
+- **Copies in memory.** A typed value is a Go string, and so are the headers made from it: they can't be zeroed, stay until collected, and net/http and the browser keep copies of their own. Memory is not locked, so any of it can reach **swap**, and a **core dump** can hold it.
+- **A process of the same user**, the agent's own programs on a local run context included: it can read this process's memory, or the browser's. **A key file the agent's programs can reach**, for the `file` method, they can read; keep it outside the run context's reach, or use a typed login. An `env` key is in this process's environment, which a program of the same user can read in `/proc`; `shell` does not pass it to programs.
+- **Edges of an echo.** Up to 3 bytes at each edge of an echoed secret can stay in an error, and up to 7 in a reply; a 4-byte piece of a key can hide a harmless word in an error. Other encodings than those listed (hex, a base64 that starts mid-secret, a key cut into pieces with other text between) are not looked for.
+- **A short key ID or user name.** They are not secrets in the same way and have no minimum length; they are scrubbed from errors, but not looked for in replies.
+- **Password managers.** Password boxes are `autocomplete="new-password"`, since browsers ignore `off` for them; a password manager can still offer to save what was typed.
+- **`plain_http`.** A definition that sets it sends its login where anyone on the way can read it.
+- **The handler alone.** It has no login of its own; it relies on guard. Its POSTs need a header that a form can't send.
+- **The endpoint itself.** It gets the credential; a hostile or compromised endpoint can use it.
+
+**What the hostile review found, and what was done.**
+
+- A Put, a delete and re-create, or a logout during a token exchange let the new login land on the changed connection, so the token went to an attacker's URL: the snapshot, the logout count, and the URL in the login body.
+- Model replies were never scrubbed, so an endpoint echoing `Authorization` put the key into the record, the events and a program: such a reply is refused, streamed parts checked across their bounds.
+- The token error showed the secret URL-encoded, and Basic's base64 passed: every form is scrubbed, without case, and `error_description` is not shown.
+- backend showed a raw body when it had no message, and JSON-escaped text passed the scrub: never a raw body, and the message decoded first.
+- The application's own `Client` could follow a redirect to another host with a custom header or a token request's body: every client is wrapped.
+- `Load` trusted the record (a name like `../x/y`, a URL with a login or query, the header `Host`, a bogus method shown as ready): each item is checked and a bad one skipped.
+- Secrets under 4 bytes were never scrubbed: under 8 characters is refused. `Delete` did not tell `Changed`: it does. A login over plain http to another host was allowed: `plain_http`. The key file was read unbounded from any path: bounded, regular, no link.
+- backend's `TestFakeStalls` was flaky on Go 1.22: a nil channel for a stall.

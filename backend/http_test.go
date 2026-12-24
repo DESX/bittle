@@ -10,7 +10,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -174,7 +176,11 @@ func TestHTTPErrors(t *testing.T) {
 		{401, `{"error":{"message":"bad key %s","type":"auth"}}`, "login needed: the endpoint answered 401 Unauthorized: bad key"},
 		{429, `{"error":"slow down %s"}`, "quota until"},
 		{500, `{"message":"it broke, %s"}`, "the endpoint answered 500 Internal Server Error: it broke"},
-		{502, `<html>bad gateway %s</html>`, "502 Bad Gateway: <html>bad gateway"},
+		{502, `<html>bad gateway %s</html>`, "502 Bad Gateway"},
+		{500, `{"detail":"%s"}`, "the endpoint answered 500 Internal Server Error"},
+		{400, `{"error":{"message":7,"echo":"%s"}}`, "the endpoint answered 400 Bad Request"},
+		// An echo escaped in JSON is decoded, then scrubbed.
+		{500, `{"message":"bad \u0073\u006b\u002d\u0076ery-secret-key and %s"}`, "500 Internal Server Error: bad [hidden] and"},
 	} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Retry-After", "30")
@@ -185,7 +191,8 @@ func TestHTTPErrors(t *testing.T) {
 			Headers: func() (http.Header, error) { return http.Header{"X-Token": {token}}, nil }})
 		_, err := m.Chat(context.Background(), hello, func(string) {})
 		srv.Close()
-		if err == nil || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), key) || strings.Contains(err.Error(), token) {
+		if err == nil || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), key) || strings.Contains(err.Error(), token) ||
+			strings.Contains(err.Error(), "html") || strings.Contains(err.Error(), "{") {
 			t.Errorf("%d: %v", c.code, err)
 			continue
 		}
@@ -290,5 +297,32 @@ func TestHTTPLarge(t *testing.T) {
 	defer srv.Close()
 	if _, err := newHTTP(t, HTTPOptions{URL: srv.URL, MaxReply: limit}).Chat(context.Background(), hello, func(string) {}); err == nil || !strings.Contains(err.Error(), "size limit") {
 		t.Errorf("whole: %v", err)
+	}
+}
+
+// A key file is a regular file of at most 64 KiB, and on unix not a link.
+func TestReadKeyFile(t *testing.T) {
+	dir := t.TempDir()
+	good := filepath.Join(dir, "key")
+	os.WriteFile(good, []byte(" sk-key-123456\n"), 0o600)
+	big := filepath.Join(dir, "big")
+	os.WriteFile(big, make([]byte, MaxKeyFile+1), 0o600)
+	if k, err := ReadKeyFile(good); err != nil || k != "sk-key-123456" {
+		t.Errorf("a good file: %q %v", k, err)
+	}
+	fifo := filepath.Join(dir, "fifo")
+	if runtime.GOOS != "windows" {
+		exec.Command("mkfifo", fifo).Run()
+	}
+	for _, p := range []string{big, dir, filepath.Join(dir, "none"), fifo} {
+		if _, err := ReadKeyFile(p); err == nil {
+			t.Errorf("%s was read", p)
+		}
+	}
+	link := filepath.Join(dir, "link")
+	if runtime.GOOS != "windows" && os.Symlink(good, link) == nil {
+		if _, err := ReadKeyFile(link); err == nil {
+			t.Error("a symbolic link was followed")
+		}
 	}
 }

@@ -101,6 +101,32 @@ func (m *HTTP) Chat(ctx context.Context, r host.Request, part func(text string))
 	return reply, hide(err, sent)
 }
 
+// MaxKeyFile is the largest key file ReadKeyFile reads.
+const MaxKeyFile = 64 << 10
+
+// ReadKeyFile reads a key from a file, trimmed of spaces: a regular file of
+// at most MaxKeyFile bytes, opened without following a symbolic link where
+// the system can (O_NOFOLLOW). Its error names neither the file's content
+// nor the system's own message, which can hold the path's target.
+func ReadKeyFile(path string) (string, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|keyFileFlags, 0)
+	if err != nil {
+		return "", errors.New("the key file can't be read (missing, not allowed, or a symbolic link)")
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		return "", errors.New("the key file is not a regular file")
+	}
+	b, err := io.ReadAll(io.LimitReader(f, MaxKeyFile+1))
+	switch {
+	case err != nil:
+		return "", errors.New("the key file can't be read")
+	case len(b) > MaxKeyFile:
+		return "", fmt.Errorf("the key file is larger than %d bytes", MaxKeyFile)
+	}
+	return strings.TrimSpace(string(b)), nil
+}
+
 // headers gathers what logs in: the key, then the Headers option's.
 func (m *HTTP) headers() (http.Header, error) {
 	h := http.Header{}
@@ -109,11 +135,11 @@ func (m *HTTP) headers() (http.Header, error) {
 	case m.o.KeyEnv != "":
 		key, from = os.Getenv(m.o.KeyEnv), "the environment variable "+m.o.KeyEnv
 	case m.o.KeyFile != "":
-		b, err := os.ReadFile(m.o.KeyFile)
+		k, err := ReadKeyFile(m.o.KeyFile)
 		if err != nil {
-			return nil, &LoginError{Msg: "the key file can't be read: " + err.Error()}
+			return nil, &LoginError{Msg: err.Error()}
 		}
-		key, from = string(b), "the key file "+m.o.KeyFile
+		key, from = k, "the key file "+m.o.KeyFile
 	}
 	if from != "" {
 		if key = strings.TrimSpace(key); key == "" {
@@ -314,7 +340,8 @@ func (h *heardReader) Read(p []byte) (int, error) {
 }
 
 // statusError makes an answer that is not 200 into an error: a LoginError
-// for 401 and 403, a QuotaError for 429.
+// for 401 and 403, a QuotaError for 429. It names the status and the
+// body's message, if it has one; never the body itself.
 func statusError(resp *http.Response, body io.Reader) error {
 	b, _ := io.ReadAll(io.LimitReader(body, 64<<10))
 	msg := "the endpoint answered " + resp.Status
@@ -337,26 +364,27 @@ func statusError(resp *http.Response, body io.Reader) error {
 	return errors.New(msg)
 }
 
-// errorText finds the message in an error body, such as {"error":
-// {"message": "..."}}, or else gives the body, short.
+// errorText finds the message in an error body: {"message": "..."},
+// {"error": {"message": "..."}} or {"error": "..."}, decoded from its JSON
+// first, so an escaped echo (\u0061...) is plain text when it is scrubbed.
+// A body without one gives "": a raw body is never shown, since it may
+// echo anything in any form.
 func errorText(b []byte) string {
-	var e struct {
-		Error   json.RawMessage
-		Message string
+	var s string
+	if json.Unmarshal(b, &s) == nil { // the value of "error" in a stream
+		return snip(s)
 	}
-	if json.Unmarshal(b, &e) == nil {
-		var inner struct{ Message, Type string }
-		var s string
-		switch {
-		case json.Unmarshal(e.Error, &inner) == nil && inner.Message != "":
-			return snip(inner.Message)
-		case json.Unmarshal(e.Error, &s) == nil && s != "":
-			return snip(s)
-		case e.Message != "":
-			return snip(e.Message)
-		}
+	var e struct{ Error, Message json.RawMessage }
+	if json.Unmarshal(b, &e) != nil {
+		return ""
 	}
-	return snip(string(b))
+	var inner struct{ Message json.RawMessage }
+	switch {
+	case json.Unmarshal(e.Error, &s) == nil && s != "":
+	case json.Unmarshal(e.Error, &inner) == nil && json.Unmarshal(inner.Message, &s) == nil && s != "":
+	case json.Unmarshal(e.Message, &s) == nil:
+	}
+	return snip(s)
 }
 
 func snip(s string) string {
