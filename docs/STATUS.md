@@ -92,7 +92,7 @@ Reviewed, or compiled, but never run:
 
 ## 4. Not mature yet
 
-**Over budget.** Go lines without tests, blank lines and comment lines, against ARCHITECTURE.md's budgets (the full table and the command are in ARCHITECTURE.md, section 6):
+**Over budget.** Go lines without tests, blank lines and comment lines, against ARCHITECTURE.md's budgets (the full table is in ARCHITECTURE.md, section 6, and the command that counts them in DECISIONS.md, "Line counts"):
 
 | Module | Lines | Budget |
 |---|---:|---:|
