@@ -116,3 +116,7 @@ Where the plan was silent, the simplest thing that fits. Each can be changed.
 * Cookies are `SameSite=None; Secure`, not Strict: in Chromium a Strict or Lax cookie is neither set nor sent in the application's frame, which is another site (SECURITY.md).
 * It does not import `guard` yet: its Host and Origin checks are its own, a few lines, until guard exists.
 * `module.go`, the host adapter, is behind the build tag `bittle_host` until `host` is in the tree.
+
+## The table widget (`widgets/table.js`)
+
+* `sort` is a column's name, or `-name` for the other way round, as the old views had it. A column sorts only if the endpoint says `sortable: true`. An optional `priority` per column says which go first on a narrow screen (the default is the column's place); `time` cells are milliseconds since 1970 or a date string. Every row is one height (`--bittle-row`), so the table can place any row without measuring; past 8,000,000 px the spacer is squeezed, so a million rows still reach their end.

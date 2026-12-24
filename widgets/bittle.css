@@ -1,0 +1,106 @@
+/* The widgets' own look. A page changes it by setting the --bittle-*
+   variables on :root, or with its own rules, which win. */
+:root {
+  --bittle-generating: #2563eb;
+  --bittle-waiting: #7c3aed;
+  --bittle-bash: #15803d;
+  --bittle-watchdog: #c2410c;
+  --bittle-idle: #6b7280;
+  --bittle-approval: #b45309;
+  --bittle-trouble: #dc2626;
+  --bittle-auditing: #0e7490;
+  --bittle-user: #2563eb;
+  --bittle-auto: #6b7280;
+  --bittle-resume: #7c3aed;
+  --bittle-timeout: #dc2626;
+  --bittle-compact: #0e7490;
+  --bittle-fg: #1f2328;
+  --bittle-bg: #ffffff;
+  --bittle-dim: #656d76;
+  --bittle-line: #d8dee4;
+  --bittle-accent: #2563eb;
+  --bittle-font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+  --bittle-mono: 12px/1.45 ui-monospace, "Cascadia Mono", Consolas, monospace;
+  --bittle-row: 28px; /* a table row's height; table.js reads it */
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bittle-generating: #60a5fa;
+    --bittle-waiting: #a78bfa;
+    --bittle-bash: #4ade80;
+    --bittle-watchdog: #fb923c;
+    --bittle-idle: #9ca3af;
+    --bittle-approval: #fbbf24;
+    --bittle-trouble: #f87171;
+    --bittle-auditing: #22d3ee;
+    --bittle-user: #60a5fa;
+    --bittle-auto: #9ca3af;
+    --bittle-resume: #c4b5fd;
+    --bittle-timeout: #f87171;
+    --bittle-compact: #22d3ee;
+    --bittle-fg: #e6edf3;
+    --bittle-bg: #0d1117;
+    --bittle-dim: #8d96a0;
+    --bittle-line: #30363d;
+    --bittle-accent: #60a5fa;
+  }
+}
+
+.bittle-error { color: var(--bittle-trouble); padding: 4px 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.bittle-error:empty { display: none; }
+
+/* The colours of states, for text and for marks */
+[data-state=generating] { --state: var(--bittle-generating); }
+[data-state=waiting] { --state: var(--bittle-waiting); }
+[data-state=bash] { --state: var(--bittle-bash); }
+[data-state=watchdog] { --state: var(--bittle-watchdog); }
+[data-state=idle] { --state: var(--bittle-idle); }
+[data-state=approval] { --state: var(--bittle-approval); }
+[data-state=auditing] { --state: var(--bittle-auditing); }
+[data-state=user] { --state: var(--bittle-user); }
+[data-state=auto] { --state: var(--bittle-auto); }
+[data-state=resume] { --state: var(--bittle-resume); }
+[data-state=compact] { --state: var(--bittle-compact); }
+[data-state=done], [data-state=ready] { --state: var(--bittle-bash); }
+:is([data-state=trouble], [data-state=timeout], [data-state=killed], [data-state=lost], [data-state=blocked], [data-state=refused],
+  [data-state=rejected], [data-state=broken], [data-state=expired], [data-state=failing]) { --state: var(--bittle-trouble); }
+:is([data-state=login], [data-state=quota], [data-state=stopped]) { --state: var(--bittle-approval); }
+
+/* Tables. A row is var(--bittle-row) high, whatever it holds. */
+bittle-table { display: flex; flex-direction: column; min-height: 0; height: 100%; position: relative;
+  color: var(--bittle-fg); background: var(--bittle-bg); font: var(--bittle-font); }
+.bittle-table > .b-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 4px 6px; flex: none; }
+.bittle-table > .b-bar input { flex: 0 1 240px; min-width: 0; font: inherit; color: inherit; background: var(--bittle-bg);
+  border: 1px solid var(--bittle-line); border-radius: 4px; padding: 3px 6px; }
+.bittle-table > .b-bar input:focus { outline: 2px solid var(--bittle-accent); outline-offset: -1px; }
+.bittle-table > .b-bar .bittle-error { padding: 0; }
+.bittle-table > .b-bar .b-where { margin-left: auto; color: var(--bittle-dim); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.bittle-table > .b-scroller { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; overscroll-behavior: contain;
+  border-top: 1px solid var(--bittle-line); }
+.bittle-table > .b-scroller:focus-visible { outline: 2px solid var(--bittle-accent); outline-offset: -2px; }
+.bittle-table .b-line { display: grid; grid-template-columns: var(--b-columns, 1fr); box-sizing: border-box; height: var(--bittle-row); }
+.bittle-table .b-head { position: sticky; top: 0; z-index: 1; background: var(--bittle-bg); font-weight: 600;
+  border-bottom: 1px solid var(--bittle-line); }
+.bittle-table .b-space { position: relative; overflow: hidden; }
+.bittle-table .b-rows { position: absolute; left: 0; right: 0; top: 0; will-change: transform; }
+.bittle-table .b-cell { min-width: 0; padding: 0 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  line-height: calc(var(--bittle-row) - 1px); }
+.bittle-table .b-head button { all: unset; display: block; width: 100%; cursor: pointer; overflow: hidden; text-overflow: ellipsis; }
+.bittle-table .b-head button:hover { color: var(--bittle-accent); }
+.bittle-table .b-head button:focus-visible { outline: 2px solid var(--bittle-accent); outline-offset: -2px; }
+.bittle-table .b-row { cursor: default; border-bottom: 1px solid color-mix(in srgb, var(--bittle-line) 50%, transparent); }
+.bittle-table .b-row:hover { background: color-mix(in srgb, var(--bittle-line) 30%, transparent); }
+.bittle-table .b-row[aria-selected=true] { background: color-mix(in srgb, var(--bittle-accent) 16%, transparent); }
+.bittle-table > .b-scroller:focus .b-row.b-cursor { box-shadow: inset 2px 0 0 var(--bittle-accent); }
+.bittle-table .b-row.b-loading .b-cell:first-child::after { content: "…"; color: var(--bittle-dim); }
+.bittle-table .b-num { text-align: right; font-variant-numeric: tabular-nums; }
+.bittle-table .b-time { font-variant-numeric: tabular-nums; }
+.bittle-table .b-row .b-state::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px;
+  border-radius: 50%; vertical-align: 0.05em; background: var(--state, var(--bittle-idle)); }
+.bittle-table .b-row.b-loading .b-state::before { content: none; }
+
+/* Narrow screens: table.js drops the columns that don't fit; the bar wraps. */
+@media (max-width: 600px) {
+  .bittle-table > .b-bar input { flex: 1 1 100%; }
+  .bittle-table .b-cell { padding: 0 5px; }
+}
