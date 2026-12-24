@@ -352,9 +352,24 @@ ls work | wc -l
 
 That is 1000 turns that take the scripts in rotation, with `$TURN` (1 to N) and `$TURNS` set in each; the last one calls `done`. Without a script, `@repeat` cycles through built-in ones that make folders and files under `fake-work`.
 
+## The kernel from outside its package
+
+`kernel.go` keeps private names. [`kernel/machine.go`](../kernel/machine.go) exports them without changing them, for a host in another package:
+
+```go
+m := kernel.NewMachine(kernel.Settings{Grace: 5, Silence: 120, Retry: 10, WatchdogDefault: 60,
+	WatchdogMin: 5, WatchdogMax: 1800, WatchdogProgram: 20}, driver)
+m.Inbox(now)                          // and InferenceDone, OperationalDone, WatchdogDone, Stop, Kill, ...
+for m.Expire(now) {}                  // the timeouts that are due; m.Next() says when the next one is
+st := m.State(); m.Restore(st)        // to keep it and take it up again after a crash
+```
+
+`driver` implements `kernel.Driver`, the host contract of [KERNEL.md](KERNEL.md) with exported names. Its methods must not deliver events themselves. A Machine is used from one goroutine at a time.
+
 ## Changes
 
 * First version.
 * After Joel's update (plan 9.1): `<bittle-tree>`, settings `pace.reply` and `pace.bash`, `Request.Pace`, `NeedsLogin`, the fake backend's loop (section 6).
 * With the widgets: `live` carries `detail`, `used` and `text`; `--json` counts only as the first word, or the last one of commands without free text; `api/text` with `part=all`; `api/kinds`, `api/asks`, `api/waiting`; the `beat` event; `ask` with `canRemember` and `held`; turn states listed; class names begin with `b-`; `<bittle-tree all>`.
 * For Sophie's NEEDS.md items 2 to 4 (2026-12-24): the http kind's option `silence` (seconds without a piece of the answer before it is given up, default 120); the backend state `failing`; a script that is only `done` or `blocked` needs no start call.
+* `kernel.Machine`, `kernel.Driver`, `kernel.Settings`, `kernel.State`: the kernel for other packages (2026-12-24).
