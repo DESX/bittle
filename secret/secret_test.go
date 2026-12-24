@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
@@ -30,14 +31,19 @@ type rig struct {
 	*Server
 	t      *testing.T
 	dir    string
+	tmp    string // TMPDIR while the test runs
 	http   http.Handler
 	mu     sync.Mutex
 	logs   bytes.Buffer
 	events []Event
 }
 
+// newRig points TMPDIR at a folder of the test's own, so that the server,
+// ssh and sshd write there and noLeak searches only that.
 func newRig(t *testing.T) *rig {
 	r := &rig{t: t, dir: t.TempDir()}
+	r.tmp = t.TempDir()
+	t.Setenv("TMPDIR", r.tmp)
 	s, err := New(Options{Timeout: 5 * time.Second,
 		Logf: func(f string, a ...any) {
 			r.mu.Lock()
@@ -69,6 +75,12 @@ func (r *rig) waiting() Question {
 	return Question{}
 }
 
+func (r *rig) logText() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.logs.String()
+}
+
 func (r *rig) post(path, id, body string) int {
 	req := httptest.NewRequest("POST", path+"?id="+id, strings.NewReader(body))
 	req.Header.Set("X-Bittle", "1")
@@ -98,8 +110,9 @@ func randomSecret() string {
 	return "pw-" + hex.EncodeToString(b)
 }
 
-// noLeak searches the logs, the events, the environment, the folders and
-// the given texts for the secret.
+// noLeak searches the logs, the events, the environment, the test's own
+// folders and the given texts for the secret. Files are searched in pieces,
+// and only their first 64 MiB, so a big file costs no memory.
 func (r *rig) noLeak(secret string, more map[string]string) {
 	r.t.Helper()
 	r.mu.Lock()
@@ -110,18 +123,44 @@ func (r *rig) noLeak(secret string, more map[string]string) {
 	for k, v := range more {
 		where[k] = v
 	}
-	for _, root := range []string{r.dir, r.Server.dir, os.TempDir()} {
+	for k, v := range where {
+		if strings.Contains(v, secret) {
+			r.t.Errorf("the secret is in %s", k)
+		}
+	}
+	for _, root := range []string{r.dir, r.tmp, r.Server.dir} {
 		filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-			if err == nil && d.Type().IsRegular() {
-				b, _ := os.ReadFile(p)
-				where[p] = string(b)
+			if err == nil && d.Type().IsRegular() && fileHas(p, []byte(secret)) {
+				r.t.Errorf("the secret is in %s", p)
 			}
 			return nil
 		})
 	}
-	for k, v := range where {
-		if strings.Contains(v, secret) {
-			r.t.Errorf("the secret is in %s", k)
+}
+
+// fileHas searches the first 64 MiB of a file, 64 KiB at a time.
+func fileHas(path string, s []byte) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	in := io.LimitReader(f, 64<<20)
+	buf := make([]byte, len(s)-1+64<<10)
+	kept := 0 // the end of the last piece, so a match across pieces is found
+	for {
+		n, err := in.Read(buf[kept:])
+		if bytes.Contains(buf[:kept+n], s) {
+			return true
+		}
+		if err != nil {
+			return false
+		}
+		if kept+n >= len(s)-1 {
+			copy(buf, buf[kept+n-(len(s)-1):kept+n])
+			kept = len(s) - 1
+		} else {
+			kept += n
 		}
 	}
 }
@@ -174,8 +213,8 @@ func TestTokens(t *testing.T) {
 	if askpass(r.path, strings.TrimPrefix(env[3], tokenEnv+"="), "password: ", &bytes.Buffer{}) || len(r.Pending()) > 0 {
 		t.Fatal("a process this one did not start was let in")
 	}
-	if !strings.Contains(r.logs.String(), "was not started by this process") {
-		t.Fatalf("logs: %s", r.logs.String())
+	if !strings.Contains(r.logText(), "was not started by this process") {
+		t.Fatalf("logs: %s", r.logText())
 	}
 
 	// One host-key question, then one secret; nothing more.

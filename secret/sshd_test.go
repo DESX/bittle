@@ -123,9 +123,7 @@ func TestRealLogin(t *testing.T) {
 	cancel()
 	log, _ := os.ReadFile(filepath.Join(dir, "sshd.log"))
 	r.noLeak(secret, map[string]string{"ssh's stderr": strings.Join(stderrs, "\n"), "sshd's log": string(log)})
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if !strings.Contains(r.logs.String(), "worked") {
-		t.Fatalf("logs: %s", r.logs.String())
+	if !strings.Contains(r.logText(), "worked") {
+		t.Fatalf("logs: %s", r.logText())
 	}
 }
