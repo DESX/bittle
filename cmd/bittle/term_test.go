@@ -17,11 +17,11 @@ import (
 
 func TestTermFlags(t *testing.T) {
 	o, err := termOptions(nil, io.Discard)
-	if err != nil || o.File != ".bittle/term.trak" || !o.Messaging || o.History || o.Dir != "" || o.Model == nil {
+	if err != nil || o.File != ".bittle/term.trak" || !o.Messaging || o.Dir != "" || o.Model == nil {
 		t.Fatalf("defaults: %+v, %v", o, err)
 	}
-	o, err = termOptions([]string{"-history", "-messaging=false", "-dir", "work", "-file", "x.trak", "-max-tokens", "500", "-context", "-1"}, io.Discard)
-	if err != nil || !o.History || o.Messaging || o.Dir != "work" || o.File != "x.trak" || o.Limits.MaxTokens != 500 || o.Limits.Context != -1 {
+	o, err = termOptions([]string{"-messaging=false", "-dir", "work", "-file", "x.trak", "-max-tokens", "500", "-context", "-1"}, io.Discard)
+	if err != nil || o.Messaging || o.Dir != "work" || o.File != "x.trak" || o.Limits.MaxTokens != 500 || o.Limits.Context != -1 {
 		t.Fatalf("set: %+v, %v", o, err)
 	}
 	for _, bad := range [][]string{{"-key", "sk-1"}, {"-key-env", "A", "-key-file", "b"}, {"-url", "ftp://x"}, {"words"}} {

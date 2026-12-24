@@ -30,7 +30,6 @@ func termOptions(args []string, errOut io.Writer) (term.Options, error) {
 	file := fs.String("file", ".bittle/term.trak", "the record of every session")
 	dir := fs.String("dir", "", "where programs start; empty: the current directory")
 	msg := fs.Bool("messaging", true, "the start call: the agent's messages to you, in every reply")
-	hist := fs.Bool("history", false, "the history command, for the model to read its whole session")
 	maxTokens := fs.Int("max-tokens", 0, "the most tokens of one reply; 0: no cap")
 	window := fs.Int("context", 0, "tokens of context before the model's notes replace it; 0: 100000, -1: never")
 	if err := fs.Parse(args); err != nil {
@@ -46,7 +45,7 @@ func termOptions(args []string, errOut io.Writer) (term.Options, error) {
 	if err != nil {
 		return term.Options{}, err
 	}
-	return term.Options{File: *file, Model: m, Dir: *dir, Messaging: *msg, History: *hist,
+	return term.Options{File: *file, Model: m, Dir: *dir, Messaging: *msg,
 		Limits: host.Limits{MaxTokens: *maxTokens, Context: *window}}, nil
 }
 

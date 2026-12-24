@@ -16,11 +16,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/desx/bittle/history"
 	"github.com/desx/bittle/host"
 	"github.com/desx/bittle/messaging"
 	"github.com/desx/bittle/shell"
-	trak "github.com/desx/trak/go"
 )
 
 // Options say what Run reads, prints and drives.
@@ -36,7 +34,6 @@ type Options struct {
 	Model     host.Model // the model of every session
 	Dir       string     // where programs start; "": the current directory
 	Messaging bool       // the start call, and the agent's messages printed
-	History   bool       // the history command
 	Limits    host.Limits
 }
 
@@ -53,7 +50,7 @@ const Help = `A line goes to the current session as your message. Commands:
 type term struct {
 	o    Options
 	h    *host.Host
-	wake chan struct{} // a session's state changed
+	wake chan struct{} // an event came
 
 	mu     sync.Mutex
 	cur    *host.Session
@@ -76,7 +73,9 @@ func Run(ctx context.Context, o Options) error {
 		}
 		defer t.h.Close()
 	}
-	t.subscribe()
+	t.mu.Lock()
+	t.cancel = t.h.Subscribe(t.event)
+	t.mu.Unlock()
 	defer func() { t.mu.Lock(); t.cancel(); t.mu.Unlock() }()
 	ss := t.h.Sessions()
 	if len(ss) == 0 {
@@ -126,9 +125,6 @@ func (t *term) open() error {
 	var mods []host.Module
 	if t.o.Messaging {
 		mods = append(mods, messaging.Module())
-	}
-	if t.o.History {
-		mods = append(mods, history.Module(history.Options{File: func() *trak.File { return t.h.File().File }}))
 	}
 	name := strings.TrimSuffix(filepath.Base(t.o.File), filepath.Ext(t.o.File))
 	spec := func(s *host.Session) (host.Spec, error) {
@@ -188,7 +184,7 @@ func (t *term) command(line string) (quit bool) {
 			if s == t.current() {
 				mark = "*"
 			}
-			t.print(fmt.Sprintf("%s %d %s, %s", mark, s.Number(), t.name(s), s.State()))
+			t.print(mark + " " + t.title(s))
 		}
 	case "go":
 		n, _ := strconv.Atoi(arg)
@@ -215,23 +211,20 @@ func (t *term) switchTo(s *host.Session) {
 	t.mu.Lock()
 	t.cur = s
 	t.mu.Unlock()
-	t.print(fmt.Sprintf("-- session %d %s, %s", s.Number(), t.name(s), s.State()))
-	if err := s.Err(); err != nil {
-		t.print("[broken: " + err.Error() + "]")
-	}
+	t.print("-- session " + t.title(s))
 }
 
-func (t *term) name(s *host.Session) string {
+// title is a session's number, name and state, with why if it is broken.
+func (t *term) title(s *host.Session) string {
 	name, _ := t.h.File().Latest().Text(s.Path() + ".name")
-	return name
+	return fmt.Sprintf("%d %s, %s", s.Number(), name, state(s))
 }
 
-// subscribe follows the host's events, again after it cut this term off.
-func (t *term) subscribe() {
-	cancel := t.h.Subscribe(t.event)
-	t.mu.Lock()
-	t.cancel = cancel
-	t.mu.Unlock()
+func state(s *host.Session) string {
+	if err := s.Err(); err != nil {
+		return "broken: " + err.Error()
+	}
+	return s.State()
 }
 
 // event prints what the current session does, and of the others only when
@@ -239,18 +232,18 @@ func (t *term) subscribe() {
 func (t *term) event(e host.Event) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	select { // drain looks again
+	case t.wake <- struct{}{}:
+	default:
+	}
 	switch e.Kind {
-	case "lost":
+	case "lost": // cut off for falling behind: follow again, and stop waiting for what was missed
 		t.line("[some events were missed]")
-		go t.subscribe()
+		t.cancel = t.h.Subscribe(t.event)
+		clear(t.sent)
 		return
 	case "inbox":
 		t.sent[e.Session] = max(t.sent[e.Session]-1, 0)
-	case "state":
-		select {
-		case t.wake <- struct{}{}:
-		default:
-		}
 	}
 	at := t.h.File().Latest()
 	if t.cur == nil || e.Session != t.cur.Number() {
@@ -278,18 +271,12 @@ func (t *term) event(e host.Event) {
 		}
 	case "state":
 		if e.Text == "broken" {
-			t.line("[broken: " + fmt.Sprint(t.cur.Err()) + "]")
-		} else {
-			t.line("[" + e.Text + "]")
+			e.Text = state(t.cur)
 		}
+		t.line("[" + e.Text + "]")
 	default:
-		if strings.HasSuffix(e.Kind, ".end") {
-			var end struct {
-				How string `trak:"how"` // such as "exit code 0" or "killed"
-			}
-			if o, err := at.Object(e.Path); err == nil && o.Decode(&end) == nil {
-				t.line(fmt.Sprintf("[program %d ended: %s]", e.Program, end.How))
-			}
+		if how, err := at.Text(e.Path + ".how"); err == nil && strings.HasSuffix(e.Kind, ".end") {
+			t.line(fmt.Sprintf("[program %d ended: %s]", e.Program, how)) // such as "exit code 0" or "killed"
 		}
 	}
 }
