@@ -600,7 +600,7 @@ The scenario rig and its scenarios go (section 6). What they checked is the host
 | Before | Lines | After |
 |---|---|---|
 | kernel/kernel.go, machine.go | 417 | kernel: 417, unchanged |
-| kernel/ minimal harness: harness, session, runtime, store, model, terminal; cmd/bittle-min | 1,950 | deleted: the host, built from its design, and `term`, 264 (317 with blank and comment lines), with `bittle term`'s flags 72 more |
+| kernel/ minimal harness: harness, session, runtime, store, model, terminal; cmd/bittle-min | 1,950 | deleted: the host, built from its design, and `term`, 264 (304 with blank and comment lines), with `bittle term`'s flags 72 more |
 | engine loop: drive, loop, execute, session, compact, prompts | 2,139 | host |
 | engine.go, schema.go, commands.go | 1,628 | host, web, cli |
 | backends.go | 423 | connections |
