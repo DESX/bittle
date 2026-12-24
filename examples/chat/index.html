@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="bittle-base" content="/api/">
+  <title>Bittle chat</title>
+  <link rel="stylesheet" href="/widgets/bittle.css">
+  <link rel="stylesheet" href="/widgets/chat.css">
+  <link rel="stylesheet" href="/page.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header>
+    <h1>Chat</h1>
+    <form id="start">
+      <input name="name" placeholder="Name" aria-label="Name of a new session">
+      <button>Start</button>
+    </form>
+    <span id="connection" role="status"></span>
+  </header>
+  <main>
+    <bittle-table id="sessions" src="/api/sessions" label="Sessions" follow></bittle-table>
+    <section id="detail" aria-label="The session">
+      <bittle-status id="status"></bittle-status>
+      <bittle-chat id="chat"></bittle-chat>
+      <bittle-compose id="compose"></bittle-compose>
+      <p id="error" class="bittle-error" role="alert"></p>
+    </section>
+  </main>
+</body>
+</html>
