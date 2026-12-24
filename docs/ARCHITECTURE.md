@@ -1,0 +1,370 @@
+# Bittle: the agentic toolkit
+
+This is the founding document. Every later change is checked against it: a change that breaks a rule here either changes this document first, with the reason, or does not go in.
+
+Bittle is a toolkit for building agent applications. An agent here is a model whose every reply is a bash program and whose every input is that program's output. The toolkit has a small core, the kernel and one host around it, and opt-in modules. An application, such as Sophie, picks the modules it wants and adds little code of its own. Others will be built on other platforms from the same parts.
+
+## 1. Principles
+
+1. **The kernel is close to sacred.** `kernel/kernel.go` does not change by a single character. Its point is that a session can never reach a state where the model stops receiving new information: every reply is run, every program's end is reported, every message is delivered, and a long program is looked at. The kernel holds this only if its host keeps the rules in section 3.3. Ideas for the kernel go to [KERNEL-NOTES.md](KERNEL-NOTES.md), for the owner, never into the file.
+2. **Everything else is a module that a host opts into.** A module is its own Go package or widget, with a narrow interface. No module imports another unless section 4 says so and why. The core switches no module on by default, and a host that wants one tool does not get the rest.
+3. **An application is a choosy set of modules.** Its richness comes from what it picks, not from its own code. If an application needs real logic, that logic is a missing Bittle module.
+4. **Easy to audit.** Each module below has a one-paragraph contract and a line budget. What was deleted is listed. The budgets count Go or JavaScript lines without tests. A module past its budget says why in [DECISIONS.md](DECISIONS.md). Readability comes before line count: no golfing.
+5. **Two doors.** The person acts through an application's HTTP, behind `guard`. The agent acts only through the prefix commands its programs call. Neither door opens the other. No command lets the agent approve, accept, answer or configure anything that is meant for the person. Nothing the person's door needs, such as its token, is ever in a program's environment.
+
+## 2. Layers
+
+```
+application (Sophie, the bittle command, term, an example)   picks modules and wires them
+  modules (messaging, history, tunnel, secret, ...)          each optional, each its own package
+    host                                                       the one host around the kernel
+      kernel  (kernel.go, machine.go)                          the loop's decisions; no I/O
+        trak                                                   the record, outside this repository
+```
+
+Imports go only downward. `kernel` uses only the standard library. `host` imports only `kernel` and trak. A module may import `host`. Nothing imports an application. Tests may import what they need; `host`'s tests use `backend`'s fake model.
+
+## 3. The core
+
+### 3.1 kernel (417 lines: kernel.go 253, machine.go 164)
+
+`kernel.go` decides, for one session, what runs next: one `Session`, one `step(event, now)`, 12 events and 3 timers. `machine.go` exports it as `Machine`, with a `Driver` interface and its state for a restart. Nothing else is in this folder. The minimal harness that lived here moves out (section 6).
+
+### 3.2 host (budget 1,800)
+
+`host` is the only host of the kernel. A `Host` keeps any number of sessions in one trak file, each on its own `kernel.Machine`, and all of them on one goroutine, the host's loop. Everything else posts to that loop:
+
+- a reply, as it streams in;
+- a program's output and its end;
+- a command that a program calls;
+- a message;
+- a timer.
+
+The host:
+
+- builds each prompt from the conversation, the new messages and its own notes;
+- asks the model;
+- runs the reply as a program through the session's runner;
+- runs a watchdog program while a long program goes on;
+- replaces the conversation with the model's notes when the context is full, the kernel's own design;
+- records everything as it happens, and resumes from the record after a crash.
+
+It guards itself, and each guard ends in the defined stop of section 3.3:
+
+- a model that sends the same program again is warned the third time and stopped the fifth;
+- a reply past a size limit counts as failed;
+- after 5 failed requests in a row, the session stops;
+- after 5 replies in a row that a module refused, the session stops.
+
+The host gives a program these commands, under a prefix, `bittle` by default:
+
+| Command | Effect |
+|---|---|
+| `done [TEXT]` | In a job: when this program ends, wait for the user (kernel STOP). TEXT goes to the modules' `Events`; the host does nothing else with it. |
+| `ok` | In a watchdog program: let the job go on (STOP from the watchdog). |
+| `kill` | In a watchdog program: end the job (KILL). |
+| `watchdog SECONDS` | When to look at this job next (SET_WATCHDOG). |
+| `post TEXT` | A message to this session, later, from a program that keeps running (INBOX). |
+
+A module adds new words. It can never take over one of these.
+
+The host has no messaging to a person, no settings, no login and no HTTP. It knows a person only as the source of messages.
+
+**Its interface**, in full. A module needs nothing else.
+
+```go
+type Model interface {
+	Chat(ctx context.Context, r Request, part func(text string)) (Reply, error)
+}
+type Request struct {
+	Kind     string    // "operational", "watchdog", "compaction"
+	System   string    // the host's system prompt, then each module's Prompt
+	Messages []Message // the conversation, then the new prompt
+}
+type Message struct{ Role, Text string }      // Role: "user" or "assistant"
+type Reply struct{ Text string; Tokens int } // Tokens: the size of the context, if the model says
+
+// A Runner runs one session's programs: here, over SSH, in a container.
+type Runner interface {
+	Run(n int, program string, env []string) (Job, error) // env adds BITTLE_OUTPUT and the like
+	Close() error // ends every program it runs
+}
+type Job interface {
+	File() string                 // the full output, where the runner keeps it
+	Output(fn func(part []byte))  // live output, from now on; for a UI
+	Size() int64                  // bytes written so far
+	Done() <-chan struct{}        // closed at the end, even if the run context is gone
+	Result() Result               // after Done
+	Kill()                        // Done follows within a bounded time
+}
+type Result struct {
+	Code       int
+	Head, Tail string // the first and last bytes of the output, each bounded
+	Size       int64
+	Why        string // set if the runner ended it: "lost", or an output or disk limit
+}
+// Programs call commands; the runner hands them to this.
+type Commands func(program int, args []string, stdin io.Reader, out io.Writer) (code int)
+
+type Module struct {
+	Name     string
+	Prompt   string // added to the system prompt
+	Root     string // trak fields this module adds to the root object
+	Session  string // trak fields it adds to each session
+	Check    func(s *Session, reply string) (problem string)  // operational replies only; "" lets it run
+	Started  func(s *Session, n int, kind, program string)    // a program was given to the runner
+	Commands map[string]func(c Call) (code int)               // new words only
+	Events   func(e Event)                                    // after each event is recorded
+}
+type Call struct {
+	Session  *Session
+	Program  int
+	Watchdog bool // called from a watchdog program
+	Args     []string
+	Stdin    io.Reader
+	Out      io.Writer // streams back to the program; nothing is held whole
+}
+
+type Options struct {
+	File    string
+	Prefix  string
+	Modules []Module
+	Spec    func(s *Session) (Spec, error) // at start, at resume, and after Reconfigure
+	Gate    Gate                           // nil: every program runs at once
+	Logf    func(format string, args ...any)
+}
+type Spec struct {
+	Model  Model
+	Runner func(c Commands) (Runner, error)
+	Limits Limits // the kernel's times and the host's stops; zero values: defaults
+}
+// A Gate holds a program until it may run, such as for a person's approval.
+type Gate func(ctx context.Context, s *Session, program string) (run string, ok bool, err error)
+
+func Open(o Options) (*Host, error)
+func (h *Host) Start(name string) (*Session, error)
+func (h *Host) Session(n int) *Session
+func (h *Host) Sessions() []*Session
+func (h *Host) File() *trak.Writer // for reading; a module appends only through Session.Append
+func (h *Host) Subscribe(fn func(Event)) (cancel func())
+func (h *Host) Close() error
+
+func (s *Session) Number() int
+func (s *Session) Path() string // "sessions.N" in the record
+func (s *Session) Send(from, text string) // from: "user" or a module's name
+func (s *Session) Stop()                  // kernel ABORT
+func (s *Session) SetWatchdog(seconds int)
+func (s *Session) Reconfigure()          // Spec is asked again before the next prompt
+func (s *Session) State() string         // idle, generating, running, watchdog, approval, waiting to retry, stopping
+func (s *Session) Append(list string, v any) error
+
+type Event struct {
+	Session int
+	Kind    string // a record list ("prompts", "replies", ...), or "part", "output", "state", "done"
+	Path    string // the record item, if there is one
+	Text    string // a reply's part, a program's output, done's TEXT
+}
+```
+
+An application picks a model and a runner for each session through `Spec`. The model comes from `backend` or the application's own code, the runner from `shell`. The host has no default for either.
+
+**The record.** One trak file holds every session as an item of `sessions`. Each session holds one list per kind, as trak's own guide for reading one session's history recommends:
+
+| List | One item |
+|---|---|
+| `name` | its name, as it changes |
+| `events` | a kernel event, written before the kernel gets it |
+| `kernel` | the kernel's state after an event, if it changed; the last item is the current one |
+| `inbox` | a message: its source and text |
+| `notes` | a line from the host to the model, such as "The user interrupted." |
+| `prompts` | what was new to the model, and the turn's kind |
+| `replies` | a reply, the prompt it answers, the context size, and its use: `run`, `not_run`, `refused`, `notes`, `dropped`, `failed` |
+| `programs` | a program, its kind, the file of its full output, and its end: how, code, seconds, bytes, and the bounded head and tail of its output |
+
+A module adds its own lists through `Module.Session` and `Module.Root`. The schema is written into the file, so `less` reads it. Appends that belong together go in one trak group, which survives a crash whole or not at all: a reply with its use, or a program's end with its event. The record never holds a secret, and the host keeps a known key out of everything it writes or shows.
+
+**Resuming.** The last `kernel` item is the kernel's state. The conversation is the prompts whose replies were run, since the last notes. What was in flight is reported as over, in this order: the job, the watchdog program, then the request, as failed. A program can't be reattached. The runner kills what is left of the old one: `shell` keeps each program's process group in a file and kills those groups when it starts again. If the far end can't be reached, its programs may live on until it can, and the record says so.
+
+### 3.3 Rules the host keeps, so the kernel's promise holds
+
+1. **Every kill is followed by its done, within a bounded time.** That holds for the request, the job and the watchdog program, whatever the far end does. If a model ignores its context, or an ssh connection hangs, the host gives up on it, ends it locally, and reports the done anyway. With all timers at zero after an `ABORT`, a missing done would leave the session unable to take any message.
+2. **The Gate runs after `RunOperational` returns,** with a context that `Stop` and `KillOperational` cancel. A cancelled or rejected program is reported as done, and the person's no is told to the model. While it waits, the session's state is `approval`. A look the kernel asks for meanwhile is answered by the host without the model: no watchdog program runs, the look ends at once with `STOP`, and the next look is armed. The kernel's loop is never blocked.
+3. **A refusal is a program that did not run.** When a module's `Check` refuses a reply, the host gives it the problem as the program's output and reports `OperationalDone` at once. The model learns why in the next prompt. The request is never resent unchanged. Only operational replies are checked. A watchdog reply is always run, since its time is short and the kernel wants an answer.
+4. **Compaction can't loop.** `ContextFull` is false until a reply after `NewContext` reports its size, and the notes are cut to a budget. A failed compaction request is made smaller on each resend: the older half of what is left is dropped, but the first prompt and the most recent exchange stay ([KERNEL-NOTES.md](KERNEL-NOTES.md), section 6).
+5. **The defined stop.** A guard stops a session like the person's Stop: a note says why, then `ABORT`. Messages already waiting go to the model after it. Messages that went with failed requests were dropped with them, so the session goes idle, and a new message from the person clears the counters. The promise assumes a model that answers in the end. With a model that never does, the session stops and says so, and it never waits without end.
+6. **The clock is wall-clock milliseconds since 1970,** recorded with each event, and it never goes back. A restored timer is therefore still right.
+7. **The person's message is never lost to a dropped reply.** A message counts as waiting until a reply that answers it has come. If the kernel drops that reply, it counts as waiting again.
+
+## 4. Modules
+
+Each module has a tiny example host under `examples/<module>/`. The example uses that module and nothing else besides `host`, `shell`, and `backend`'s fake model. Widgets are plain custom elements. Every widget imports `client.js` from `web` for fetch and the event stream, and `bittle.css` for the colours and the table look; that is the one shared dependency. A widget's server side is its module's `http.Handler`, which the application mounts behind `guard`.
+
+| Module | Imports, and why | Budget |
+|---|---|---|
+| `shell` | host: it is a `Runner` | 650 Go + 330 bash |
+| `backend` | host: it is a `Model` | 800 |
+| `messaging` | host | 200 |
+| `history` | host | 500 + 150 JS |
+| `tunnel` | host, for its commands; guard, for its host and origin checks on its own ports | 500 + 120 JS |
+| `secret` | nothing | 350 + 120 JS |
+| `frame` | nothing | 80 JS |
+| `approve` | host: it is a `Gate` | 150 + 100 JS |
+| `settings` | host: it supplies `Spec` | 350 + 140 JS |
+| `connections` | host; backend, because a login becomes the headers its HTTP adapter sends | 550 + 200 JS |
+| `web` | host | 350 + 250 JS (client.js) |
+| `guard` | nothing | 120 |
+| `cli` | nothing: it talks to `web` over HTTP | 200 |
+| `table` | client.js | 500 JS |
+| `chat` | client.js | 400 JS |
+| `term` | an application: host, shell, backend | 300 |
+
+**shell.** It runs a session's programs where its run context says: on this machine, over SSH, in a container, in WSL, or through a chain of those. Its far end is one ordinary bash process, `runner.sh`, which needs nothing installed. Prefix commands from a program travel back over the same connection, so they work at the far end too, and their answers stream back in chunks. The full output stays in a file there. The runner kills a program whose output passes a limit (100 GB by default) or whose disk falls below a floor (10 GB free); it checks the disk at the far end, every few seconds. Each program's process group is kept in a file, so a restart kills what is left. Programs start with a clean environment: no API key and no token of the person's door, only what the application names. Only the first SSH hop can ask for a password or a host key, through `SSH_ASKPASS`, which the application provides, usually from `secret`. A later hop needs a key or an agent. `shell.Local()` is the runner with no hops.
+
+**backend.** Model adapters that satisfy `host.Model`: an OpenAI-style chat-completions endpoint over HTTP, and a scripted fake for tests and examples. An adapter gives up on a reply that stops arriving (its silence limit). A key comes from the environment or from a file the application names, and is never written down.
+
+**messaging** (a). This is talk with a chat window, which the kernel does not have. Its prompt fragment tells the model that every reply opens with the start call, `bittle start LEVEL "message"`, which carries the message for the person. Its `Check` reads the start call from the reply's first line and refuses a reply without it. The one exception is a reply that is only `bittle done` or `bittle blocked`, so a finished agent is not refused. Its `Started` hook records the message in the session's `messages` list, and that append is the event a UI follows. It also turns `LEVEL` (1 to 4) into a watchdog time through `SetWatchdog`. In bash the start call does nothing: messaging tells `shell` to make `start` a no-op word. `bittle chat TEXT` adds a message from the middle of a program. `bittle blocked TEXT` ends with a question, as `done` does, and `done`'s TEXT becomes the last message. An application turns it on with `host.Options{Modules: []host.Module{messaging.Module()}}`.
+
+**history** (b). The whole session as plain text, before compactions too, read through trak and nothing else. Inside a program the model runs `bittle history KIND [flags]`. The kinds are `user`, `agent`, `scripts`, `outputs`, `watchdog`, `compactions` and `all`. Each item is one line, `TURN TIME KIND text…`, ready for grep. The flags:
+
+- `--full` prints the whole text of each item;
+- `--range A:B`, or `--last N`, picks the turns;
+- `--session N` reads another session;
+- `--grep TEXT` filters the items.
+
+`outputs` prints the head and tail that the record keeps, and the file's path, which the program can read itself. Output streams to the program as it is read, so 10,000 turns cost no more memory than one. The prompt fragment says the tool exists, and tells the model to use it to recheck the user's own words, above all after a compaction. The same views are HTTP endpoints, in pages, with `?after=` to follow live and `?q=` to search; the chat widget and the table read them. It is judged by these targets, on a 10,000-turn session in a large file, from a fresh process: the last 50 items in under 10 ms, any page of 100 in under 10 ms, and all of one kind, one line per item, in under a second.
+
+**tunnel** (c). It opens and keeps SSH tunnels to a host, lists them, checks their health and closes them, and brings one back when it drops. `ssh -L` forwards to a unix socket in a folder only this user can open, never to a TCP port. A proxied tunnel reverse-proxies a web UI or dashboard at the far end, websockets included, from its own origin.
+
+- **Its own host name, not only its own port.** Cookies ignore ports, so each tunnel is served as `t-RANDOM.localhost` on its own loopback port. Its cookies are host-only, so neither the application's nor another tunnel's reach it.
+- **A token.** An unguessable one, given once, in a link to its login path. That path sets the cookie and redirects to a clean URL, and no query string is ever logged or passed on.
+- **Checks on every request.** The proxy checks the Host header on every request, and the exact Origin on websocket upgrades and anything but GET. It strips every cookie and header that is not the tunnel's own, and sends `Referrer-Policy: no-referrer`.
+
+An agent uses it as `bittle tunnel open|list|check|close`, and a person through its handler and widget. A tunnel the agent asks for, to a host the person has not named, waits until the person says yes in the widget. The widget shows the target from the module's own data. SSH logins go through the askpass environment that the application passes in, which is how it works with `secret` without importing it.
+
+**secret** (e). Lets a person type a password, a passphrase or a one-time code for SSH, built from the existing askpass code. ssh runs the host's own binary as its `SSH_ASKPASS`, with `SSH_ASKPASS_REQUIRE=force`. The binary asks the module over a unix socket, mode 0600 in a 0700 folder. It sends a one-time token that the module issued for that one ssh process, and the token is void after its first use. The module shows the question in its widget, with the target it knows (user, host, port, which hop), and marks the prompt text as written by the remote side. The answer goes back on that socket only. The value never goes to:
+
+- the model, trak, logs or events;
+- error text, or ssh's captured stderr;
+- a command line or the environment;
+- disk.
+
+Nothing is remembered: a reconnect asks again, which also avoids lockouts from replayed passwords. The agent learns only that the login worked or failed. Host keys are checked:
+
+- ssh gets `-o StrictHostKeyChecking=ask` and a known-hosts file the application names, so a user setting can't weaken them;
+- ssh's question about an unknown key goes to the person, with its fingerprint;
+- a changed key makes ssh fail. The module reads that failure, shows both fingerprints, and replaces the key in that file only when the person accepts. A reconnect that meets a changed key stops; it never prompts in a loop.
+
+Nothing is accepted silently. [SECURITY.md](SECURITY.md) says what this does not protect against.
+
+**frame** (d). A widget that shows a proxied page in a window inside the application. The page is untrusted. It comes from its tunnel's own origin, so `sandbox="allow-scripts allow-same-origin allow-forms"` is safe: the origin it keeps is the tunnel's, not the application's. It gets no top navigation and no popups that escape the sandbox. The application sends `frame-ancestors 'none'`, so a proxied page can't frame the application and trick clicks on approve or accept. The widget holds no logic beyond a title, reload and close.
+
+**approve.** Approval mode: a `Gate` that holds each program until a person approves it, edits it or rejects it, through its handler and widget. The decision is recorded in the session's `approvals` list.
+
+**settings.** Typed, named values kept in trak, in three scopes:
+
+- the defaults for new sessions;
+- each session's own;
+- the application's global ones.
+
+It supplies `host.Options.Spec`, built from those values with the `shell` and `backend` constructors that the application hands it: model, run context, limits and the rest. A change calls `Reconfigure`. Its widget is the settings editor.
+
+**connections.** Named model connections, each with a state: ready, needs login, failing. It also holds login methods, which turn what a person types into the headers the HTTP adapter sends. Sophie's header, password and token methods move here (principle 3). A credential is held in memory only.
+
+**web.** The HTTP face of a host:
+
+- the sessions list as table pages, with each session's name, state, folder and hidden flag, kept in its own lists;
+- start, send, stop, rename, hide and move;
+- the event stream, from `Host.Subscribe`;
+- `client.js`, `bittle.css` and the status widget.
+
+`web.Options.Spec` comes from `settings`. It decides nothing about who may reach it.
+
+**guard.** Who may reach an application's HTTP: a token always, on loopback too, since the agent's own programs can reach loopback. It also checks the Host and the exact Origin against DNS rebinding, and sends `frame-ancestors 'none'`. Sophie's guard moves here (principle 3).
+
+**cli.** The `bittle` command line as a client of a running `web`: start, send, list, show and stop. Sophie uses it for its own command line. It finds the server and its token in a file only this user can read.
+
+**table** (f). The standard table: sortable, scrollable, responsive and virtualised, with the same look everywhere. It reads pages from any endpoint that answers `?offset=&limit=&sort=&q=` with `{total, rows}`. The page holds a bounded number of rows.
+
+**chat** (g). The chat view, virtualised: a bounded DOM, with pages of history fetched ahead from `history`'s endpoints. It shows the person's and the agent's messages, or every kind when the full log is asked for. It is judged by one measure: at 10,000 interactions, opening the session, scrolling back and jumping anywhere are each immediate, in under 100 ms in headless Chromium on this machine.
+
+**term.** The minimal terminal harness, an application built from `host`, `shell` and `backend`. It reads lines, sends them as messages, prints the stream, and switches between sessions. It is mainly for trying real models.
+
+The `bittle` command, in `cmd/bittle`, is an application like Sophie. `bittle term` runs `term`. `bittle serve` runs `web`, `guard`, `messaging`, `history`, `settings`, `connections`, `approve`, `secret`, `table` and `chat`. `bittle askpass` is `secret`'s helper.
+
+## 5. Tests
+
+Few, quick, and aimed at real risk. The owner prefers reasoning through the code, and reviews by fresh readers, to long contrived tests. These are kept:
+
+- the kernel's exhaustive state check (`kernel/explore_test.go`);
+- crash recovery in `host`: kill the process at each point, open again, and check that nothing is lost and no program survives;
+- secret leakage: a known password goes through `secret` into a real ssh login. Then trak, the logs, the events, the environment, ssh's stderr and the disk are searched for it;
+- the tunnel's isolation: a proxied page tries to reach the application, its cookies and another tunnel, in headless Chromium;
+- `history` and the chat widget at 10,000 turns, timed against the targets above;
+- each example host builds and runs once.
+
+The scenario rig and its scenarios go (section 6). What they checked is the host's, and the host has these tests.
+
+## 6. Deleted, and lines before and after
+
+| Before | Lines | After |
+|---|---|---|
+| kernel/kernel.go, machine.go | 417 | kernel: 417, unchanged |
+| kernel/ minimal harness: harness, session, runtime, store, model, terminal | 1,938 | the host, built from its design, and `term` |
+| engine loop: drive, loop, execute, session, compact, prompts | 2,139 | host |
+| engine.go, schema.go, commands.go | 1,628 | host, web, cli |
+| backends.go | 423 | connections |
+| ask.go | 249 | secret |
+| settings.go | 249 | settings |
+| view.go, index.go, timeline.go, search.go | 1,079 | history and web's sessions page; the rest deleted |
+| task.go | 229 | deleted |
+| backend/ | 926 | backend 800; replay.go deleted |
+| internal/shell | 545 | shell 650 |
+| internal/store, clock | 183 | deleted: trak's structs and bool, and the host's clock |
+| web/, cli/, cmd/ | 590 | web, cli, the `bittle` command |
+| rig/ (scenario, generate) | 572 | deleted |
+| **Go total** | **11,167** | **about 7,600**, with five new modules |
+| JS and CSS | 2,532 | about 2,600, with three new widgets |
+
+**Deleted, and why:**
+
+- **The second host.** The engine and the minimal harness each ran the kernel their own way. Now one host does.
+- **Tasks and audits** (`task.go`, the Tasks views). No application uses them, and an audit is a second session that an application can start itself.
+- **Parent and child sessions, and notifying another session.** Sophie's notify-when-idle needs only the idle event. The session tree becomes the sessions table, with folders as a column and a filter.
+- **The time-travel bar** (`warp.js`, `Moment`, the `v` parameter on every endpoint). trak's own viewer does this better.
+- **The timing strip** (`timing.js`, `timeline.go`) and **the session tree** (`tree.js`). The table, the chat and the status widget replace them.
+- **`panels.js`.** Its ask panel moves to `secret` and its approval panel to `approve`.
+- **The index cache.** trak reads one session's pages directly now.
+- **The replay backend, the pace setting, the scenario rig and the generator.**
+- **The session document compaction.** The kernel's notes replace it.
+- **The start call in the core.** It is part of messaging now.
+- **Remembered SSH passwords.**
+- **`internal/store` and `clock`.**
+- **`cmd/bittle-min`.** It is `bittle term` now.
+
+A feature brought back needs a module here first.
+
+## 7. Security stance
+
+- Everything listens on loopback. The person's door always needs `guard`'s token.
+- Each tunnel has its own host name, port and token, and forwards over a private unix socket.
+- A secret goes from the person's keyboard to the waiting ssh process and nowhere else.
+- `secret`, `frame` and `tunnel` each get a hostile review by a fresh reader.
+
+[SECURITY.md](SECURITY.md) says what they do not protect against, at least:
+
+- **A process of the same user.** That includes the agent's own programs on a local run context. Such a process can read memory, ptrace ssh, read the browser's storage, or wait for the person to type into a prompt it caused.
+- **Prompt text from the remote side.** A hostile sshd can ask for anything. The widget shows the real target, but the person still decides.
+- **The person typing a secret into the chat** or into a proxied page instead of the widget.
+- **Swap and core dumps,** which can hold a secret that passed through memory.
+- **Other local users** reaching a loopback port. Each is still guarded by a token.
+- **A browser that doesn't resolve `*.localhost` to loopback,** where a tunnel's origin falls back to a port only, with weaker isolation.
+- **A remote host that is already compromised.**
+
+## 8. Order of work
+
+1. This document, attacked by two independent readers, then pushed.
+2. trak at plateau-1, 4aef3e3 or later. Done in `66fe32d`.
+3. `host`, built from the minimal harness on `kernel.Machine`, with `shell` and `backend` adapted to it, then `term`. The old engine stays until step 5.
+4. In parallel, one worktree each: `messaging`, `history`, `tunnel`, `secret` with `frame`, `table`, `chat`, then `approve`, `settings`, `connections`, `web`, `guard` and `cli`.
+5. The old engine deleted. Sophie is told the commit as each module lands.
+6. The security reviews, the line counts, and STATUS.md.

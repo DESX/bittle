@@ -46,7 +46,7 @@ It guarantees three things, if the host keeps the [contract](docs/KERNEL.md):
 2. **No job runs past the watchdog maximum without the model looking.** The job goes on during the look.
 3. **Nothing in a watchdog context outlives its timeout.** For a program that is its running time. For a model reply it is the time without a new piece, not the total length.
 
-A test goes through every state the kernel can reach with small timer values, 64,504 of them. It found one gap in the contract, which the host has to close. [The notes](docs/KERNEL_NOTES.md) describe it.
+A test goes through every state the kernel can reach with small timer values, 64,504 of them. It found one gap in the contract, which the host has to close. [The notes](docs/KERNEL-NOTES.md) describe it.
 
 ## trak and Sophie
 

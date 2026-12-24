@@ -531,7 +531,7 @@ func (d *drive) KillWatchdog() {
 }
 
 // InboxEmpty holds a message as waiting until a script has answered it: the
-// kernel can drop an inference that carried one (KERNEL_NOTES.md, 1). After a
+// kernel can drop an inference that carried one (KERNEL-NOTES.md, 1). After a
 // stop, what came before it waits for the next message.
 func (d *drive) InboxEmpty() bool {
 	if d.aborted {

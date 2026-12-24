@@ -279,7 +279,7 @@ func (s *session) kill_operational() { s.job.kill() }
 func (s *session) kill_watchdog()    { s.dog.kill() }
 
 // inbox_empty counts a message as waiting until a program answered it. The
-// kernel can drop an inference that carried one; see docs/KERNEL_NOTES.md.
+// kernel can drop an inference that carried one; see docs/KERNEL-NOTES.md.
 func (s *session) inbox_empty() bool { return len(s.inbox) == 0 && !s.waiting }
 
 func (s *session) context_full() bool { return s.h.limit > 0 && s.tokens >= s.h.limit }

@@ -26,7 +26,7 @@ Three things follow and are easy to miss:
 * A kill can come twice for the same thing, and can cross with an ordinary end. The host still reports one end.
 * `idle` can be called on a session that is already idle.
 
-What running it showed about this contract, including one gap in (c), is in [KERNEL_NOTES.md](KERNEL_NOTES.md).
+What running it showed about this contract, including one gap in (c), is in [KERNEL-NOTES.md](KERNEL-NOTES.md).
 
 ## Events
 

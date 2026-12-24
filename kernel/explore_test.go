@@ -336,7 +336,7 @@ func abort_ends(m mode, w world, bad func(what, by string)) {
 }
 
 func TestExplore(t *testing.T) {
-	// Findings that docs/KERNEL_NOTES.md describes. Anything else fails.
+	// Findings that docs/KERNEL-NOTES.md describes. Anything else fails.
 	known := map[string]map[string]bool{
 		"contract as written":        {"job runs with no timer, only a kill is out": true, "idle with a message unanswered": true},
 		"inbox answers both ways":    {"job runs with no timer, only a kill is out": true},
@@ -366,7 +366,7 @@ func TestExplore(t *testing.T) {
 		}
 		for what := range known[m.name] {
 			if r.count[what] == 0 {
-				t.Errorf("%s: no longer found: %s; correct docs/KERNEL_NOTES.md", m.name, what)
+				t.Errorf("%s: no longer found: %s; correct docs/KERNEL-NOTES.md", m.name, what)
 			}
 		}
 	}

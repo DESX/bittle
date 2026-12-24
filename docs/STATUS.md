@@ -26,7 +26,7 @@ The older engine and widgets were not changed for this; their status is in [STAT
 * **No job without a timer and nothing else in flight:** false to the letter. In 1,056 states the job was killed and its end is owed by the contract. In no other state.
 * **Counterexample, found with an extra check:** a user's message can be lost, in 96 states. The harness works around it.
 
-The traces are in [KERNEL_NOTES.md](KERNEL_NOTES.md).
+The traces are in [KERNEL-NOTES.md](KERNEL-NOTES.md).
 
 **The hypothesis:** this text can be the production kernel, if the host contract gets the one addition below. Every scenario ran on it unchanged.
 
