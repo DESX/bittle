@@ -108,11 +108,17 @@ Where the plan was silent, the simplest thing that fits. Each can be changed.
 
 ## secret
 
-* Over budget: about 600 Go lines with comments (500 without), against 350. ask.go's 249 had no host-key replacement (`AskReplaceKey`, `ChangedKey`, `SSHOptions`: 113), no peer check (61) and no HTTP side (75); what is left is ask.go's job with the fixes. Nothing seemed worth cutting.
-* A token serves one secret question, and before it at most one host-key question, since ssh asks about an unknown key and then for the password in one process. So a login that asks two secrets (a password, then a code) fails; `SSHOptions` sets `NumberOfPasswordPrompts=1` to match. A refusal, a cancel, a timeout (5 minutes) or `done` voids the token.
-* The answer is the raw body of `POST /answer?id=`, not JSON, so it lands in one byte slice that is zeroed after use. A POST needs `X-Bittle: 1`.
-* The widget imports nothing and asks for the list every second; web's new `client.js` doesn't exist yet. A page can call its `load()` on the events of `Options.Events`.
+* Over budget: about 690 Go lines with comments (570 without), against 350. ask.go's 249 had no host-key replacement (`AskReplaceKey`, `ChangedKey`, `SSHOptions`: 126), no peer check (76) and no HTTP side (77); the hostile review added the question's classification, token life and the inner-hop check. Nothing seemed worth cutting.
+* A token serves one secret question, and before it at most one host-key question, since ssh asks about an unknown key and then for the password in one process. So a login that asks two secrets (a password, then a code) fails; `SSHOptions` sets `NumberOfPasswordPrompts=1` to match. A refusal, a cancel, a timeout (5 minutes), `done`, or `TokenLife` (1 minute) without a question voids the token. The life counts from `Env` and again from the end of each question, so a person who takes long over a host key is not cut off, and a token left in a tunnel's ssh dies soon after the login.
+* `done` stays the one way to void a token; it may be called as soon as the login is known to work, not only when ssh ends. No separate `Authenticated` call.
+* The kind of a question comes from ssh's exact text for an unknown host key, matched in full and only as the first question; anything else that says yes/no is refused, not shown as a secret question. The match is tied to OpenSSH's wording; a future wording change makes host-key questions refused (logins fail), never mistaken.
+* `SSHOptions` takes the target, to pin `HostKeyAlias` to the target's own known-hosts name: `HostKeyAlias=none` is not a reset, ssh uses "none" as the name. No `-F` of the module's own: the user's config is wanted for keys and proxies, and the pinned options win over it.
+* Only the first hop asks, told apart by process names in `/proc` (an ssh between the askpass's ssh and the application). ssh makes itself non-dumpable, so `/proc/PID/exe` can't be read; the name in `stat` can. A same-user process can fake the name, but such a process is not defended against anyway.
+* The askpass's call ends with a newline that can arrive after the decoder has read the call; the watcher of the connection reads to its end and ignores white space, rather than ending the question on the first byte.
+* The answer is the raw body of `POST /answer?id=`, not JSON, so it lands in one byte slice that is zeroed after use. A POST needs `X-Bittle: 1`. Each endpoint answers only its kind of question.
+* The widget imports nothing and asks for the list every second; web's new `client.js` doesn't exist yet. A page can call its `load()` on the events of `Options.Events`. It focuses a new password box only when nothing else on the page has the focus.
 * `AskReplaceKey` removes ssh-keygen's `known_hosts.old`, which holds the old key.
+* The tests set `TMPDIR` to a folder of their own and search only their own folders, file by file in pieces, for the secret. An earlier version read all of the system's temporary folder into memory.
 
 ## tunnel
 
