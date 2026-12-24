@@ -1,5 +1,5 @@
 // Command tunnel is the tunnel module's example host: a page with the
-// tunnels widget, on loopback, behind a token. Run it from the repository's
+// tunnels widget, on loopback, behind bittle's guard. Run it from the repository's
 // root, since it serves web/widgets/client.js from there:
 //
 //	go run ./examples/tunnel -known-hosts ~/.ssh/known_hosts [-open me@box:8080]
@@ -9,9 +9,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"crypto/subtle"
-	"encoding/hex"
 	"flag"
 	"fmt"
 	"io"
@@ -22,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/desx/bittle/frame"
+	"github.com/desx/bittle/guard"
 	"github.com/desx/bittle/tunnel"
 )
 
@@ -66,36 +64,14 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	token := make([]byte, 16)
-	rand.Read(token)
-	key := hex.EncodeToString(token)
-	fmt.Printf("open http://%s/?token=%s\n", ln.Addr(), key)
-	log.Fatal(http.Serve(ln, guard(key, ln.Addr().String(), ts, mux)))
-}
-
-// guard is a small stand-in for the guard module: a token in a cookie, the
-// Host, and the headers that keep tunnels' pages out of the application.
-func guard(key, host string, ts *tunnel.Tunnels, next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("token") == key {
-			http.SetCookie(w, &http.Cookie{Name: "guard", Value: key, HttpOnly: true, SameSite: http.SameSiteStrictMode})
-			http.Redirect(w, r, "/", http.StatusSeeOther)
-			return
-		}
-		c, err := r.Cookie("guard")
-		if r.Host != host || err != nil || subtle.ConstantTimeCompare([]byte(c.Value), []byte(key)) != 1 ||
-			r.Method != "GET" && r.Header.Get("Origin") != "http://"+host {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-		frames := "'none'"
-		if o := ts.Origins(); len(o) > 0 {
-			frames = strings.Join(o, " ")
-		}
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; frame-src "+frames)
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		next.ServeHTTP(w, r)
-	})
+	// The application's guard: a one-time login link, Host, Origin and
+	// Sec-Fetch-Site checks, and a CSP whose frame-src is the tunnels' origins.
+	g, err := guard.New(guard.Options{Addr: ln.Addr().String(), Frames: ts.Origins})
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println("open", g.URL())
+	log.Fatal(http.Serve(ln, g.Wrap(mux)))
 }
 
 // farEnd stands in for ssh: it serves a small page on the tunnel's socket.
