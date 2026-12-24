@@ -2,6 +2,14 @@
 
 Everything in the plan's sections 3, 4, 7 and 9 (with 9.1) is written and has now been run on Linux. 13 of the 14 scenarios pass; number 12 (a real SSH server) was not run. The last pass was made on the code as it is now, against trak's working tree, which had uncommitted changes at the time.
 
+## On the kernel (branch engine-kernel, 2026-12-24)
+
+The loop of a run, from a message to idle, is now `kernel/kernel.go`, through `kernel.Machine` (`drive.go`). What the engine had besides stays as it was: approval, start levels, checks, compaction, run contexts, tasks, audits, children, the record. The interface did not change. The kernel's time is milliseconds of engine time, so the scenarios' tiers below a second still work.
+
+* All 13 scenarios pass on it, also with Go's race detector, and a new one, 15: a stop in the middle of a script, a message while a check runs, a message while the reply to a look is made and the script ends meanwhile.
+* `kill -9` of the engine in the middle of a script: as before, no script is left and the session is idle, "interrupted: the engine was closed".
+* Different from before: a message while a check runs waits for the check's end (it used to as well, but now by the kernel's rule); a check reply that can't be run is asked for again, as before; four checks in a row past their limit end the looking until the next watchdog time, as before.
+
 ## Run and passed
 
 | What | How |

@@ -261,6 +261,7 @@ func (e *Engine) scriptCommand(c *caller, word string, args []string) (string, e
 			return "", errors.New("kill is for a check script, while the main script runs")
 		}
 		s.kill(main, "killed")
+		s.scriptSaid(false)
 		return "The main script is being killed.", nil
 	case "done", "blocked":
 		if strings.TrimSpace(text) == "" {
@@ -304,6 +305,7 @@ func (s *session) setResult(r *run, kind, text string) error {
 	r.result = &result{kind, text}
 	s.mu.Unlock()
 	_, err := s.e.w.Append(r.t.path+".result", map[string]any{"kind": kind, "text": text})
+	s.scriptSaid(true)
 	return err
 }
 

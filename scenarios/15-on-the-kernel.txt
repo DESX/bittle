@@ -1,0 +1,37 @@
+# The loop runs on the kernel (kernel/kernel.go). What it adds to the others:
+
+# A stop in the middle of a script ends it, and the session waits.
+new stopped
+send @sleep 30
+wait bash
+stop
+wait idle 10
+expect state idle
+send <<END
+After the stop.
+END
+wait idle 30
+expect text After the stop.
+
+# A message while a check runs is answered once the check is over.
+set watchdog.w1=1 watchdog.check=3
+new during
+send @check hang
+send @sleep 8
+wait watchdog
+send Are you still there?
+wait idle 60
+expect text While the script runs: Are you still there?
+expect timeout > 0
+
+# A message comes while the reply to a look is made, and the script ends
+# meanwhile: that reply is dropped, and the message is still answered.
+set watchdog.w1=1 watchdog.check=5
+new dropped
+send @delay 2s
+send @sleep 1.5
+wait watchdog
+send Did you see this?
+wait idle 60
+expect text Did you see this?
+expect state idle

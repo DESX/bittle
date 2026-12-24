@@ -48,7 +48,8 @@ type session struct {
 	conn     *shell.Conn
 	connKey  string
 	approval *approval
-	verdict  bool // an audit session has given it
+	drive    *drive // the run under way, if one is
+	verdict  bool   // an audit session has given it
 
 	state     string
 	detail    string
