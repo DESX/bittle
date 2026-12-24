@@ -49,12 +49,12 @@ The host:
 - replaces the conversation with the model's notes when the context is full, the kernel's own design;
 - records everything as it happens, and resumes from the record after a crash.
 
-It guards itself, and each guard ends in the defined stop of section 3.3:
+It keeps two guards, which the minimal harness already had. Each ends in the defined stop of section 3.3, and each is shown to the person:
 
 - a model that sends the same program again is warned the third time and stopped the fifth;
-- a reply past a size limit counts as failed;
-- after 5 failed requests in a row, the session stops;
-- after 5 replies in a row that a module refused, the session stops.
+- after 5 failed requests in a row, the session stops.
+
+The core stays small, dense and easy to trace. Once its basic settings are right, the kernel enforces the robust policy, whatever sits on top. Everything above it is there to make things nicer, or to carry messages. A choice that would add machinery for a rare edge is left out, and the limit is written down (section 3.4).
 
 The host gives a program these commands, under a prefix, `bittle` by default:
 
@@ -77,9 +77,10 @@ type Model interface {
 	Chat(ctx context.Context, r Request, part func(text string)) (Reply, error)
 }
 type Request struct {
-	Kind     string    // "operational", "watchdog", "compaction"
-	System   string    // the host's system prompt, then each module's Prompt
-	Messages []Message // the conversation, then the new prompt
+	Kind      string    // "operational", "watchdog", "compaction"
+	System    string    // the host's system prompt, then each module's Prompt
+	Messages  []Message // the conversation, then the new prompt
+	MaxTokens int       // a cap on the reply for weaker models; 0, the default: none
 }
 type Message struct{ Role, Text string }      // Role: "user" or "assistant"
 type Reply struct{ Text string; Tokens int } // Tokens: the size of the context, if the model says
@@ -190,10 +191,17 @@ A module adds its own lists through `Module.Session` and `Module.Root`. The sche
 1. **Every kill is followed by its done, within a bounded time.** That holds for the request, the job and the watchdog program, whatever the far end does. If a model ignores its context, or an ssh connection hangs, the host gives up on it, ends it locally, and reports the done anyway. With all timers at zero after an `ABORT`, a missing done would leave the session unable to take any message.
 2. **The Gate runs after `RunOperational` returns,** with a context that `Stop` and `KillOperational` cancel. A cancelled or rejected program is reported as done, and the person's no is told to the model. While it waits, the session's state is `approval`. A look the kernel asks for meanwhile is answered by the host without the model: no watchdog program runs, the look ends at once with `STOP`, and the next look is armed. The kernel's loop is never blocked.
 3. **A refusal is a program that did not run.** When a module's `Check` refuses a reply, the host gives it the problem as the program's output and reports `OperationalDone` at once. The model learns why in the next prompt. The request is never resent unchanged. Only operational replies are checked. A watchdog reply is always run, since its time is short and the kernel wants an answer.
-4. **Compaction can't loop.** `ContextFull` is false until a reply after `NewContext` reports its size, and the notes are cut to a budget. A failed compaction request is made smaller on each resend: the older half of what is left is dropped, but the first prompt and the most recent exchange stay ([KERNEL-NOTES.md](KERNEL-NOTES.md), section 6).
-5. **The defined stop.** A guard stops a session like the person's Stop: a note says why, then `ABORT`. Messages already waiting go to the model after it. Messages that went with failed requests were dropped with them, so the session goes idle, and a new message from the person clears the counters. The promise assumes a model that answers in the end. With a model that never does, the session stops and says so, and it never waits without end.
+4. **Compaction is the kernel's.** After `NewContext` the context size is zero until a reply reports it, so `ContextFull` can't ask for a second compaction at once. A message that comes during a compaction waits and goes in the next prompt. A compaction is never stopped for it.
+5. **The defined stop.** A guard stops a session like the person's Stop: a note says why, then `ABORT`. The stop is shown to the person. Messages already waiting go to the model after it. Messages that went with failed requests were dropped with them, so the session goes idle, and a new message from the person clears the counters.
 6. **The clock is wall-clock milliseconds since 1970,** recorded with each event, and it never goes back. A restored timer is therefore still right.
 7. **The person's message is never lost to a dropped reply.** A message counts as waiting until a reply that answers it has come. If the kernel drops that reply, it counts as waiting again.
+
+### 3.4 Limits, written down instead of built
+
+- **A model that never answers,** such as with a wrong key: the session stops after 5 failed requests in a row, shows why, and goes idle. A new message tries again.
+- **A compaction request that is itself too long** fails the same way, and the person sees the failure. The host does not shorten it. The remedy is a lower context limit, or a model with a larger window.
+- **A model that keeps writing replies that a module refuses** is told why each time, so it keeps getting new information, which is the kernel's promise. The host does not stop it. Stop does.
+- **Long replies.** There is no size limit on a reply, since models keep their replies short and the input is the real limit. `Request.MaxTokens` is the one optional cap, off by default.
 
 ## 4. Modules
 
