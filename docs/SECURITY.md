@@ -18,6 +18,20 @@ What Bittle's modules protect, and what they don't. The design is in [ARCHITECTU
 - **A browser that doesn't resolve `*.localhost` to loopback.**
 - **A remote host that is already compromised.**
 
+## guard
+
+Guard has had a hostile review (2026-12-24); its findings are fixed or listed here.
+
+**What it does.** Every request needs the token: in the cookie, set by a one-time login link, or as a bearer token. The Host must be the application's own address or a loopback name with its port, which stops DNS rebinding. A write or a websocket needs the exact own Origin, or the bearer token and no Origin (the cli). `Sec-Fetch-Site` other than `same-origin` or `none` is refused, so a tunnel's page on `a.localhost`, which is same-site, gets nothing. Every answer, refusals too, carries the CSP (`frame-ancestors 'none'`, `frame-src` only for the origins the application names), `X-Frame-Options: DENY`, `nosniff`, `no-referrer`, `no-store`, `Cross-Origin-Opener-Policy` and `Cross-Origin-Resource-Policy: same-origin`. Guard logs nothing.
+
+**Not protected against:**
+
+- **The token file, for the agent's own programs.** On a local run context a program of the agent runs as the person, so it can read the token file and act through the person's door. Guard can't tell them apart: only a run context of its own (another user, a container, a remote host) keeps the agent out. Applications should say so.
+- **A server of another local user on the same host name.** Browsers send a host's cookies to every port, so the person's browser sends the guard cookie, which is the token, to any server on `127.0.0.1` or `localhost` that the person opens. Serving the application on a name of its own, as tunnel does, would close this; it is not done yet.
+- **Browsers without `Sec-Fetch-Site`** (older ones). There, a same-site tunnel page could load the application's pages as images or scripts with the cookie; `Cross-Origin-Resource-Policy` blocks the answers in browsers that know it.
+- **Windows file modes.** The token file's mode means nothing on Windows; the folder's access list, normally the user's own profile, is what keeps it private. On Unix the cli refuses a token file that is not the user's own, private, regular file.
+- **A login link that is read before it is used**, such as from the terminal's scrollback. It is good until used or for 24 hours.
+
 ## secret
 
 Not yet reviewed by a fresh reader. What the code does, and what it doesn't:

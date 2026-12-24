@@ -98,9 +98,13 @@ Where the plan was silent, the simplest thing that fits. Each can be changed.
 
 ## guard
 
-* `guard` is 172 lines with comments (144 of code), past its 120: about 35 are the token file for the cli, which the cli reads itself as two lines, address and token, since it imports nothing.
-* `Sec-Fetch-Site: same-site` is refused like `cross-site`: a tunnel's page on `a.localhost` is same-site with `localhost` and would carry the Strict cookie. So the login link works when typed, pasted or opened by the application, not from a link on a web page.
-* The cookie is named after the port (`bittle_7717`), since browsers send a cookie to every port of a host.
+* Over budget: 221 lines of code (272 with comments) against 120. The one-time login links (about 45 lines with `LinkPath`), the full header set, the checks of `Options` and the private token file came from its hostile review; the token file for the cli is another 35.
+* The login link carries a one-time code, never the token: a link left in a browser's history, autocomplete or a synced profile is worth nothing once used, and an unused one ends after `LinkLife` (24 hours). At most 64 unused links are kept. The cookie and the bearer token are the token itself, so the cli and a browser that is already in need no code.
+* `LinkPath` gives a new link to a POST with the bearer token, so a cli can let the person into a new browser without a restart.
+* `Sec-Fetch-Site: same-site` is refused like `cross-site`: a tunnel's page on `a.localhost` is same-site with `localhost` and would carry the Strict cookie. The one exception is the login link opened as a top-level navigation, from a page anywhere: it spends a code and sets the cookie, and nothing else.
+* The cookie is named after the port (`bittle_7717`), and every cookie of that name is tried, since browsers send a host's cookies to all its ports and a page on another port can set one that comes first.
+* `Cache-Control: no-store` is the default for every answer; a handler can set its own for what may be cached.
+* A token given in `Options` needs at least 22 letters and digits (128 bits as base62), so it fits a cookie unchanged.
 
 ## secret
 
@@ -114,8 +118,7 @@ Where the plan was silent, the simplest thing that fits. Each can be changed.
 
 * Over its budget: about 610 lines of Go without comments or blank lines, 720 with them, against 500. The rest of the contract made it so: one-time login codes, the far end's own cookies tracked by name, the `Sec-Fetch-Site` check, and the cookie rewrite that frames need. Trimming further would cut a check or readability.
 * Cookies are `SameSite=None; Secure`, not Strict: in Chromium a Strict or Lax cookie is neither set nor sent in the application's frame, which is another site (SECURITY.md).
-* It does not import `guard` yet: its Host and Origin checks are its own, a few lines, until guard exists.
-* `module.go`, the host adapter, is behind the build tag `bittle_host` until `host` is in the tree.
+* Its Host and Origin checks are its own, a few lines: guard's are written for one application on one address, and tunnel's are for many origins at once.
 
 ## The table widget (`widgets/table.js`)
 

@@ -8,6 +8,17 @@
 
 const SANDBOX = 'allow-scripts allow-same-origin allow-forms';
 
+// safe passes only an http(s) page of another origin. The frame keeps its
+// origin (allow-same-origin), so the application's own origin, or a
+// javascript: URL, would run with the application's rights.
+function safe(src) {
+  try {
+    const u = new URL(src, location.href);
+    if ((u.protocol === 'http:' || u.protocol === 'https:') && u.origin !== location.origin) return u.href;
+  } catch { /* not a URL */ }
+  return 'about:blank';
+}
+
 class BittleFrame extends HTMLElement {
   static observedAttributes = ['src', 'title'];
 
@@ -43,13 +54,13 @@ class BittleFrame extends HTMLElement {
     const title = this.getAttribute('title') || '';
     this.label.textContent = title;
     this.frame.title = title;
-    const src = this.getAttribute('src') || 'about:blank';
+    const src = safe(this.getAttribute('src'));
     if (this.frame.getAttribute('src') !== src) this.frame.setAttribute('src', src);
   }
 
   reload() {
     // A cross-origin frame can't be told to reload; setting src again can.
-    const to = this.getAttribute('home') || this.getAttribute('src') || 'about:blank';
+    const to = safe(this.getAttribute('home') || this.getAttribute('src'));
     this.frame.setAttribute('src', 'about:blank');
     requestAnimationFrame(() => this.frame.setAttribute('src', to));
   }

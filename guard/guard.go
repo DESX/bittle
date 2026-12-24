@@ -1,13 +1,22 @@
-// Package guard decides who may reach an application's HTTP: the person with
-// the token, through the application's own host name and origin. A token is
-// needed on loopback too, since the agent's own programs can reach loopback.
+// Package guard decides who may reach an application's HTTP: the person, and
+// only through the application's own host name and origin.
+//
+// The person proves it with the token: in a cookie, which the browser gets by
+// opening a one-time login link, or as a bearer token, which the cli reads from
+// the token file. A token is needed on loopback too, since the agent's own
+// programs can reach loopback. Guard also refuses foreign Host names (DNS
+// rebinding), foreign or missing origins on writes, and cross-site requests,
+// and it sets the security headers on every answer, refusals included.
+//
 // Guard logs nothing, so neither the token nor a query string is written down.
+// What it does not protect against is in docs/SECURITY.md.
 package guard
 
 import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -15,49 +24,105 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 )
 
-// LoginPath takes the token from the query, sets the cookie and sends the
-// browser on to "/", so the token leaves the address bar.
-const LoginPath = "/_bittle/login"
+const (
+	// LoginPath takes a one-time code from a login link, sets the cookie and
+	// sends the browser on to "/", so the code leaves the address bar.
+	LoginPath = "/_bittle/login"
+	// LinkPath answers a POST that carries the bearer token with a new login
+	// link, so a cli can let the person into a browser again.
+	LinkPath = "/_bittle/link"
+	// LinkLife is how long an unused login link stays good.
+	LinkLife = 24 * time.Hour
+	maxLinks = 64 // unused links kept; the oldest goes first
+)
 
 type Options struct {
-	Token  string          // empty: a new random 128-bit token; else letters and digits
-	Addr   string          // the listen address, host:port, as the browser reaches it
+	Token  string          // empty: a new random 128-bit token; else at least 22 letters and digits
+	Addr   string          // host:port as the browser reaches it, such as 127.0.0.1:7717
 	Frames func() []string // origins a page may frame, usually tunnel's list; nil: none
-	CSP    string          // more CSP directives, appended as they are
+	CSP    string          // more CSP directives, appended; they can't loosen guard's own
 }
 
 type Guard struct {
 	token, addr, cookie, csp string
 	hosts                    map[string]bool
 	frames                   func() []string
+
+	mu    sync.Mutex
+	links map[string]time.Time // one-time login codes and when they end
 }
 
 func New(o Options) (*Guard, error) {
-	_, port, err := net.SplitHostPort(o.Addr)
-	if err != nil {
-		return nil, fmt.Errorf("guard: listen address: %w", err)
+	host, port, err := net.SplitHostPort(o.Addr)
+	if err != nil || host == "" || port == "" {
+		return nil, fmt.Errorf("guard: listen address %q: want host:port", o.Addr)
 	}
 	if o.Token == "" {
-		b := make([]byte, 16)
-		if _, err := rand.Read(b); err != nil {
-			return nil, err
-		}
-		o.Token = hex.EncodeToString(b)
+		o.Token = random()
+	} else if len(o.Token) < 22 || strings.Trim(o.Token, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != "" {
+		return nil, errors.New("guard: a token needs at least 22 letters and digits")
 	}
 	// Cookies are not kept apart by port, so the name carries it.
 	g := &Guard{token: o.Token, addr: o.Addr, cookie: "bittle_" + port, csp: o.CSP, frames: o.Frames,
-		hosts: map[string]bool{strings.ToLower(o.Addr): true}}
-	for _, h := range []string{"localhost", "127.0.0.1", "::1"} {
-		g.hosts[net.JoinHostPort(h, port)] = true
+		hosts: map[string]bool{}, links: map[string]time.Time{}}
+	for _, h := range []string{host, "localhost", "127.0.0.1", "::1"} {
+		g.hosts[strings.ToLower(net.JoinHostPort(h, port))] = true
+		if port == "80" { // a browser leaves out the default port
+			bare := h
+			if strings.Contains(h, ":") {
+				bare = "[" + h + "]"
+			}
+			g.hosts[strings.ToLower(bare)] = true
+		}
 	}
 	return g, nil
 }
 
-// URL is the person's login link, to print or open in a browser.
+func random() string {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		panic(err) // crypto/rand does not fail on supported systems
+	}
+	return hex.EncodeToString(b)
+}
+
+// URL is a new login link for the person, to print or to open in a browser.
+// It works once, within LinkLife, so a copy left in a browser's history is
+// worth nothing.
 func (g *Guard) URL() string {
-	return "http://" + g.addr + LoginPath + "?token=" + url.QueryEscape(g.token)
+	code := random()
+	now := time.Now()
+	g.mu.Lock()
+	for c, end := range g.links {
+		if now.After(end) {
+			delete(g.links, c)
+		}
+	}
+	for len(g.links) >= maxLinks {
+		var oldest string
+		for c, end := range g.links {
+			if oldest == "" || end.Before(g.links[oldest]) {
+				oldest = c
+			}
+		}
+		delete(g.links, oldest)
+	}
+	g.links[code] = now.Add(LinkLife)
+	g.mu.Unlock()
+	return "http://" + g.addr + LoginPath + "?code=" + code
+}
+
+// use spends a login code; it is true if the code was good.
+func (g *Guard) use(code string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	end, ok := g.links[code]
+	delete(g.links, code)
+	return ok && code != "" && time.Now().Before(end)
 }
 
 func (g *Guard) Wrap(next http.Handler) http.Handler {
@@ -68,8 +133,11 @@ func (g *Guard) Wrap(next http.Handler) http.Handler {
 			http.Error(w, "unknown host", http.StatusForbidden)
 			return
 		}
+		login := r.URL.Path == LoginPath && r.Method == http.MethodGet
 		// Same-site is refused too: a tunnel's page on a.localhost is same-site.
-		if s := r.Header.Get("Sec-Fetch-Site"); s != "" && s != "same-origin" && s != "none" {
+		// Only the login link may be followed from elsewhere, as a navigation.
+		if s := r.Header.Get("Sec-Fetch-Site"); s != "" && s != "same-origin" && s != "none" &&
+			!(login && r.Header.Get("Sec-Fetch-Mode") == "navigate") {
 			http.Error(w, "cross-site request refused", http.StatusForbidden)
 			return
 		}
@@ -86,23 +154,42 @@ func (g *Guard) Wrap(next http.Handler) http.Handler {
 			http.Error(w, "cross-origin request refused", http.StatusForbidden)
 			return
 		}
-		if r.URL.Path == LoginPath && r.Method == http.MethodGet {
-			if !g.match(r.URL.Query().Get("token")) {
-				http.Error(w, "wrong token", http.StatusUnauthorized)
+		if login {
+			if !g.use(r.URL.Query().Get("code")) {
+				http.Error(w, "this login link is used up or wrong; ask the application for a new one", http.StatusUnauthorized)
 				return
 			}
 			// Host-only (no Domain), so a.localhost never gets it.
 			http.SetCookie(w, &http.Cookie{Name: g.cookie, Value: g.token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
-			w.Header().Set("Cache-Control", "no-store")
 			http.Redirect(w, r, "/", http.StatusSeeOther)
 			return
 		}
-		if c, err := r.Cookie(g.cookie); !bearer && (err != nil || !g.match(c.Value)) {
-			http.Error(w, "open the login link the application printed", http.StatusUnauthorized)
+		if !bearer && !g.cookieMatches(r) {
+			http.Error(w, "open a login link from the application", http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path == LinkPath {
+			if r.Method != http.MethodPost || !bearer {
+				http.Error(w, "a new login link needs a POST with the bearer token", http.StatusMethodNotAllowed)
+				return
+			}
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			fmt.Fprintln(w, g.URL())
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// cookieMatches looks at every cookie of guard's name, since a page on another
+// port of the same host can set one that comes first.
+func (g *Guard) cookieMatches(r *http.Request) bool {
+	for _, c := range r.Cookies() {
+		if c.Name == g.cookie && g.match(c.Value) {
+			return true
+		}
+	}
+	return false
 }
 
 func (g *Guard) match(t string) bool {
@@ -113,9 +200,11 @@ func (g *Guard) headers(h http.Header) {
 	frames := []string{}
 	if g.frames != nil {
 		for _, o := range g.frames() {
-			// Only a bare origin, so nothing can end the directive early.
+			// Only a bare origin with a plain host, so nothing can end the
+			// directive early or widen it.
 			u, err := url.Parse(o)
-			if err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Scheme+"://"+u.Host == o && !strings.ContainsAny(o, " ;,'\"") {
+			if err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Scheme+"://"+u.Host == o &&
+				u.Hostname() != "" && !strings.ContainsAny(o, " ;,'\"*") {
 				frames = append(frames, o)
 			}
 		}
@@ -132,10 +221,14 @@ func (g *Guard) headers(h http.Header) {
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Cross-Origin-Opener-Policy", "same-origin")
+	h.Set("Cross-Origin-Resource-Policy", "same-origin")
+	h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), usb=(), serial=(), payment=()")
+	h.Set("Cache-Control", "no-store") // a handler may allow caching for its own answers
 }
 
-// TokenFile writes the address and the token to path, one per line, readable
-// by this user only, for the cli. The file is replaced whole.
+// TokenFile writes the address and the token to path, one per line, for the
+// cli. The file is readable by this user only and replaced whole.
 func (g *Guard) TokenFile(path string) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -146,11 +239,14 @@ func (g *Guard) TokenFile(path string) error {
 		return err
 	}
 	_, err = f.WriteString(g.addr + "\n" + g.token + "\n")
+	if err == nil {
+		err = f.Sync()
+	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
 	if err == nil {
-		err = os.Rename(f.Name(), path)
+		err = os.Rename(f.Name(), path) // replaces a link at path; never follows it
 	}
 	if err != nil {
 		os.Remove(f.Name())
@@ -158,8 +254,12 @@ func (g *Guard) TokenFile(path string) error {
 	return err
 }
 
-// ReadTokenFile reads back what TokenFile wrote.
+// ReadTokenFile reads back what TokenFile wrote. On Unix it refuses a file
+// that another user owns or that others may read.
 func ReadTokenFile(path string) (addr, token string, err error) {
+	if err := private(path); err != nil {
+		return "", "", err
+	}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return "", "", err
