@@ -59,6 +59,10 @@ const (
 	killWait    = 5 * time.Second
 	dialTimeout = 2 * time.Minute
 	lostWhy     = "lost: the connection to the run context was lost"
+	// With an askpass every dial may ask the person, so a dial after a
+	// failed one waits, from 2 s doubling to a minute, and after maxFails
+	// failures in a row that got past the connect, none is tried again.
+	maxFails = 5
 )
 
 // Local runs programs on this machine.
@@ -101,6 +105,10 @@ type runner struct {
 	stop chan struct{} // closed by Close, which also ends a dial
 	mu   sync.Mutex
 	conn *conn
+
+	fails  int       // dials in a row that failed after the connect (under dial)
+	failed int       // dials in a row that failed at all
+	next   time.Time // no dial before this
 }
 
 var errClosed = errors.New("the runner is closed")
@@ -126,8 +134,24 @@ func (r *runner) Run(n int, program string, env []string) (host.Job, error) {
 		return nil, errClosed
 	}
 	if c == nil || !c.alive() {
+		asks := LocalSSH(r.o.Hops) > 0 && r.o.SSHEnv != nil
+		if asks && r.fails >= maxFails {
+			return nil, fmt.Errorf("not tried again: the last %d logins to the run context failed, and each may have asked the person", r.fails)
+		}
+		if wait := time.Until(r.next); asks && wait > 0 {
+			return nil, fmt.Errorf("the last login to the run context failed; the next try is allowed in %s", wait.Round(time.Second))
+		}
 		var err error
-		if c, err = dial(r.o, r.cfg, r.stop); err != nil {
+		c, err = dial(r.o, r.cfg, r.stop)
+		if asks && err != errClosed {
+			if err == nil {
+				r.failed, r.fails = 0, 0
+			} else if r.failed++; !beforeLogin(err.Error()) {
+				r.fails++
+			}
+			r.next = time.Now().Add(min(time.Second<<min(r.failed, 6), time.Minute))
+		}
+		if err != nil {
 			return nil, err
 		}
 		r.mu.Lock()
@@ -171,6 +195,18 @@ type conn struct {
 	asks   map[string]*ask
 	stderr []string      // the last lines, for an error message
 	lost   chan struct{} // closed when the connection ends
+}
+
+// beforeLogin is true for ssh's messages from before any login question,
+// as tunnel's.
+func beforeLogin(stderr string) bool {
+	for _, m := range []string{"ssh: connect to host ", "ssh: Could not resolve hostname",
+		"kex_exchange_identification:", "Connection timed out during banner exchange"} {
+		if strings.Contains(stderr, m) {
+			return true
+		}
+	}
+	return false
 }
 
 // environ is the clean environment of the first program in the chain, and

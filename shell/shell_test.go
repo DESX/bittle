@@ -656,3 +656,54 @@ out=$("$3" -c "\"$3\" -c 'BITTLE_SSH_HOP=1 \"$2\" \"Enter your sudo password for
 		}
 	}
 }
+
+// A run context whose ssh can ask the person is not redialled in a loop:
+// a dial after a failed one waits, and after maxFails failed logins in a
+// row none is tried. SSHStarted is told the ssh's pid and the askpass
+// variables, and that the dial failed.
+func TestRedials(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a shell script as ssh")
+	}
+	fake := filepath.Join(t.TempDir(), "ssh")
+	os.WriteFile(fake, []byte("#!/bin/sh\necho 'me@far: Permission denied (password).' >&2\nexit 255\n"), 0o700)
+	hops, _ := ParseContext("ssh:me@far")
+	var mu sync.Mutex
+	var told []string
+	o := Options{Hops: hops, Programs: Programs{SSH: fake},
+		SSHEnv: func(hop, of int) []string { return []string{fmt.Sprintf("ASK_%d_OF_%d=x", hop, of)} },
+		SSHStarted: func(pid int, env []string) func(bool) {
+			return func(ok bool) {
+				mu.Lock()
+				told = append(told, fmt.Sprint(pid > 0, env, ok))
+				mu.Unlock()
+			}
+		}}
+	run, err := Runner(o)(host.RunnerConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer run.Close()
+	r := run.(*runner)
+	if _, err := r.Run(1, "true", nil); err == nil || !strings.Contains(err.Error(), "Permission denied") {
+		t.Fatalf("first dial: %v", err)
+	}
+	if _, err := r.Run(2, "true", nil); err == nil || !strings.Contains(err.Error(), "next try is allowed in") {
+		t.Fatalf("second dial at once: %v", err)
+	}
+	for i := 1; i < maxFails; i++ {
+		r.next = time.Time{} // as if the wait had passed
+		if _, err := r.Run(3, "true", nil); err == nil || !strings.Contains(err.Error(), "Permission denied") {
+			t.Fatalf("dial %d: %v", i+1, err)
+		}
+	}
+	r.next = time.Time{}
+	if _, err := r.Run(4, "true", nil); err == nil || !strings.Contains(err.Error(), "not tried again") {
+		t.Fatalf("after %d failed logins: %v", maxFails, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(told) != maxFails || told[0] != "true [ASK_1_OF_1=x] false" {
+		t.Fatalf("SSHStarted: %q", told)
+	}
+}
