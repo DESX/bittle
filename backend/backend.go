@@ -123,7 +123,7 @@ type LoginError struct{ Msg string }
 func (e *LoginError) Error() string { return "login needed: " + e.Msg }
 
 // BuiltIn returns the kinds every engine has.
-func BuiltIn() []Kind { return []Kind{Fake(), HTTP(), Replay()} }
+func BuiltIn() []Kind { return []Kind{Fake(), HTTP()} }
 
 // stream hands text to onText at the pace wanted from moment to moment: whole
 // at full speed, else character by character.
