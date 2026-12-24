@@ -511,3 +511,32 @@ func crashWindows(t *testing.T, r *rig, scene func(*rig, *Host, *Session)) {
 		h.Close()
 	}
 }
+
+// hangRunner never answers Run until it is released.
+type hangRunner struct{ c chan struct{} }
+
+func (r hangRunner) Run(int, string, []string) (Job, error) { <-r.c; return nil, errClosed }
+func (r hangRunner) Close() error                           { return nil }
+
+// Rule 1 for a start: a runner that never answers Run, such as an SSH dial
+// that hangs, is reported lost after Limits.Start, and the model is told.
+func TestRunnerThatNeverAnswers(t *testing.T) {
+	r := newRig(t, "echo hi; bittle done")
+	r.lim.Start = 200 * time.Millisecond
+	hang := hangRunner{make(chan struct{})}
+	defer close(hang.c)
+	r.spec = func(*Session) (Spec, error) {
+		return Spec{Model: r.model, Runner: func(RunnerConfig) (Runner, error) { return hang, nil }, Limits: r.lim}, nil
+	}
+	h := r.open()
+	defer h.Close()
+	s, _ := h.Start("one")
+	s.Send("user", "go")
+	waitFor(t, "the second request", func() bool { return r.model.count() == 2 })
+	if p := lastText(r.model.last()); !strings.Contains(p, "Program 1 ended") || !strings.Contains(p, "the runner did not answer") {
+		t.Errorf("not told: %q", p)
+	}
+	if s.State() != "generating" {
+		t.Errorf("state %s", s.State())
+	}
+}

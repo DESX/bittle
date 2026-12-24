@@ -18,6 +18,7 @@ type program struct {
 	file   string
 	job    Job // nil while it waits at the gate or starts, or if it could not start
 	killed bool
+	wait   *time.Timer // until the runner answers: Limits.Start
 
 	mu      sync.Mutex // the runner's goroutine and Output share what follows
 	size    int64      // bytes of output the host has seen
@@ -47,6 +48,15 @@ func (s *Session) start(kind, text string) *program {
 	if kind != "job" && s.job != nil && s.job.file != "" {
 		env = append(env, "BITTLE_OUTPUT="+s.job.file)
 	}
+	// A runner that never answers, such as an SSH dial that hangs, is
+	// reported lost; started kills a job that comes later.
+	p.wait = time.AfterFunc(s.lim.Start, func() {
+		s.h.post(func() {
+			if s.current(p) && p.job == nil {
+				s.ended(p, Result{Why: fmt.Sprintf("lost: the runner did not answer within %v", s.lim.Start)})
+			}
+		})
+	})
 	pl := s.place
 	go func() {
 		var job Job
@@ -66,6 +76,7 @@ func (s *Session) current(p *program) bool { return p != nil && (s.job == p || s
 
 // started takes the runner's answer for p.
 func (s *Session) started(p *program, job Job, err error) {
+	p.wait.Stop()
 	switch {
 	case err != nil:
 		s.ended(p, Result{Why: "it could not start: " + err.Error()})

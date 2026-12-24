@@ -151,6 +151,10 @@ type Limits struct {
 	Shown                                       int           // bytes of a program's output the model is shown
 	Fails, Same                                 int           // stops: failed requests, the same program in a row
 	Kill                                        time.Duration // how long a killed request or program may take to end before the host reports it ended
+	// Start is how long the runner may take to start a program, making the
+	// runner included, before the host reports it lost. An SSH dial with a
+	// password that a person types can take two minutes; the default is 3.
+	Start time.Duration
 }
 
 // Defaults fills in what is zero.
@@ -168,6 +172,7 @@ func (l Limits) Defaults() Limits {
 	set(&l.WatchdogMax, 30*time.Minute)
 	set(&l.Program, 20*time.Second)
 	set(&l.Kill, 10*time.Second)
+	set(&l.Start, 3*time.Minute)
 	for _, p := range []struct {
 		v *int
 		d int
