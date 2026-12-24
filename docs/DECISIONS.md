@@ -1,48 +1,22 @@
 # Decisions
 
-Where the plan was silent, the simplest thing that fits. Each can be changed.
+Where the design (ARCHITECTURE.md) was silent, the simplest thing that fits. Each can be changed.
 
-## The loop
+The sections on the old engine (its loop, scripts, tasks and audits, backends, widgets, test rig and first test round) went with it on 2026-12-24; they are in the git history before `511b21f`. One of them still holds for every widget: light DOM, so the page's fonts and buttons apply, and the widgets' own class names begin with `b-`.
 
-* Turn kinds have a sixth value, `compact`, for the turn that rewrites the session document.
-* A watchdog turn's output is told to the model with the next prompt, whichever that is. If the engine restarts in between, that text is lost for the model (it is in the file).
-* `done` or `blocked` in a check script is refused while the main script runs, unless the check killed it first.
-* After a message arrives in a busy session, the watchdog timer starts again, as after any check.
-* A check that times out is asked again at most three times; then the main script is left until its next limit.
-* Cut output shows the first and the last half of the limit, with a line between them that names the file.
-* A code fence around a whole reply is taken off before the checks.
-* A reply that the endpoint cut off (length limit, or a stream without an end) is never run: half a script can be valid bash. It counts as trouble and is tried again.
-* Messages of the user carry a secret word, so command output can't pass for the user. Other text has the word removed.
-* `limits.bad_replies` (5) ends a run of replies that can't be run. `limits.turns` (0, no limit) ends long runs.
-* Trouble: three quick retries, then the session stops, or waits if `retry.wait` is on. A missing login always waits for a login, since nothing else helps.
-* An engine restart marks busy sessions idle, "interrupted". Nothing starts again by itself.
-* The trigger for compaction acts before the next turn; a session that has just finished is compacted when it is used again.
+## Line counts
 
-## Scripts and run contexts
+* A module's lines are its Go files without tests, blank lines and lines that are only a `//` comment, and its JavaScript and CSS without blank lines and comment lines; the lines with them are given beside. Tests and the example hosts are not counted. Some figures below were counted before later fixes, or with comment lines; the table in ARCHITECTURE.md, section 6, is the one to compare. It comes from this, run at the repository's root; each line it prints holds the module, its Go lines, with blank and comment lines, its JavaScript and CSS lines, with blank and comment lines:
 
-* One bash runs at the far end for as long as a session needs it. Nothing is installed there. A local one closes when the session goes idle, a remote one stays.
-* Nothing in it waits for a timer: the end of a script and a command's answer are reported at once. A 0.15 s tick reads live output only.
-* Background processes that a finished script left behind live on. A kill reaches everything the script started: first asked, after 3 seconds forced.
-* The working directory must exist; empty means the home directory. The harness folder is made in it, with a `.gitignore` that hides it.
-* An SSH hop after the first can't ask questions (batch mode): nobody could answer there.
-* Run context answers are kept in memory if the person ticks the box, and are tried once; a refused one is dropped.
-* Changing the context or working directory of a session takes effect when no script runs.
-
-## Sessions, tasks, audits
-
-* A new session stores only the settings that differ from the built-in defaults.
-* A child starts from its parent's settings, not from the global defaults, and lies in the parent's virtual folder. On disk it is under the parent's folder if it runs in the same place, else its folder's name says whose child it is.
-* An agent may choose only backend, model, effort, working directory and `compact_at` for a child, and can't change settings at all.
-* An audit is a child session that does not count as one for the limits. It can't start sessions. Accepted and fixed are told quietly (the owner is not woken), returned wakes the owner.
-* A task is audited at most `audit_rounds` (3) times. An audit without a verdict leaves the task `unaudited`.
-* While an audit runs, a finished session shows `auditing`, and notifies when the audit is over.
-* Search leaves settings out: the prompts in them match everything.
-
-## Backends
-
-* The `http` kind speaks chat completions with streaming. Other protocols are added as kinds.
-* Credentials are in the engine's memory only. `key_env` names an environment variable instead.
-* The fake backend is an ordinary kind with a pretend login. A message replaces whatever loop was under way. Broken replies come before anything else that was asked for.
+```sh
+golines() { awk '!/^[[:space:]]*$/ && !/^[[:space:]]*\/\//' "$@" /dev/null | wc -l; }
+jslines() { awk '!/^[[:space:]]*$/ && !/^[[:space:]]*(\/\/|\/\*|\*)/' "$@" /dev/null | wc -l; }
+lines() { cat "$@" /dev/null | wc -l; }
+for m in kernel host shell backend messaging history tunnel secret frame approve settings connections web guard cli term widgets cmd/bittle; do
+  g=$(ls $m/*.go | grep -v _test.go); w=$(ls $m/*.js $m/*.css $m/page/*.js $m/page/*.css 2>/dev/null)
+  echo "$m $(golines $g) $(lines $g) $(jslines $w) $(lines $w)"
+done | awk '{print; for (i = 2; i <= 5; i++) t[i] += $i} END {print "total", t[2], t[3], t[4], t[5]}' | column -t
+```
 
 ## backend (the host-facing models)
 
@@ -58,33 +32,7 @@ Where the plan was silent, the simplest thing that fits. Each can be changed.
 * `Fake` waits for a stall on a nil channel: a timer of -1, stopped after it was made, could fire first on Go 1.22.
 * `Fake` takes its steps in order, one per request, whatever the request's kind; `More` answers when they are used up, and without it the fake waits for ctx, like a model that never answers. A deaf step ignores ctx, and its stall ends only with `Close`, so tests leave nothing running.
 * host's tests that use `Fake` must be in package `host_test`: backend imports host, so an internal test of host can't import backend.
-* The old engine's kinds stay in `engine*.go` until the engine goes. Its `http` kind runs on `HTTP`, made for each request. The replay kind went: nothing used it.
-
-## Widgets
-
-* Light DOM, so the page's fonts and buttons apply. The widgets' own class names begin with `b-`.
-* A table holds a window of 120 rows (opened chat rows: 30). The wheel moves in it exactly; the bar at the right stands for the whole list, so both kinds of scrolling exist.
-* Column choices, widths and closed folders are kept in the browser, not in the trak file.
-* Sorting and filtering happen in the engine, in the background, with the progress shown.
-* Times on the timing strip are told in the line below it, not over it.
-* A click picks a row, dragging selects text, a double click edits an editable cell.
-* The tree reads all sessions at first and then only those that changed.
-
-## Test rig
-
-* Everything that waits uses the engine's clock, except limits that protect against a far end that does not answer.
-* A scenario without `--file` works in a new temporary folder.
-* `pace.bash` delays delivery, not the script: a paced script counts as running until its output was shown, so the watchdog sees it.
-* `serve` listens on this machine only, since it has no access control.
-
-## From the first test round
-
-* After trouble a session does not try again by itself, also if the message was not delivered yet: the message goes out with the next one.
-* Quiet messages, such as the news of an accepted audit, are not counted as waiting.
-* The syntax check reads the script in a copy of the runner with `set -n`; `bash -n` runs only if that objects.
-* In bash, the command is also a function that answers `start` at once; everything else goes to the program in the session's `bin`.
-* A pixel of the timing strip shows the state with the largest share, and idle only if there was nothing else.
-* While text is selected in a list that follows, the list stands still.
+* The old engine's kinds were in `engine*.go`, its `http` kind on `HTTP`; they went with the engine. The replay kind went before it: nothing used it.
 
 ## The minimal harness (`cmd/bittle-min`, branch kernel)
 
@@ -109,9 +57,9 @@ Where the plan was silent, the simplest thing that fits. Each can be changed.
 * A background session "asks something" if the last line it printed ends with a question mark. There is no other sign.
 * One harness for one trak file; trak's lock sees to it.
 * Terminal output that comes faster than it can be shown is skipped, with the name of the file.
-* README.md names other tools because the task asks for that table. Rule 7 of the plan holds everywhere else.
-* The watchdog prompt ends with one example, `echo "It goes on."; bittle-ok`. Without it the 4B test model called `bittle-done` in watchdog turns (STATUS.md).
-* The system prompt's text on ending a task stays short. A longer one, when there was one command for both meanings, made the 14B test model kill jobs it should have left alone (STATUS.md).
+* README.md names other tools because the task asked for that comparison table. Everywhere else the only names are trak, Bittle and Sophie.
+* The watchdog prompt ends with one example, `echo "It goes on."; bittle-ok`. Without it the 4B test model called `bittle-done` in watchdog turns (STATUS.md, history).
+* The system prompt's text on ending a task stays short. A longer one, when there was one command for both meanings, made the 14B test model kill jobs it should have left alone (STATUS.md, history).
 
 ## guard
 
@@ -138,7 +86,7 @@ Where the plan was silent, the simplest thing that fits. Each can be changed.
 * How each ssh gets its own token without a token on a command line: a `ProxyCommand` gets the environment of the ssh that runs it, so all tokens go into the outermost ssh's environment under per-hop names (`BITTLE_ASKPASS_TOKEN` for hop 1, `BITTLE_ASKPASS_TOKEN_n` after), and only the hop's number goes on the command line (`env BITTLE_SSH_HOP=n ssh ...`). The askpass picks its hop's token by that number. `env VAR=token ssh` in the `ProxyCommand` was the other way; it puts the token in a command line, which other users can read in `ps` unless /proc is mounted with `hidepid`. The depth check, not the variable's name, is what binds a token to its hop on Linux.
 * The askpass's call ends with a newline that can arrive after the decoder has read the call; the watcher of the connection reads to its end and ignores white space, rather than ending the question on the first byte.
 * The answer is the raw body of `POST /answer?id=`, not JSON, so it lands in one byte slice that is zeroed after use. A POST needs `X-Bittle: 1`. Each endpoint answers only its kind of question.
-* The widget imports nothing and asks for the list every second; web's new `client.js` doesn't exist yet. A page can call its `load()` on the events of `Options.Events`. It focuses a new password box only when nothing else on the page has the focus.
+* The widget imports nothing and asks for the list every second, with plain `fetch`: it was written before web's `client.js`, and secret's own handler serves it. A page can call its `load()` on the events of `Options.Events`. It focuses a new password box only when nothing else on the page has the focus.
 * `AskReplaceKey` removes ssh-keygen's `known_hosts.old`, which holds the old key.
 * The tests set `TMPDIR` to a folder of their own and search only their own folders, file by file in pieces, for the secret. An earlier version read all of the system's temporary folder into memory.
 
@@ -188,7 +136,6 @@ Where the plan was silent, the simplest thing that fits. Each can be changed.
 * Windows: Win32-OpenSSH does not run a `ProxyCommand` through `/bin/sh` and has no `env`, so a chain of two or more ssh hops is not expected to work there; a single hop is unchanged. Untested.
 * The far end needs bash 4 or later (fractional `read -t`); macOS's /bin/bash 3.2 is not enough.
 * Windows: a local run uses `Programs.Bash`, else Git for Windows' `bash.exe` under `%ProgramFiles%`, `%ProgramW6432%` or `%LOCALAPPDATA%\Programs` (`Git\bin\bash.exe`), else `bash` on PATH. System32's `bash.exe` would run in WSL; `wsl:` is its own hop. The package builds and vets for Windows; it has not been run there, and process groups under Git's bash are untested.
-* `sort` is a column's name, or `-name` for the other way round, as the old views had it. A column sorts only if the endpoint says `sortable: true`. An optional `priority` per column says which go first on a narrow screen (the default is the column's place); `time` cells are milliseconds since 1970 or a date string. Every row is one height (`--bittle-row`), so the table can place any row without measuring; past 8,000,000 px the spacer is squeezed, so a million rows still reach their end.
 
 ## host
 
@@ -217,7 +164,7 @@ Where the plan was silent, the simplest thing that fits. Each can be changed.
 ## web
 
 * Over budget: 686 Go lines without comments and blank lines (web.go 321, events.go 202, output.go 134, and 29 for the careful open on unix) against 350; it was 610 before a hostile review's fixes. The event hub (ids, the ring for Last-Event-ID, cutting off slow streams, starting over after `lost`) is about 130 of it, and the output stream, which must join a program's live parts to its file without a gap and stay bounded, about 100. client.js is 147 lines of 250; status.js is 77 more.
-* The old engine's package moved to `legacy/web` (`github.com/desx/bittle/legacy/web`) with its widgets, which it still embeds and serves at `widgets/`. An outside application that imported `github.com/desx/bittle/web` changes that import.
+* The old engine's package had moved to `legacy/web` to free `web/` for this module; it was deleted with the engine.
 * The lists are `web_name`, `web_folder` and `web_hidden`, named after the module so they can't meet another module's. The host's own `name` is the first name; `web_name` wins once set, and a session with neither is "Session N". web keeps them in memory, read from the record the first time a session is seen, and writes each with `Session.Append` under one lock, so memory and record agree.
 * No Spec in `web.Options`: `host.Start` asks `host.Options.Spec`, which `settings` will supply.
 * The event stream is web's one `Host.Subscribe`, numbered by web: ids are `epoch-seq-version`, the epoch new at each start and after `lost`, so an id from before a restart or a cut can't resume, and the stream opens with `resumed: false`. The version is the event's `Event.Version`, also in its JSON; a stream that can't resume gives the id's version back in its hello, and the client reads history `after=` it instead of everything. An id `epoch-seq`, as before, still resumes. (After a hostile review.)
@@ -232,6 +179,7 @@ Where the plan was silent, the simplest thing that fits. Each can be changed.
 * web's appends (rename, move, hide) hold a lock of their session only, and meta's lock only after the append: an append waits for the record, and may wait for the loop.
 * client.js waits half a second, doubling, between tries, and starts over only after a stream that stayed open for three beats, so a server that answers hello and drops does not get a try every half second.
 * The sessions list is built in memory for each page: fine for thousands of sessions, and the cost of reading every page again is a sort of N rows.
+
 ## messaging
 
 * Over budget: about 555 Go lines without blank lines and comments (parse.go 385), against 200; about 370 before a hostile review's fixes, which made the parser read redirections, heredocs, `${...}` and `$'...'` as bash does. About 45 are the prompt fragment and the record's schema, as text. About 150 are the start line's reader: bash's quotes (`'...'`, `"..."` with its escapes, `$'...'`, `$"..."`), backslashes and joined lines, `$(...)` and backticks kept whole, comments, separators, and one heredoc after a lone `done`. A rougher reader refuses replies that bash runs, and each wrong refusal costs the model a turn.
@@ -315,6 +263,7 @@ Where the plan was silent, the simplest thing that fits. Each can be changed.
   | row elements in the page | at most 17 (bound 160) | bounded |
 
   The whole test takes about 16 s, the generation of the session 0.5 s.
+
 ## connections
 
 * Over budget: 920 Go lines without comments and blank lines (connections.go 497, login.go 140, http.go 109, scrub.go 174) against 550. The hostile review's fixes added about 260: the encoded forms and the reply guard (scrub.go), the login's snapshot, the redirect wrapper, the checks at Load, plain http and the key file. The token method, Sophie's OAuth 2.0 exchange, is about 70 of it, and the budget did not count it; the checks of a definition (a URL without a login or query, a header the request doesn't set itself) about 50; the scrubbing of errors about 35. connections.js is 157 lines of 200.
@@ -337,6 +286,7 @@ Where the plan was silent, the simplest thing that fits. Each can be changed.
 * The widget asks for the list every 3 s while the page is seen, as secret's does: a connection's state is no host event, and web's event stream carries only those. `Options.Changed` tells the application at once, for a page that wants to show it sooner.
 * A typed value is a Go string and can't be zeroed (docs/SECURITY.md); it stays in memory until it is collected. `env` reads a variable of the application's own environment; `shell` passes programs only a few named ones, so the agent never sees it.
 * The example's `-fake` endpoint takes any bearer key but one starting with "bad", so the browser test needs no key passed in. The Go leak test makes a key whose every 4 bytes hold one of `` ^~|` ``, which the record, the logs and an environment don't hold, so a found piece is a leak and never chance; with the scrubbing switched off it finds the echoed end in the record, the events and the logs. Its endpoint also echoes the key URL-encoded, in base64 and JSON-escaped in error messages, and inside two replies (one streamed in pieces of 3 bytes); the search looks for every 4 bytes of the key and every 8 of each encoded form, and checks that each echo, unscrubbed, would be found. With the scrubbing and the reply check switched off (by hand, 2026-12-24) it found the URL-encoded and decoded echoes in the logs, the events and the record, and the reply's echo in the record and the program's file.
+
 ## approve
 
 * Over budget: 196 Go lines without blank and comment lines (approve.go 131, http.go 65) against 150, and 113 JS lines against 100. The record's schema is 12 of the Go lines, the checks of a decision (an unknown one, an empty edit, a long reason, a stale prompt) about 15, and the short wait for a page that comes before the gate about 12. In the widget the edit mode and the keys (Ctrl+Enter, Escape, Enter) are about 15.
@@ -349,6 +299,7 @@ Where the plan was silent, the simplest thing that fits. Each can be changed.
 * Watchdog and monitor programs are never held (ARCHITECTURE section 4): holding a watchdog program would leave a job the person approved unwatched, and the kernel needs its answer in time. The limit is written down rather than closed: approval mode checks each job the agent starts, and is not a sandbox for what a model does while one runs.
 * `GET` waits up to 2 s, in steps of 25 ms, while the state is `approval` and nothing waits yet: the host emits the state before it asks the gate, on another goroutine, and a widget that reads on the state event would otherwise miss the job until the next event.
 * The widget keeps what the person is editing while the same job waits, as the old panel did, and focuses nothing by itself: a focused Approve button and a stray Enter would approve a program unseen.
+
 ## settings
 
 * Over budget: 571 Go lines without tests, blank lines and comments (settings.go 457, http.go 114) against 350, and 285 JS lines (settings.js 196, new-session.js 89) against 240. The table of built-ins is about 25 lines and the checks of six kinds, with messages that say the bound in the kind's own form, about 70; `Start`, whose first `Spec` must already have the values, about 45; the page answer and its endpoints about 110. In JS the hop editor, shared by the editor and the form, is about 75.
@@ -367,7 +318,7 @@ Where the plan was silent, the simplest thing that fits. Each can be changed.
 
 * Over budget: 322 Go lines without comments and blank lines, against 300 (and the 200 first planned). 13 are the usage text; the rest are the seven commands, the argument reader, the token file and the refusals in the server's own words.
 * It imports guard, against "nothing" first planned, for `ReadTokenFile` and `LinkPath` only: the token file's checks (this user's own private regular file, not a link, in a folder only this user may change) are guard's, and one copy of them is safer than two.
-* The old engine's package moved to `legacy/cli` (`github.com/desx/bittle/legacy/cli`), as web's did to `legacy/web`; Sophie, which imports it, changes that import.
+* The old engine's package had moved to `legacy/cli`, as web's did to `legacy/web`; it was deleted with the engine, and Sophie uses this one.
 * `show` reads history's new `text=KIND` answer, the command's own lines, so the person sees exactly what the agent's `history KIND` prints and the format lives in one place. Its default kind is `all`.
 * `follow` reads history's JSON pages, `after=` the last row's version with `wait=50`, of `inbox` and `agent` only, and prints them in history's one-line form itself (that much of `oneLine` is repeated): the messages are what a person follows, and a program's row has no output yet when it is new. It starts at the session's latest version, so it prints only what comes after it began; interrupted, it exits 0.
 * Its HTTP client uses no proxy, so the token never goes to one an environment names. Requests have no timeout of their own; the context ends them, and `follow`'s waits are the server's.
@@ -386,6 +337,7 @@ Where the plan was silent, the simplest thing that fits. Each can be changed.
 * `bittle askpass` is no word ssh says: `secret.Main`, first in `main`, answers when ssh runs the binary as `SSH_ASKPASS` with secret's variables set. Typed by a person, `askpass` explains that and exits 2.
 * `tunnel` and `frame` are wired: tunnel's module gives the agent `bittle tunnel`, a tunnel's ssh asks through secret with `secret.SSHOptions` (by `Options.SSHFor`) and the same `known_hosts` as the run contexts, guard's `Frames` is `Tunnels.Origins`, and tunnel's `Ancestors` are the page's address and its `localhost` name. serve listens before it opens anything, so the address is known. A tunnel's token is never voided by a `done`, as for the run contexts. Secret's widget moved above the page's three columns, since a tunnel's login question comes with no session picked.
 * The browser test (`cmd/bittle/browser.mjs`) serves a fake OpenAI-style endpoint from node, runs the built binary with a temporary HOME and `-data`, logs in by the printed link, adds a connection (method none), starts a session from the form, sends from the compose box, sees one answer whose program ran in the chat, sees the tunnel that program asked for (`bittle tunnel open`) wait in the tunnels widget and refuses it, and checks `bittle list`, `show` and `link` against the same server; no CSP violation and no console error, in about 5 s.
+
 ## term
 
 * Over the 250 lines asked, under the table's 300: 264 Go lines without tests, blank lines and comment lines (304 with them), and 72 for `bittle term`'s flags in `cmd/bittle`. About 25 of them go to things a smaller version left out: the `Host` option (a caller's host, which is also how a broken session is tested), a broken session's error wherever its state shows, following again after a `lost`, and the end of the input waiting for the work it started.

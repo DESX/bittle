@@ -256,7 +256,7 @@ A module adds its own lists through `Module.Session` and `Module.Root`. The sche
 
 ## 4. Modules
 
-Each module has a tiny example host under `examples/<module>/`. The example uses that module and nothing else besides `host`, `shell`, and `backend`'s fake model. Widgets are plain custom elements. Each module embeds its own widget files; `widgets` embeds the shared `bittle.css`, the table, and the chat with its compose box, and `widgets.Handler` serves them all under one path. Every widget imports `client.js` from `web` for fetch and the event stream, and `bittle.css` for the colours and the table look; that is the one shared dependency. A widget's server side is its module's `http.Handler`, which the application mounts behind `guard`.
+Each module has a tiny example host under `examples/<module>/`. The example uses that module and nothing else besides `host`, `shell`, and `backend`'s fake model. Widgets are plain custom elements. Each module embeds its own widget files; `widgets` embeds the shared `bittle.css`, the table, and the chat with its compose box, and `widgets.Handler` serves them all under one path. Every widget imports `client.js` from `web` for fetch and the event stream, and uses `bittle.css` for the colours and the table look; that is the one shared dependency. Three import nothing: the table, whose requests go through the `BittleTable.request` seam that `client.js` sets; frame, which fetches nothing; and secret's widget, which its own handler serves and which asks it with plain `fetch`. A widget's server side is its module's `http.Handler`, which the application mounts behind `guard`.
 
 The last column is the count on 2026-12-24, by the command in section 6: Go lines without tests, blank lines and comment lines, and JavaScript and CSS lines without blank and comment lines.
 
@@ -664,17 +664,7 @@ The old engine and the minimal harness were deleted on 2026-12-24 (`511b21f` and
 
 The Go total is a third over the plan. Every module past its budget says why in [DECISIONS.md](DECISIONS.md); most of the overrun came from the hostile reviews' fixes. Tests (9,388 lines) and the example hosts (1,047) are not counted.
 
-The counts, Go lines without tests, blank lines and `//` lines, and JavaScript and CSS lines without blank and comment lines (all lines second), come from this, run at the repository's root:
-
-```sh
-golines() { awk '!/^[[:space:]]*$/ && !/^[[:space:]]*\/\//' "$@" /dev/null | wc -l; }
-jslines() { awk '!/^[[:space:]]*$/ && !/^[[:space:]]*(\/\/|\/\*|\*)/' "$@" /dev/null | wc -l; }
-lines() { cat "$@" /dev/null | wc -l; }
-for m in kernel host shell backend messaging history tunnel secret frame approve settings connections web guard cli term widgets cmd/bittle; do
-  g=$(ls $m/*.go | grep -v _test.go); w=$(ls $m/*.js $m/*.css $m/page/*.js $m/page/*.css 2>/dev/null)
-  echo "$m $(golines $g) $(lines $g) $(jslines $w) $(lines $w)"
-done | awk '{print; for (i = 2; i <= 5; i++) t[i] += $i} END {print "total", t[2], t[3], t[4], t[5]}' | column -t
-```
+The counts below are Go lines without tests, blank lines and `//` lines, and JavaScript and CSS lines without blank and comment lines, each with the lines with them beside. [DECISIONS.md](DECISIONS.md), "Line counts", has the command that makes them.
 
 | Module | Go | with blank and comment lines | JS and CSS | with blank and comment lines |
 |---|---:|---:|---:|---:|
