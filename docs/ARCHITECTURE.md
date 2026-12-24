@@ -576,7 +576,7 @@ It is judged by these measures, at 10,000 turns in headless Chromium on this mac
 | `:quit` | leave; so does the end of the input, once every session is idle, so a pipe works |
 | `::TEXT` | send `:TEXT` |
 
-`bittle term` runs it with the flags `-url` (an OpenAI-style endpoint, `http://127.0.0.1:11434/v1` by default), `-model`, `-key-env` or `-key-file` (never a key on the command line), `-file` (`.bittle/term.trak`), `-dir`, `-messaging` (on by default), `-max-tokens` and `-context`. Ctrl-C leaves, as `:quit` does; the host's close ends what still runs.
+`bittle term` runs it with the flags `-url` (an OpenAI-style endpoint, `http://127.0.0.1:11434/v1` by default), `-model`, `-reasoning` (sent as `reasoning_effort`), `-key-env` or `-key-file` (never a key on the command line), `-file` (`.bittle/term.trak`), `-dir`, `-messaging` (on by default), `-max-tokens` and `-context`. Ctrl-C leaves, as `:quit` does; the host's close ends what still runs.
 
 The `bittle` command, in `cmd/bittle`, is an application like Sophie. `bittle term` runs `term`. `bittle serve` runs `web`, `guard`, `messaging`, `history`, `settings`, `connections`, `approve`, `secret`, `table` and `chat`. `bittle askpass` is `secret`'s helper.
 
@@ -600,7 +600,7 @@ The scenario rig and its scenarios go (section 6). What they checked is the host
 | Before | Lines | After |
 |---|---|---|
 | kernel/kernel.go, machine.go | 417 | kernel: 417, unchanged |
-| kernel/ minimal harness: harness, session, runtime, store, model, terminal; cmd/bittle-min | 1,950 | deleted: the host, built from its design, and `term`, 264 (317 with blank and comment lines), with `bittle term`'s flags 68 more |
+| kernel/ minimal harness: harness, session, runtime, store, model, terminal; cmd/bittle-min | 1,950 | deleted: the host, built from its design, and `term`, 264 (317 with blank and comment lines), with `bittle term`'s flags 72 more |
 | engine loop: drive, loop, execute, session, compact, prompts | 2,139 | host |
 | engine.go, schema.go, commands.go | 1,628 | host, web, cli |
 | backends.go | 423 | connections |

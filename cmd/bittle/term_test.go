@@ -42,12 +42,12 @@ func TestTermFlags(t *testing.T) {
 	}))
 	defer server.Close()
 	t.Setenv("TERM_TEST_KEY", "sk-test")
-	o, err = termOptions([]string{"-url", server.URL + "/v1", "-model", "small", "-key-env", "TERM_TEST_KEY"}, io.Discard)
+	o, err = termOptions([]string{"-url", server.URL + "/v1", "-model", "small", "-reasoning", "none", "-key-env", "TERM_TEST_KEY"}, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
 	reply, err := o.Model.Chat(context.Background(), host.Request{Messages: []host.Message{{Role: "user", Text: "hi"}}}, func(string) {})
-	if err != nil || reply.Text != "echo hi" || auth != "Bearer sk-test" || !strings.Contains(body, `"model":"small"`) {
+	if err != nil || reply.Text != "echo hi" || auth != "Bearer sk-test" || !strings.Contains(body, `"model":"small"`) || !strings.Contains(body, `"reasoning_effort":"none"`) {
 		t.Errorf("reply %q, %v; auth %q; body %s", reply.Text, err, auth, body)
 	}
 }

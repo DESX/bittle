@@ -25,6 +25,7 @@ func termOptions(args []string, errOut io.Writer) (term.Options, error) {
 	}
 	url := fs.String("url", "http://127.0.0.1:11434/v1", "the OpenAI-style endpoint, up to its version")
 	model := fs.String("model", "", "the model's name; empty: none is sent")
+	effort := fs.String("reasoning", "", `sent as reasoning_effort, such as "none" for a model that thinks for minutes before it answers; empty: not sent`)
 	keyEnv := fs.String("key-env", "", "the environment variable that holds the key; none: no key")
 	keyFile := fs.String("key-file", "", "or the file that holds it")
 	file := fs.String("file", ".bittle/term.trak", "the record of every session")
@@ -41,7 +42,11 @@ func termOptions(args []string, errOut io.Writer) (term.Options, error) {
 	if *keyEnv != "" && *keyFile != "" {
 		return term.Options{}, errors.New("give -key-env or -key-file, not both")
 	}
-	m, err := backend.NewHTTP(backend.HTTPOptions{URL: *url, Model: *model, KeyEnv: *keyEnv, KeyFile: *keyFile})
+	ho := backend.HTTPOptions{URL: *url, Model: *model, KeyEnv: *keyEnv, KeyFile: *keyFile}
+	if *effort != "" {
+		ho.Body = map[string]any{"reasoning_effort": *effort}
+	}
+	m, err := backend.NewHTTP(ho)
 	if err != nil {
 		return term.Options{}, err
 	}

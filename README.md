@@ -16,7 +16,7 @@ You need Linux, bash and Go 1.22 or newer.
 
 `bittle term` is the minimal terminal harness. It needs a model behind an OpenAI-compatible API, such as a local server:
 
-    ./bittle term -url http://127.0.0.1:11434/v1 -model NAME
+    ./bittle term -url http://127.0.0.1:11434/v1 -model NAME -reasoning none   # none: no minutes of thinking first
     ./bittle term -url https://openrouter.ai/api/v1 -model NAME -key-env OPENROUTER_API_KEY
 
 A key comes from a variable (`-key-env`) or a file (`-key-file`), never from the command line. Each line you type goes to the current session as a message; you see the reply as it streams, the program's output, the agent's messages and the session's state. `:new NAME`, `:ls`, `:go N`, `:stop` and `:quit` are the commands, `:help` lists them, and `bittle term -h` lists the flags. Ctrl-C leaves, as does the end of the input once every session is idle, so `echo TASK | ./bittle term` works in a pipe.
