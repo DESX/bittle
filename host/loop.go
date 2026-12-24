@@ -98,12 +98,15 @@ func (h *Host) loop() {
 	defer close(h.stopped)
 	for {
 		h.mu.Lock()
-		q, closed := h.queue, h.closed
+		q := h.queue
 		h.queue = nil
 		h.mu.Unlock()
 		for _, f := range q {
 			f()
 		}
+		h.mu.Lock()
+		closed := h.closed
+		h.mu.Unlock()
 		if closed {
 			return
 		}

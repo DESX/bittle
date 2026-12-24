@@ -199,6 +199,7 @@ func (s *Session) load(v *trak.View) error {
 		s.m.Restore(st)
 		s.seen = st
 	}
+	s.state.Store(s.stateName())
 	events, err := list[struct {
 		Now int
 	}](v, at+".events")
