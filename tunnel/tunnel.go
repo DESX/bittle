@@ -33,8 +33,12 @@ type Options struct {
 	// SSH_ASKPASS_REQUIRE and a one-time token. Nil: ssh runs in batch mode
 	// and can ask nothing.
 	Askpass func(target string) []string
-	Allowed []string // targets the agent may open without asking the person
-	Dir     string   // the folder for the sockets, made 0700; "" is a new temporary one
+	// Allowed is what the agent may open without asking the person. An entry
+	// "user@host" allows only ports on that far end's own loopback; an entry
+	// "user@host HOST:PORT" allows that one remote too. Anything else the far
+	// end can reach, such as 169.254.169.254:80, waits for the person.
+	Allowed []string
+	Dir     string // the folder for the sockets, made 0700; "" is a new temporary one
 	Logf    func(format string, args ...any)
 	// Forward keeps the forward up until ctx ends or it fails. Nil runs ssh;
 	// tests put a fake here that serves on the socket itself.
@@ -64,10 +68,11 @@ type Tunnel struct {
 
 // Tunnels holds all tunnels of one application.
 type Tunnels struct {
-	o    Options
-	mu   sync.Mutex
-	all  map[string]*Tunnel
-	next int // numbers the sockets
+	o       Options
+	allowed map[string]bool // "target" (its loopback) or "target remote"
+	mu      sync.Mutex
+	all     map[string]*Tunnel
+	next    int // numbers the sockets
 }
 
 const maxTunnels = 32
@@ -101,7 +106,36 @@ func New(o Options) (*Tunnels, error) {
 	if err := os.Chmod(o.Dir, 0o700); err != nil {
 		return nil, err
 	}
-	return &Tunnels{o: o, all: map[string]*Tunnel{}}, nil
+	ts := &Tunnels{o: o, allowed: map[string]bool{}, all: map[string]*Tunnel{}}
+	for _, a := range o.Allowed {
+		target, remote, pair := strings.Cut(strings.TrimSpace(a), " ")
+		if !validTarget.MatchString(target) {
+			return nil, fmt.Errorf("tunnel: Options.Allowed: not a target: %q", a)
+		}
+		if pair {
+			r, err := remoteOf(strings.TrimSpace(remote))
+			if err != nil {
+				return nil, fmt.Errorf("tunnel: Options.Allowed: %v", err)
+			}
+			target += " " + r
+		}
+		ts.allowed[target] = true
+	}
+	return ts, nil
+}
+
+// remoteOf checks "host:port", and makes a bare port one on the far end's
+// own localhost.
+func remoteOf(remote string) (string, error) {
+	if !strings.Contains(remote, ":") {
+		remote = "localhost:" + remote
+	}
+	h, p, err := net.SplitHostPort(remote)
+	port, _ := strconv.Atoi(p)
+	if err != nil || !validHost.MatchString(h) || port < 1 || port > 65535 || strconv.Itoa(port) != p {
+		return "", fmt.Errorf("not host:port: %q", remote)
+	}
+	return remote, nil
 }
 
 // Args are ssh's arguments for one forward.
@@ -131,21 +165,18 @@ func (ts *Tunnels) env(target string) []string {
 }
 
 // Open adds a tunnel to remote ("host:port", or a port on the far end's
-// localhost) through target. A tunnel the agent asks for, to a target that is
-// not allowed, waits as pending until Approve.
+// localhost) through target. A tunnel the agent asks for that Allowed does
+// not cover waits as pending until Approve.
 func (ts *Tunnels) Open(target, remote, name string, byAgent bool) (Tunnel, error) {
-	if !strings.Contains(remote, ":") {
-		remote = "localhost:" + remote
-	}
-	h, p, err := net.SplitHostPort(remote)
-	port, _ := strconv.Atoi(p)
-	switch {
-	case !validTarget.MatchString(target):
+	if !validTarget.MatchString(target) {
 		return Tunnel{}, fmt.Errorf("not a target: %q", target)
-	case err != nil || !validHost.MatchString(h) || port < 1 || port > 65535:
-		return Tunnel{}, fmt.Errorf("not host:port: %q", remote)
+	}
+	remote, err := remoteOf(remote)
+	if err != nil {
+		return Tunnel{}, err
 	}
 	if name == "" {
+		_, p, _ := net.SplitHostPort(remote)
 		name = strings.Trim(regexp.MustCompile(`[^a-z0-9]+`).ReplaceAllString(strings.ToLower(target+"-"+p), "-"), "-")
 	}
 	if !validName.MatchString(name) {
@@ -171,19 +202,17 @@ func (ts *Tunnels) Open(target, remote, name string, byAgent bool) (Tunnel, erro
 	t.server = &http.Server{Handler: ts.proxy(t), ReadHeaderTimeout: 10 * time.Second, ErrorLog: quiet}
 	go t.server.Serve(ln)
 	ts.all[name] = t
-	if !byAgent || ts.allowed(target) {
+	if !byAgent || ts.allows(target, remote) {
 		ts.start(t)
 	}
 	return t.view(), nil
 }
 
-func (ts *Tunnels) allowed(target string) bool {
-	for _, a := range ts.o.Allowed {
-		if a == target {
-			return true
-		}
-	}
-	return false
+// allows is true for a pair that Allowed names, or for the far end's own
+// loopback through a target it names.
+func (ts *Tunnels) allows(target, remote string) bool {
+	h, _, _ := net.SplitHostPort(remote)
+	return ts.allowed[target+" "+remote] || ts.allowed[target] && (h == "localhost" || h == "127.0.0.1")
 }
 
 // Ref names a tunnel as the person saw it: its ID, and the target and remote

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -42,7 +43,7 @@ func fake(ctx context.Context, socket string, args, env []string, stderr *bytes.
 }
 
 func setup(t *testing.T) (*Tunnels, Tunnel, *http.Client) {
-	ts, err := New(Options{Dir: t.TempDir(), Forward: fake, Allowed: []string{"me@box"}})
+	ts, err := New(Options{Dir: t.TempDir(), Forward: fake, Allowed: []string{"me@box", "me@box db:5432"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,5 +236,34 @@ func TestSwapAndAgentClose(t *testing.T) {
 	}
 	if err := ts.Close(ref(mine)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A target in Allowed covers its far end's loopback only; any other remote
+// needs its own entry, or the person's yes.
+func TestAllowed(t *testing.T) {
+	ts, _, _ := setup(t)
+	n := 0
+	for remote, want := range map[string]string{"3000": "up", "127.0.0.1:3001": "up", "db:5432": "up",
+		"169.254.169.254:80": "pending", "db:5433": "pending", "localhost.evil:80": "pending"} {
+		n++
+		tun, err := ts.Open("me@box", remote, fmt.Sprint("a", n), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tun.State == "starting" {
+			tun.State = "up"
+		}
+		if tun.State != want {
+			t.Errorf("%s: %s, want %s", remote, tun.State, want)
+		}
+	}
+	if tun, _ := ts.Open("you@box", "3000", "", true); tun.State != "pending" {
+		t.Errorf("another user: %s", tun.State)
+	}
+	for _, bad := range []string{"-oX", "me@box x:0", "me@box -o:1", "me@box a b:1"} {
+		if _, err := New(Options{Dir: t.TempDir(), Forward: fake, Allowed: []string{bad}}); err == nil {
+			t.Errorf("Allowed %q taken", bad)
+		}
 	}
 }
