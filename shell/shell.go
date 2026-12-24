@@ -200,18 +200,13 @@ func dial(o Options, cfg host.RunnerConfig, stop <-chan struct{}) (*conn, error)
 	c := &conn{o: o, cfg: cfg, jobs: map[int]*job{}, asks: map[string]*ask{}, lost: make(chan struct{}), wake: make(chan struct{}, 1)}
 	c.cmd = exec.Command(argv[0], argv[1:]...)
 	c.cmd.Env = environ(o)
-	var err error
-	if c.stdin, err = c.cmd.StdinPipe(); err != nil {
+	stdin, err1 := c.cmd.StdinPipe()
+	stdout, err2 := c.cmd.StdoutPipe()
+	stderr, err3 := c.cmd.StderrPipe()
+	if err := errors.Join(err1, err2, err3); err != nil {
 		return nil, err
 	}
-	stdout, err := c.cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	stderr, err := c.cmd.StderrPipe()
-	if err != nil {
-		return nil, err
-	}
+	c.stdin = stdin
 	if err := c.cmd.Start(); err != nil {
 		return nil, fmt.Errorf("can't start the run context: %w", err)
 	}
@@ -220,6 +215,7 @@ func dial(o Options, cfg host.RunnerConfig, stop <-chan struct{}) (*conn, error)
 	go c.readErr(stderr, errDone)
 	go c.read(stdout, ready, errDone)
 	go c.pump()
+	var err error
 	// The runner's text has no zero byte; one ends it.
 	c.send(script+"\x00", fmt.Sprintf("I %s %s %s %s %s\n", escape(o.Workdir), escape(o.Folder),
 		escape(cfg.Prefix), lines(cfg.Words), lines(o.Env)))
@@ -443,6 +439,10 @@ func (c *conn) run(n int, program string, env []string) (host.Job, error) {
 	j := &job{c: c, n: n, done: make(chan struct{})}
 	j.file = fmt.Sprintf("%s/out/%d.txt", c.dir, n)
 	c.mu.Lock()
+	if !c.alive() { // read has finished every job it knew
+		c.mu.Unlock()
+		return nil, errors.New(strings.TrimPrefix(lostWhy, "lost: "))
+	}
 	c.nextID++
 	j.id = c.nextID
 	c.jobs[j.id] = j
