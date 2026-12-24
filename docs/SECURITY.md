@@ -57,20 +57,23 @@ Not yet reviewed by a fresh reader. What the code does, and what it doesn't:
 
 ## tunnel and frame
 
-Built; not yet through its hostile review.
+Through one hostile review by a fresh reader; what it found, and what was done, is at the end of this section.
 
 **What it protects.**
 
-- **The forward.** ssh forwards to a unix socket in a 0700 folder, never to a TCP port. It runs with `StrictHostKeyChecking=ask`, the application's own known-hosts file, `ExitOnForwardFailure`, no control master, and a clean environment: PATH, HOME and what `Options.Askpass` gives, nothing else. Without an askpass it runs in batch mode and can ask nothing. A target or host that could pass for an option is refused, and the target comes after `--`. A changed host key or a refused login stops the tunnel ("failed"); it is not retried, so there is no prompt loop and no lockout.
+- **The forward.** ssh forwards to a unix socket in a 0700 folder, never to a TCP port. It runs with `StrictHostKeyChecking=ask`, the application's own known-hosts file, `ExitOnForwardFailure`, no control master, and a clean environment: PATH, HOME and what `Options.Askpass` gives, nothing else. Without an askpass it runs in batch mode and can ask nothing. A target or host that could pass for an option is refused, and the target comes after `--`. A changed host key or a refused login stops the tunnel ("failed"); it is not retried, so there is no prompt loop and no lockout. With an askpass, a run that ends before its socket appeared stops the tunnel too, unless ssh's message shows it never reached the login, since it may have asked the person; a tunnel that never came up stops after 5 tries. The socket's folder may not hold a colon (ssh's `-L` would split there) or be too long for a socket's path; one the module made is removed by `CloseAll`, and a socket is removed only once ssh is gone.
 - **Its own origin.** Each tunnel is `http://t-RANDOM.localhost:PORT`, on its own loopback port. Its page can't read the application's responses, its DOM or another tunnel's, since each is another origin. A far end's `Set-Cookie` loses any `Domain`, so its cookies stay host-only, and one of the tunnel's own cookie name is dropped.
 - **Its token.** The tunnel's cookie holds 256 random bits and is HttpOnly. The person's door hands out a login link with a one-time code (256 bits, two minutes); the login path sets the cookie and redirects to `/`. Every other request needs the cookie. The agent's commands print a tunnel's name and state, never a link or a code.
 - **Checks on every request.** The Host header must be the tunnel's own (`421` otherwise), against DNS rebinding. A websocket, and anything but GET and HEAD, must carry the tunnel's exact Origin. A request that the browser marks as from another site (`Sec-Fetch-Site`) may only load the tunnel as a page, not fetch from it. Checked in headless Chromium: a hostile tunnel page could not read the application, its cookie, or another tunnel; its fetches, POSTs and websocket to another tunnel were refused before the far end; top navigation, popups and `parent.document` were blocked.
-- **What goes to the far end.** Only the cookies it set itself through this tunnel; never the tunnel's cookie; `Authorization` only once it asked for HTTP authentication; no `Referer`, no `X-Forwarded-*`. Answers lose every `Access-Control-*` header, so the far end can't open itself to other origins, and carry `Referrer-Policy: no-referrer`. No URL or query string is logged.
+- **What goes to the far end.** Only the cookies it set itself through this tunnel; never the tunnel's cookie; request headers from an allowlist (DECISIONS.md), so no `Referer`, `Sec-Fetch-*`, client hints, `Forwarded` or `X-Forwarded-*`. `Authorization` passes, since a browser sends it to the tunnel's origin only from that origin's own challenge or script. Answers lose every `Access-Control-*` header, so the far end can't open itself to other origins, and carry `Referrer-Policy: no-referrer`. A 1xx answer keeps only `Link`, so an Early Hints `Set-Cookie` can't skip the rewrite. No URL or query string is logged.
 - **frame.** `sandbox="allow-scripts allow-same-origin allow-forms"`, `referrerpolicy=no-referrer`, `allow=""`: no top navigation, no popups, no camera or the like. The origin it keeps is the tunnel's.
-- **The two doors.** A tunnel the agent asks for to a target not in `Options.Allowed` waits as "pending" until the person allows it in the widget, which shows the target from the module's record.
+- **The two doors.** A tunnel the agent asks for waits as "pending" until the person allows it in the widget, which shows the target and remote from the module's record, unless `Options.Allowed` covers it: a target alone covers only its far end's loopback, other remotes need their own entry. Each tunnel has an id, new for every open; the person's approve, login and close carry it with the target and remote shown, so the agent can't swap a tunnel under a name between what the person sees and what they click. The agent closes only tunnels it opened, holds at most 8 of the 32, and a pending tunnel goes after 10 minutes.
 
 **What it does not protect.**
 
+- **The tunnel's cookie goes to every port of its host name.** Cookies are kept by host, not port, and it is `SameSite=None`, so any page can make the browser send it to `t-X.localhost` on another port. The far end's page knows its own host name; another local user's server on a loopback port, aimed at by such a page, gets the cookie and can use the tunnel as the person until it closes. The host name's 32 random bits keep out only those who have not seen it. A cookie can't be bound to a port; a token in every path would, but breaks pages that use absolute paths.
+- **A reconnect asks again.** A tunnel that was up and dropped is brought back without a limit, and with an askpass each reconnect is a new prompt for the person (secret remembers nothing). A refused or cancelled one stops it.
+- **`X-` headers pass to the far end.** A browser adds none by itself, but an extension can, and those go to the far end.
 - **Cookies are `SameSite=None`.** The application's frame is another site than the tunnel, and Chromium neither sets nor sends a Lax or Strict cookie in such a frame (tested). So the tunnel's cookie, and the far end's (rewritten the same way), go with cross-site requests too. The Origin and `Sec-Fetch-Site` checks stand in for SameSite; a browser that sends no `Sec-Fetch-*` headers can still make a cross-site GET that carries the cookie, without reading the answer. A far end with side effects on GET is exposed to that, as it would be on its own.
 - **Browsers that block third-party cookies** (Safari, strict settings) can't show a tunnel in the frame; it opens in a tab only if the widget has no frame.js.
 - **Clickjacking of a tunnel's page** by another page: the module sends no `frame-ancestors` for it, since it doesn't know the application's origin.
@@ -79,3 +82,16 @@ Built; not yet through its hostile review.
 - **A process of the same user** can connect to the socket directly, read the cookie from the browser's storage or the module's memory, or ptrace ssh. That includes the agent's programs on a local run context.
 - **A browser that doesn't resolve `*.localhost` to loopback**: the tunnel doesn't load, since only its own host name is accepted.
 - **A compromised far end, or an sshd** that lies about the forward.
+
+**What the hostile review found, and what was done.**
+
+- The agent could swap a tunnel's target between what the person saw and approved, since approve, login and close took a name: ids, with the target and remote shown.
+- The agent could close the person's tunnels: only its own now.
+- `Allowed` covered the target only, so the agent could forward to anything the far end reaches: a target alone now covers its loopback only.
+- Login failures other than a changed key or "Permission denied" were retried for ever, each a new askpass prompt: fatal before the socket with an askpass, at most 5 tries.
+- The agent could fill all 32 slots, and pending never expired: 8 for the agent, 10 minutes.
+- A data race in `Check`, and a stale "up" after "down" from a run that had ended: reads under the lock, run numbers.
+- `CloseAll` left the temporary folder, `Close` removed the socket before ssh was surely dead, and the folder's path was not checked: done.
+- Header stripping was a denylist, and `Authorization` passed for good after one `WWW-Authenticate`: an allowlist, and `Authorization` decided (DECISIONS.md).
+- A `Set-Cookie` in a 1xx answer skipped the rewrite: 1xx keep only `Link`.
+- The cookie on other ports of the tunnel's name: written down above, not fixed.
