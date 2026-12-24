@@ -254,7 +254,7 @@ A module adds its own lists through `Module.Session` and `Module.Root`. The sche
 
 ## 4. Modules
 
-Each module has a tiny example host under `examples/<module>/`. The example uses that module and nothing else besides `host`, `shell`, and `backend`'s fake model. Widgets are plain custom elements. Each module embeds its own widget files; `widgets` embeds the shared `bittle.css` and the table, and `widgets.Handler` serves them all under one path. Every widget imports `client.js` from `web` for fetch and the event stream, and `bittle.css` for the colours and the table look; that is the one shared dependency. A widget's server side is its module's `http.Handler`, which the application mounts behind `guard`.
+Each module has a tiny example host under `examples/<module>/`. The example uses that module and nothing else besides `host`, `shell`, and `backend`'s fake model. Widgets are plain custom elements. Each module embeds its own widget files; `widgets` embeds the shared `bittle.css`, the table, and the chat with its compose box, and `widgets.Handler` serves them all under one path. Every widget imports `client.js` from `web` for fetch and the event stream, and `bittle.css` for the colours and the table look; that is the one shared dependency. A widget's server side is its module's `http.Handler`, which the application mounts behind `guard`.
 
 | Module | Imports, and why | Budget |
 |---|---|---|
@@ -272,7 +272,7 @@ Each module has a tiny example host under `examples/<module>/`. The example uses
 | `guard` | nothing | 120 |
 | `cli` | nothing: it talks to `web` over HTTP | 200 |
 | `table` | client.js | 500 JS |
-| `chat` | client.js | 500 JS, with the compose box |
+| `chat` | client.js | 600 JS + 150 CSS, and 120 JS for the compose box |
 | `term` | an application: host, shell, backend | 300 |
 
 **shell.** It runs a session's programs where its run context says: on this machine, over SSH, in a container, in WSL, or through a chain of those. Its far end is one ordinary bash process, `runner.sh`, which needs nothing installed. Prefix commands from a program travel back over the same connection, so they work at the far end too, and their answers stream back in chunks. The full output stays in a file there. The runner kills a program whose output passes a limit (100 GB by default) or whose disk falls below a floor (10 GB free); it checks the disk at the far end, every few seconds. Each program's process group is kept in a file, so a restart kills what is left. Programs start with a clean environment: no API key and no token of the person's door, only what the application names. The SSH hops at the start of a chain each run on this machine as their own ssh, each the `ProxyCommand` (with `-W`) of the next, so each gets the application's own options (`Options.SSHOptions(hop)`, such as `secret`'s pinned host-key checks) and its own askpass (`Options.SSHEnv(hop, of)`, usually `secret.Env` for that hop), and every one of them can ask for a password or a host key. Hop n's ssh runs with `BITTLE_SSH_HOP=n`. An SSH hop after a container or WSL runs over there, in batch mode: it needs a key or an agent there. `shell.Local()` is the runner with no hops.
@@ -395,13 +395,16 @@ Every POST needs `X-Bittle: 1`, a header a form can't send, and a body of at mos
 
 A page that fails or does not answer in time is tried again, later each time, and a page that leaves the screen is no longer waited for.
 
-**chat** (g). The chat view, virtualised: a bounded DOM, with pages of history fetched ahead from `history`'s endpoints. It shows the person's and the agent's messages. With the full log it shows every kind, and a watchdog turn stays under the job it looked at. It also holds the compose box:
+**chat** (g). The chat view and the compose box, in `widgets` (`chat.js`, `chat.css`, `compose.js`), since they have no Go side of their own: they read history's and web's endpoints through `client.js`. (Changed 2026-12-24 as built: the elements, their attributes and events, and a budget for each.)
 
-- a draft per session;
-- Enter sends, Shift+Enter starts a new line;
-- the text comes back if a send fails;
-- it is read-only while the session can't be written to;
-- an optional notification when the session goes idle. It is judged by one measure: at 10,000 interactions, opening the session, scrolling back and jumping anywhere are each immediate, in under 100 ms in headless Chromium on this machine.
+- `<bittle-chat session="N" src="...">` shows session N's conversation. `src` is history's endpoint, by default `history` under web's base. Its rows are the items of history's lists `inbox`, `agent`, `programs` and `replies`, in the record's order: the person's messages, the agent's (messaging's list, or without it the scripts themselves), a reply that did not run, and a compaction as a marker. A turn's scripts fold under its first message: a click shows the script, its output's head and tail, the watchdog looks at it (asked for when it opens, wherever they are among the other rows), and its full output from web's output endpoint, live while it runs. Replies that ran and watchdog programs take no room of their own.
+- It is virtualised: only the rows near the screen are elements, each as tall as it is, measured once shown; the row at the top of the screen keeps its place when a height above it changes, and the spacer is squeezed past 8,000,000 px as the table's is. A page is fetched once scrolling rests.
+- It follows the session through web's event stream: an event of one of its lists reads history's `after=` the last row's version it holds, so a reconnect or a restart loses and repeats nothing; a program's end reads that row again. At the bottom it stays there; above, a button counts the new messages.
+- The bar has a turn box (`find(turn)`, one `turn=` request), a search box (`q=`, the newest 50 matches; a click is `reveal(row)`), Latest (`end()`), where the screen is, and errors. It fires no events.
+- `<bittle-compose session="N">` posts through web's `sessions/N/send`. Enter sends, Shift+Enter starts a new line. The draft is kept per session for the tab, and a failed send keeps it and says why. Sending waits while the event stream is not connected or the session is broken, and the box says why; a Stop button shows while the session works. It fires `sent` with `{session, text}`.
+- Both work under guard's CSP (no inline script or style: CSSOM only), are reachable by the keyboard, and have roles: the chat is a `feed` of `article`s with their place.
+
+It is judged by these measures, at 10,000 turns in headless Chromium on this machine (`examples/chat/browser.mjs`): it opens showing the latest within 1 s; scrolling back keeps frames under 20 ms median and 50 ms at the 99th percentile; a jump anywhere, by the scrollbar, the turn box or a search result, shows its rows within 100 ms; and the row elements stay bounded. An optional notification when the session goes idle is not built yet.
 
 **term.** The minimal terminal harness, an application built from `host`, `shell` and `backend`. It reads lines, sends them as messages, prints the stream, and switches between sessions. It is mainly for trying real models.
 
@@ -415,7 +418,7 @@ Few, quick, and aimed at real risk. The owner prefers reasoning through the code
 - crash recovery in `host`: kill the process at each point, open again, and check that nothing is lost and no program survives;
 - secret leakage: a known password goes through `secret` into a real ssh login. Then trak, the logs, the events, the environment, ssh's stderr and the disk are searched for it;
 - the tunnel's isolation: a proxied page tries to reach the application, its cookies and another tunnel, in headless Chromium;
-- `history` and the chat widget at 10,000 turns, timed against the targets above;
+- `history` and the chat widget at 10,000 turns, timed against the targets above (`history/timing_test.go`, `examples/chat/browser.mjs`);
 - each example host builds and runs once;
 - the table widget in headless Chromium at 10,000 and 1,000,000 rows (`examples/table/browser.mjs`): a drag down the scrollbar, follow mode over a hung endpoint, retries, the keys and aria.
 

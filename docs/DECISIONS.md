@@ -262,3 +262,32 @@ Where the plan was silent, the simplest thing that fits. Each can be changed.
 
   The page at a turn is the tightest: its prompt, and the rows of each list after it, are three places of the file read fresh. Other sessions slow a fresh read by about four, which is the format's own cost where sessions interleave: the same rows need more index lines. A second read of the same rows is under 1 ms either way. The test file is written by `gen_test.go` straight through trak, list by list as `host/record.go` writes them, on a file the host made, so its schema is the host's: 10,000 turns in 0.5 s, the 50 sessions in 4 s.
 * Lines: about 890 Go lines without tests, blank lines and comments, against 500. The searches near a guess, the turner and the offset in a merge are about 150 of them, and the targets in a file of interleaved sessions need them; the HTTP side, with its four ways to pick a page and its answer types, about 240.
+
+## chat (`widgets/chat.js`, `chat.css`, `compose.js`)
+
+* The files live in `widgets` and its embed: the chat has no Go side, it reads history's and web's endpoints, and the application stays one binary. A Go package of its own would only embed three files.
+* A row is one item of history's lists `inbox,agent,programs,replies`, so the chat's index is history's offset and any page is one request. How a row is shown follows from its kind and from its neighbours held (up to 6 on each side): an agent's first message of a turn shows that turn's scripts; a script with a message of its turn beside it takes no room, one without (no messaging, or a bare `done`) is shown as what the agent said; a reply that ran, or failed, and watchdog and monitor programs take no room. A turn's items are not always next to each other (a message of the person sent while a job runs belongs to the next turn), so the chat never assumes turns grow with the row.
+* Watchdog looks are read when their job's fold opens: `lists=programs&offset=JOB`, the programs right after the job (one job runs at a time, so its looks follow it in that list), wherever they lie among the other rows. The old draft nested a look only when it was the next row.
+* Heights: each row's is measured once it is drawn (one layout per frame, for the rows new in it), guessed from its kind's measured average while it is held but not drawn, and the average of all for a row never fetched. Before and after any change of heights the row at the top of the screen keeps its place (`#keep`), so pages that arrive, and measurements, never move what is shown; at the bottom the bottom is kept instead. The scroll position is the table's: a place in the full list in px, mapped to the scrollbar, squeezed past 8,000,000 px. Heights are kept for every row; row data only for 6,000 around the screen.
+* Pages are fetched once scrolling rests 40 ms (the table's 60, for the 100 ms jump), or every 200 ms of a long scroll; a page that leaves the screen is aborted, a failed one is tried again later each time.
+* Following: an event of the session's `inbox`, `messages`, `replies` or `programs` reads `after=` the last row's version held, looping while the page is full (`more`, or 1,000 rows). The rows after a version come after every row counted, so each is appended once, in order; a row whose id is held replaces it. The version is the last row's, never the page's: a full page's `version` is the file's and would skip rows. An event whose `version` the chat has already read is skipped, where web sends it. A program's end (`programs.N.end`) reads that program's row again, and the open folds read their looks again. A `reset` from the stream, or the stream opening, reads `after=` again: a restart loses and repeats nothing (the browser test checks the chat's count against history's after one).
+* "N new messages" counts the person's and the agent's rows that came while the chat was not at the bottom; the person's own count too, since another page or the cli may have sent them.
+* `#find` is `turn=T&limit=1`: its row's id, then the page around its offset (history's offset at a turn is close, not exact, since a turn's inbox rows start a prompt earlier than its other lists), and the row by id. A search result jumps the same way with its own id. A hit that takes no room shows its turn's nearest shown row, and a script hit opens its fold.
+* Search lists the newest 50 of `q=`, newest first. history reads every item for it: about 0.5 s at 10,000 turns, which is history's cost, not the chat's.
+* Full output is read from web's output endpoint 64 KB a click, shown as it streams, live while the program runs; history's head and tail are shown until then.
+* Messaging's kind and watchdog flag are used where history's rows have them (`message`, `watchdog`): a blocked message is marked, a watchdog's message says so; without them the chat works the same.
+* compose keeps the draft in sessionStorage, per session, for the tab. Sending waits while the stream is not connected or the session is broken, but the box stays editable, so a draft can be written offline. The Stop button shows in every state but idle and broken. No idle notification yet.
+* Under the CSP: nothing inline; heights and the window's place are set through CSSOM (`style.height`, `style.transform`), which the CSP allows. The page links `bittle.css` and `chat.css` itself.
+* Over budget: chat.js is about 680 lines of code without comments and blank lines (800 with them), against 600. The folds with their looks and streamed output are about 110 of it, search and the jumps about 70; the virtual list with measured heights, the follow by versions and the fetching are the rest. compose.js is 109 of 120, chat.css 60 of 150.
+* **Timings**, `examples/chat/browser.mjs`, headless Chromium, 1200x800, a generated session of 10,000 turns (11,432 prompts, 38,194 rows), on a 4-CPU machine loaded by other work (load average 3 to 4.5):
+
+  | | measured | target |
+  |---|---:|---:|
+  | open, from navigation to the latest rows shown | 76 to 126 ms | 1 s |
+  | scrolling back by wheel, 240 notches, about 370 frames | median 16.7 ms, p99 16.8 ms, worst 33 ms | 20 / 50 ms |
+  | jump by the scrollbar to 30% (scrollTop, as a drag ends) | 70 to 75 ms | 100 ms |
+  | jump by the turn box, four turns | 16 to 61 ms | 100 ms |
+  | jump to a search result, after the click | 16 to 26 ms | 100 ms |
+  | row elements in the page | at most 17 (bound 160) | bounded |
+
+  The whole test takes about 16 s, the generation of the session 0.5 s.
