@@ -72,8 +72,9 @@ const Prompt = "`bittle tunnel open TARGET [HOST:]PORT [--name NAME]` opens an S
 	"A target the person has not allowed waits for their yes."
 
 // Command is the agent's door: it never prints a token or a login link,
-// can't approve its own tunnel, and closes only tunnels the agent opened.
-// The host passes the arguments after the word "tunnel".
+// can't approve its own tunnel, and lists, checks and closes only tunnels the
+// agent opened; the person's stay unseen. The host passes the arguments after
+// the word "tunnel".
 func (ts *Tunnels) Command(args []string, out io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprintln(out, Usage)
@@ -92,17 +93,19 @@ func (ts *Tunnels) Command(args []string, out io.Writer) int {
 		}
 		for end := time.Now().Add(15 * time.Second); t.State == "starting" && time.Now().Before(end); {
 			time.Sleep(100 * time.Millisecond)
-			t = ts.get(t.Name)
+			t = ts.again(t)
 		}
 		fmt.Fprintln(out, describe(t))
 		return map[bool]int{true: 0, false: 1}[t.State == "up" || t.State == "pending"]
 	case args[0] == "list" && len(args) == 1:
 		for _, t := range ts.List() {
-			fmt.Fprintln(out, describe(t))
+			if t.ByAgent {
+				fmt.Fprintln(out, describe(t))
+			}
 		}
 		return 0
 	case args[0] == "check" && len(args) == 2:
-		s, err := ts.Check(args[1])
+		s, err := ts.check(args[1], true)
 		if err != nil {
 			fmt.Fprintln(out, err)
 			return 1
@@ -127,6 +130,18 @@ func (ts *Tunnels) get(name string) Tunnel {
 		return t.view()
 	}
 	return Tunnel{Name: name, State: "closed"}
+}
+
+// again is tunnel v as it is now, found by its id, or closed: the agent's
+// open waits on its own tunnel, not on one of the same name opened since.
+func (ts *Tunnels) again(v Tunnel) Tunnel {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	if t := ts.all[v.Name]; t != nil && t.ID == v.ID {
+		return t.view()
+	}
+	v.State, v.Error = "closed", ""
+	return v
 }
 
 func describe(t Tunnel) string {

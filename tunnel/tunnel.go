@@ -94,13 +94,24 @@ const (
 	maxDir     = 80 // leaves room for "/NNNNNNNNNN.sock" in a socket's path
 	maxTunnels = 32
 	maxAgent   = 8 // of them asked for by the agent, pending or not
+	maxLen     = 255
 )
 
 var (
-	validTarget = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.@%-]*$`)
-	validHost   = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
-	validName   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,40}$`)
+	validUser = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.%-]*$`)
+	validHost = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
+	validName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,40}$`)
 )
+
+// validTarget is true for "host" or "user@host", each of which starts with a
+// letter, digit or underscore, so neither can pass for an option.
+func validTarget(target string) bool {
+	user, host, hasUser := strings.Cut(target, "@")
+	if !hasUser {
+		user, host = "", user
+	}
+	return len(target) <= maxLen && validHost.MatchString(host) && (!hasUser || validUser.MatchString(user))
+}
 
 // New makes the socket folder; it opens no tunnel.
 func New(o Options) (*Tunnels, error) {
@@ -147,7 +158,7 @@ func New(o Options) (*Tunnels, error) {
 		retry: time.Second, tmp: tmp, csp: csp(o.Ancestors)}
 	for _, a := range o.Allowed {
 		target, remote, pair := strings.Cut(strings.TrimSpace(a), " ")
-		if !validTarget.MatchString(target) {
+		if !validTarget(target) {
 			return nil, fmt.Errorf("tunnel: Options.Allowed: not a target: %q", a)
 		}
 		if pair {
@@ -165,6 +176,9 @@ func New(o Options) (*Tunnels, error) {
 // remoteOf checks "host:port", and makes a bare port one on the far end's
 // own localhost.
 func remoteOf(remote string) (string, error) {
+	if len(remote) > maxLen {
+		return "", fmt.Errorf("not host:port: %d bytes", len(remote))
+	}
 	if !strings.Contains(remote, ":") {
 		remote = "localhost:" + remote
 	}
@@ -206,8 +220,8 @@ func (ts *Tunnels) env(target string) []string {
 // localhost) through target. A tunnel the agent asks for that Allowed does
 // not cover waits as pending until Approve.
 func (ts *Tunnels) Open(target, remote, name string, byAgent bool) (Tunnel, error) {
-	if !validTarget.MatchString(target) {
-		return Tunnel{}, fmt.Errorf("not a target: %q", target)
+	if !validTarget(target) {
+		return Tunnel{}, fmt.Errorf("not a target: %.80q", target)
 	}
 	remote, err := remoteOf(remote)
 	if err != nil {
@@ -547,14 +561,23 @@ func (ts *Tunnels) Origins() []string {
 }
 
 // Check says whether the socket takes a connection, and whether HTTP answers.
-func (ts *Tunnels) Check(name string) (string, error) {
+func (ts *Tunnels) Check(name string) (string, error) { return ts.check(name, false) }
+
+// check is Check; byAgent only for a tunnel the agent opened.
+func (ts *Tunnels) check(name string, byAgent bool) (string, error) {
 	ts.mu.Lock()
 	t := ts.all[name]
+	if t != nil && byAgent && !t.ByAgent {
+		t = nil
+	}
 	var state, socket, remote string
 	if t != nil {
 		state, socket, remote = t.State, t.socket, t.Remote
 	}
 	ts.mu.Unlock()
+	if t == nil && byAgent {
+		return "", fmt.Errorf("no tunnel %s that the agent opened", name)
+	}
 	if t == nil {
 		return "", fmt.Errorf("no tunnel %s", name)
 	}

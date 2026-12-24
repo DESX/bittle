@@ -562,3 +562,46 @@ func TestHandler(t *testing.T) {
 		t.Errorf("login: %d %s", code, body)
 	}
 }
+
+// Targets and remotes that could pass for an option, or are too long.
+func TestTargets(t *testing.T) {
+	ts, _, _ := setup(t)
+	for _, c := range []struct {
+		target, remote string
+		ok             bool
+	}{
+		{"box", "80", true}, {"me@box.example", "db:5432", true}, {"a.b_c@h-1", "80", true},
+		{"a@-ebash", "80", false}, {"-oProxyCommand=x", "80", false}, {"-a@b", "80", false}, {"a@", "80", false},
+		{"@b", "80", false}, {"a@b@c", "80", false}, {"me@" + strings.Repeat("h", 300), "80", false},
+		{"me@box", strings.Repeat("h", 300) + ":80", false}, {"me@box", "-x:80", false},
+	} {
+		_, err := ts.Open(c.target, c.remote, "", false)
+		if (err == nil) != c.ok {
+			t.Errorf("%.40s %.40s: %v, want ok %v", c.target, c.remote, err, c.ok)
+		}
+	}
+}
+
+// The agent's list and check see only its own tunnels.
+func TestAgentSeesItsOwn(t *testing.T) {
+	ts, _, _ := setup(t) // the agent's "ui"
+	if _, err := ts.Open("me@secret-box", "9000", "private", false); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	ts.Command([]string{"list"}, &out)
+	if !strings.Contains(out.String(), "ui up") || strings.Contains(out.String(), "secret-box") {
+		t.Fatalf("the agent's list: %q", out.String())
+	}
+	out.Reset()
+	if ts.Command([]string{"check", "private"}, &out) == 0 || strings.Contains(out.String(), "up") {
+		t.Fatalf("the agent checked the person's tunnel: %q", out.String())
+	}
+	if ts.Command([]string{"check", "ui"}, io.Discard) != 0 {
+		t.Fatal("the agent could not check its own")
+	}
+	waitState(t, ts, "private", "up")
+	if s, err := ts.Check("private"); err != nil || !strings.HasPrefix(s, "up") {
+		t.Fatalf("the application's Check: %q %v", s, err)
+	}
+}
