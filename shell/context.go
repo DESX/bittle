@@ -1,10 +1,12 @@
-// Package shell runs scripts where a session's run context says: on this
-// machine, over SSH, in a container, or through a chain of those.
 package shell
 
 import (
+	"cmp"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 )
 
@@ -50,8 +52,26 @@ func ParseContext(s string) ([]Hop, error) {
 	return hops, nil
 }
 
-// Programs names the programs for the first hop.
+// Programs names the programs for the first hop; "" finds them on PATH. With
+// no hops, Bash runs runner.sh here: see localBash.
 type Programs struct{ Bash, SSH, Docker, WSL string }
+
+// localBash is the bash for a run on this machine: Programs.Bash, else on
+// Windows Git for Windows' bash.exe, looked for where its installer puts it
+// (the bash.exe of System32, first on PATH, would run in WSL instead), else
+// bash on PATH.
+func localBash(p Programs) string {
+	if p.Bash != "" || runtime.GOOS != "windows" {
+		return cmp.Or(p.Bash, "bash")
+	}
+	for _, dir := range []string{os.Getenv("ProgramFiles"), os.Getenv("ProgramW6432"), os.Getenv("LOCALAPPDATA") + `\Programs`} {
+		b := filepath.Join(dir, "Git", "bin", "bash.exe")
+		if _, err := os.Stat(b); err == nil && dir != "" {
+			return b
+		}
+	}
+	return "bash"
+}
 
 // boot is the command at the far end: it reads the runner script up to a zero
 // byte and becomes it, with the rest of stdin left for the runner's commands.
@@ -62,9 +82,7 @@ const boot = `IFS= read -r -d "" s; eval "$s"`
 func command(hops []Hop, p Programs, sshOpts []string) []string {
 	argv := []string{"bash", "-c", boot}
 	if len(hops) == 0 {
-		if p.Bash != "" {
-			argv[0] = p.Bash
-		}
+		argv[0] = localBash(p)
 		return argv
 	}
 	for i := len(hops) - 1; i >= 0; i-- {

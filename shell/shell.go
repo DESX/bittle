@@ -42,8 +42,8 @@ type Options struct {
 
 const (
 	headSize    = 2000
-	chunkSize   = 32 << 10 // of an answer
-	window      = 8        // chunks of an answer on the way
+	chunkSize   = 256 << 10 // of an answer
+	window      = 8         // chunks of an answer on the way, each in its own slot file
 	killWait    = 5 * time.Second
 	dialTimeout = 2 * time.Minute
 	lostWhy     = "lost: the connection to the run context was lost"
@@ -78,39 +78,64 @@ func Runner(o Options) func(host.RunnerConfig) (host.Runner, error) {
 		if c.Tail <= 0 {
 			c.Tail = 8000
 		}
-		return &runner{o: o, cfg: c}, nil
+		return &runner{o: o, cfg: c, stop: make(chan struct{})}, nil
 	}
 }
 
 type runner struct {
-	o      Options
-	cfg    host.RunnerConfig
-	mu     sync.Mutex
-	conn   *conn
-	closed bool
+	o    Options
+	cfg  host.RunnerConfig
+	dial sync.Mutex    // one dial at a time; Close does not wait for it
+	stop chan struct{} // closed by Close, which also ends a dial
+	mu   sync.Mutex
+	conn *conn
 }
 
-func (r *runner) Run(n int, program string, env []string) (host.Job, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.closed {
-		return nil, errors.New("the runner is closed")
+var errClosed = errors.New("the runner is closed")
+
+func (r *runner) closed() bool {
+	select {
+	case <-r.stop:
+		return true
+	default:
+		return false
 	}
-	if r.conn == nil || !r.conn.alive() {
-		c, err := dial(r.o, r.cfg)
-		if err != nil {
+}
+
+// Run starts a program. Only a dial waits, for at most dialTimeout or until
+// Close; nothing waits for a command or for the far end to read.
+func (r *runner) Run(n int, program string, env []string) (host.Job, error) {
+	r.dial.Lock()
+	defer r.dial.Unlock()
+	r.mu.Lock()
+	c := r.conn
+	r.mu.Unlock()
+	if r.closed() {
+		return nil, errClosed
+	}
+	if c == nil || !c.alive() {
+		var err error
+		if c, err = dial(r.o, r.cfg, r.stop); err != nil {
 			return nil, err
 		}
+		r.mu.Lock()
 		r.conn = c
+		r.mu.Unlock()
+		if r.closed() { // Close came while it dialled
+			c.close()
+			return nil, errClosed
+		}
 	}
-	return r.conn.run(n, program, env)
+	return c.run(n, program, env)
 }
 
-// Close ends the connection. Programs that still run are killed.
+// Close ends the connection, and with it every program; it does not wait.
 func (r *runner) Close() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.closed = true
+	if !r.closed() {
+		close(r.stop)
+	}
 	if r.conn != nil {
 		r.conn.close()
 	}
@@ -124,7 +149,9 @@ type conn struct {
 	dir   string // the session's folder at the far end
 	cmd   *exec.Cmd
 	stdin io.WriteCloser
-	wmu   sync.Mutex // one command line at a time
+	wmu   sync.Mutex // the queue of what goes to stdin, so no one waits to write
+	queue [][]byte
+	wake  chan struct{}
 
 	mu     sync.Mutex
 	nextID int
@@ -168,9 +195,9 @@ func lines(list []string) string {
 }
 
 // dial starts the runner and waits until it is ready.
-func dial(o Options, cfg host.RunnerConfig) (*conn, error) {
+func dial(o Options, cfg host.RunnerConfig, stop <-chan struct{}) (*conn, error) {
 	argv := command(o.Hops, o.Programs, o.SSHOptions)
-	c := &conn{o: o, cfg: cfg, jobs: map[int]*job{}, asks: map[string]*ask{}, lost: make(chan struct{})}
+	c := &conn{o: o, cfg: cfg, jobs: map[int]*job{}, asks: map[string]*ask{}, lost: make(chan struct{}), wake: make(chan struct{}, 1)}
 	c.cmd = exec.Command(argv[0], argv[1:]...)
 	c.cmd.Env = environ(o)
 	var err error
@@ -192,17 +219,16 @@ func dial(o Options, cfg host.RunnerConfig) (*conn, error) {
 	errDone := make(chan struct{})
 	go c.readErr(stderr, errDone)
 	go c.read(stdout, ready, errDone)
-	go func() {
-		// The writes block until the far end reads, so they can't hold up dial.
-		// The runner's text has no zero byte; one ends it.
-		c.write(script + "\x00")
-		c.write(fmt.Sprintf("I %s %s %s %s %s\n", escape(o.Workdir), escape(o.Folder),
-			escape(cfg.Prefix), lines(cfg.Words), lines(o.Env)))
-	}()
+	go c.pump()
+	// The runner's text has no zero byte; one ends it.
+	c.send(script+"\x00", fmt.Sprintf("I %s %s %s %s %s\n", escape(o.Workdir), escape(o.Folder),
+		escape(cfg.Prefix), lines(cfg.Words), lines(o.Env)))
 	select {
 	case err = <-ready:
 	case <-time.After(dialTimeout):
 		err = errors.New("the run context did not answer")
+	case <-stop:
+		err = errClosed
 	}
 	if err != nil {
 		c.stdin.Close()
@@ -212,11 +238,39 @@ func dial(o Options, cfg host.RunnerConfig) (*conn, error) {
 	return c, nil
 }
 
-func (c *conn) write(s string) error {
+// send queues lines and data for the far end, in order; it never blocks.
+// What waits is bounded: answers send a chunk only for a credit.
+func (c *conn) send(parts ...string) {
 	c.wmu.Lock()
-	defer c.wmu.Unlock()
-	_, err := io.WriteString(c.stdin, s)
-	return err
+	for _, p := range parts {
+		c.queue = append(c.queue, []byte(p))
+	}
+	c.wmu.Unlock()
+	select {
+	case c.wake <- struct{}{}:
+	default:
+	}
+}
+
+// pump writes the queue to the far end until the connection ends.
+func (c *conn) pump() {
+	for {
+		select {
+		case <-c.wake:
+		case <-c.lost:
+			return
+		}
+		c.wmu.Lock()
+		q := c.queue
+		c.queue = nil
+		c.wmu.Unlock()
+		for _, b := range q {
+			if _, err := c.stdin.Write(b); err != nil {
+				c.stdin.Close() // the far end sees its end, and stops
+				return
+			}
+		}
+	}
 }
 
 func (c *conn) alive() bool {
@@ -243,11 +297,14 @@ func (c *conn) readErr(r io.Reader, done chan struct{}) {
 			c.mu.Unlock()
 			switch {
 			case op == "a" && a != nil:
-				a.credits <- struct{}{}
+				select {
+				case a.credits <- struct{}{}:
+				default: // more than were taken
+				}
 			case op == "g" && a != nil:
 				a.end()
 			case op == "N" || op == "P":
-				c.write(rest + "\n")
+				c.send(rest + "\n")
 			}
 		} else if line != "" {
 			c.mu.Lock()
@@ -357,7 +414,7 @@ func (c *conn) frame(line string, b *bufio.Reader) error {
 		if num(1)*1024 < c.o.MinFree {
 			c.mu.Lock()
 			for _, j := range c.jobs {
-				go j.limit("killed: less than " + size(c.o.MinFree) + " free on the disk")
+				j.limit("killed: less than " + size(c.o.MinFree) + " free on the disk")
 			}
 			c.mu.Unlock()
 		}
@@ -390,17 +447,12 @@ func (c *conn) run(n int, program string, env []string) (host.Job, error) {
 	j.id = c.nextID
 	c.jobs[j.id] = j
 	c.mu.Unlock()
-	err := c.write(fmt.Sprintf("R %d %d %d %d %s %s\n", j.id, n, headSize, c.cfg.Tail, lines(env), escape(program)))
-	if err != nil {
-		c.mu.Lock()
-		delete(c.jobs, j.id)
-		c.mu.Unlock()
-		return nil, errors.New(lostWhy[len("lost: "):])
-	}
+	c.send(fmt.Sprintf("R %d %d %d %d %s %s\n", j.id, n, headSize, c.cfg.Tail, lines(env), escape(program)))
 	return j, nil
 }
 
-// close ends the connection: the runner kills what still runs.
+// close ends the connection: at the end of its stdin, runner.sh ends every
+// program, by force after a grace. If it does not end, it is killed here.
 func (c *conn) close() {
 	c.stdin.Close()
 	go func() {
@@ -450,14 +502,16 @@ func (c *conn) answer(id string, run int, payload, stdin string) {
 			code = c.cfg.Commands(j.n, args, strings.NewReader(stdin), w)
 			w.flush()
 		}
-		c.write(fmt.Sprintf("Y %s %d\n", id, code))
+		c.send(fmt.Sprintf("Y %s %d\n", id, code))
 		c.mu.Lock()
 		delete(c.asks, id)
 		c.mu.Unlock()
 	}()
 }
 
-// answerWriter streams an answer in chunks, with only a few on the way.
+// answerWriter streams an answer in chunks, with only a few on the way. A
+// chunk is a line, A ask slot size, then its bytes; a slot's file is reused
+// once its credit has come back, when the asker has read it.
 type answerWriter struct {
 	c   *conn
 	id  string
@@ -491,14 +545,12 @@ func (w *answerWriter) flush() {
 	}
 	select {
 	case <-w.a.credits:
+		w.c.send(fmt.Sprintf("A %s %d %d\n", w.id, w.seq%window, len(w.buf)), string(w.buf))
+		w.seq++
 	case <-w.a.gone:
 		w.err = errGone
 	case <-w.c.lost:
 		w.err = errGone
-	}
-	if w.err == nil {
-		w.seq++
-		w.err = w.c.write(fmt.Sprintf("A %s %d %s\n", w.id, w.seq, base64.StdEncoding.EncodeToString(w.buf)))
 	}
 	w.buf = w.buf[:0]
 }
@@ -586,8 +638,8 @@ func (j *job) Kill() {
 	if again {
 		return
 	}
-	j.c.write(fmt.Sprintf("K %d\n", j.id))
 	time.AfterFunc(killWait, func() { j.finish(-1, "lost: it did not end after it was killed") })
+	j.c.send(fmt.Sprintf("K %d\n", j.id))
 }
 
 func (j *job) finish(code int, why string) {

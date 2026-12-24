@@ -8,7 +8,7 @@
 #   I workdir folder prefix words env  init      BITTLE-H b64(workdir LF folder)  ready
 #   R id name head tail env script     run       BITTLE-F b64(message)            can't start
 #   K id                   kill a program        O id from n LF bytes   output
-#   A ask seq b64          a chunk of an answer  Z id size              output so far
+#   A ask slot n LF bytes  a chunk of an answer  Z id size              output so far
 #   Y ask code             the answer's end      X id code size         ended
 #   N id code              a program ended       D kb                   free disk space
 #   P                      look for asks         Q ask run b64(args) b64(stdin)  a program asks
@@ -17,13 +17,15 @@
 # on the runner's stderr (fd 19, BITTLE-N and BITTLE-P), where it can't cut
 # into a frame; the runner sends that line back as a command, which wakes the
 # read in the main loop. The read's timeout only paces live output and the
-# disk check. An answer comes in chunk files of ctl/; the asker reads them in
-# order and says BITTLE-a for each, so only a few are ever on the way.
+# disk check, which also runs at least once a second when commands keep it
+# busy. An answer comes in chunk files of ctl/; the asker reads them in order
+# and says BITTLE-a for each, so only a few are ever on the way.
 set -m
 shopt -s nullglob
 declare -a PID OUT NAME SENT SEEN HEAD TAIL KILLAT
-D= V= DFAT=0 LIVE=32768
+D= V= DFAT=0 TICK=0 LIVE=32768 FULL=0
 exec 19>&2
+dd if=/dev/null of=/dev/null iflag=fullblock 2>/dev/null && FULL=1
 
 # dec puts a command's value in V.
 dec() {
@@ -31,6 +33,23 @@ dec() {
   [ "$1" = - ] || printf -v V %b "$1"
 }
 enc() { base64 | tr -d '\r\n'; }
+
+# take copies exactly n bytes of stdin to a file. bash's read takes a pipe a
+# byte at a time and head -c reads ahead, so dd does it: whole with GNU's
+# fullblock, else a read at a time, counted from what dd reports.
+take() { # n file
+  if ((FULL)); then
+    dd bs="$1" count=1 iflag=fullblock of="$2" 2>/dev/null
+    return
+  fi
+  local left=$1 got
+  : > "$2"
+  while ((left > 0)); do
+    got=$(dd bs="$left" count=1 2>&1 >> "$2" | sed -n 's/^\([0-9]*\) bytes.*/\1/p')
+    ((got > 0)) || return 1
+    left=$((left - got))
+  done
+}
 
 fail() {
   printf 'BITTLE-F %s\n' "$(printf %s "$1" | enc)"
@@ -107,8 +126,7 @@ while :; do
     fi
   done
   case $n in E*) exit "${n#E }" ;; esac
-  base64 -d < "$ctl/$id.$n" || exit 1
-  rm -f -- "$ctl/$id.$n"
+  cat -- "$ctl/$id.$n" || exit 1
   { echo "BITTLE-a $id" >&19; } 2>/dev/null
 done
 STUB
@@ -231,8 +249,12 @@ asks() {
 # the asker is gone.
 tell() { [ -p "$D/ctl/$1.res" ] && printf '%s\n' "$2" 1<> "$D/ctl/$1.res"; }
 
-chunk() { # ask seq b64
-  [ -p "$D/ctl/$1.res" ] && printf %s "$3" > "$D/ctl/$1.$2" && tell "$1" "$2"
+chunk() { # ask slot n, then n bytes; a gone asker's are dropped
+  if [ -p "$D/ctl/$1.res" ]; then
+    take "$3" "$D/ctl/$1.$2" && tell "$1" "$2"
+  else
+    take "$3" /dev/null
+  fi
 }
 
 stop() { # kill a program and everything it started: ask first, force later
@@ -273,11 +295,21 @@ while :; do
   fi
   if [ -n "$D" ]; then
     asks
-    # Only when a tick passed: at full speed the end of a program is all that matters.
-    ((code > 128 && ${#PID[@]})) && jobs_step
+    # When a tick passed, or a second while commands keep the loop busy.
+    if ((${#PID[@]})) && ((code > 128 || SECONDS >= TICK)); then
+      TICK=$((SECONDS + 1))
+      jobs_step
+    fi
   fi
 done
-for id in "${!PID[@]}"; do
-  kill -TERM -- "-${PID[id]}" 2>/dev/null
+# The host is gone: end every program, by force after 2 seconds.
+signal() { for id in "${!PID[@]}"; do kill -"$1" -- "-${PID[id]}" 2>/dev/null; done; }
+signal TERM
+for ((i = 0; i < 20; i++)); do
+  live=0
+  for id in "${!PID[@]}"; do kill -0 -- "-${PID[id]}" 2>/dev/null && live=1; done
+  ((live)) || break
+  sleep 0.1
 done
+signal KILL
 exit 0
