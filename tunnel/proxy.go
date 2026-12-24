@@ -86,8 +86,7 @@ func (ts *Tunnels) proxy(t *Tunnel) http.Handler {
 			ts.login(t, w, r)
 			return
 		}
-		c, err := r.Cookie(cookieName)
-		if err != nil || subtle.ConstantTimeCompare([]byte(c.Value), []byte(t.cookie)) != 1 {
+		if !loggedIn(t, r) {
 			http.Error(w, "this tunnel needs its login link", http.StatusUnauthorized)
 			return
 		}
@@ -95,9 +94,23 @@ func (ts *Tunnels) proxy(t *Tunnel) http.Handler {
 	})
 }
 
+// loggedIn is true if any cookie of the tunnel's name holds its value: a page
+// of another port of the host name can set one of that name that comes first.
+func loggedIn(t *Tunnel, r *http.Request) bool {
+	ok := false
+	for _, c := range r.Cookies() {
+		if c.Name == cookieName && subtle.ConstantTimeCompare([]byte(c.Value), []byte(t.cookie)) == 1 {
+			ok = true
+		}
+	}
+	return ok
+}
+
 // login turns a one-time code into the cookie, then goes to a clean URL.
 // The cookie is SameSite=None, since the tunnel's page is shown in a frame
 // of another site, the application's; the checks above stand in for SameSite.
+// It is set twice (see sameSite): browsers that store a Secure cookie on
+// http://*.localhost keep the second, the others (WebKit) the first.
 func (ts *Tunnels) login(t *Tunnel, w http.ResponseWriter, r *http.Request) {
 	code := r.URL.Query().Get("code")
 	ts.mu.Lock()
@@ -108,8 +121,9 @@ func (ts *Tunnels) login(t *Tunnel, w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "this login link is used or old; ask for a new one", http.StatusUnauthorized)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: t.cookie, Path: "/",
-		HttpOnly: true, Secure: true, SameSite: http.SameSiteNoneMode})
+	for _, line := range sameSite(cookieName + "=" + t.cookie + "; Path=/; HttpOnly") {
+		w.Header().Add("Set-Cookie", line)
+	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
@@ -176,7 +190,8 @@ func (i informational) RoundTrip(r *http.Request) (*http.Response, error) {
 	return i.RoundTripper.RoundTrip(r.WithContext(httptrace.WithClientTrace(r.Context(), trace)))
 }
 
-// inbound drops a cookie of the tunnel's name and any CORS grant, and
+// inbound drops a cookie of the tunnel's name, one without a name (a
+// browser takes "=a=b" as a cookie "a" of value "b") and any CORS grant, and
 // remembers which cookies the far end uses.
 func (ts *Tunnels) inbound(t *Tunnel, r *http.Response) {
 	h := r.Header
@@ -184,9 +199,9 @@ func (ts *Tunnels) inbound(t *Tunnel, r *http.Response) {
 	ts.mu.Lock()
 	for _, line := range h.Values("Set-Cookie") {
 		name, _, ok := strings.Cut(line, "=")
-		if name = strings.TrimSpace(name); ok && name != cookieName {
+		if name = strings.TrimSpace(name); ok && name != "" && name != cookieName {
 			t.far[name] = true
-			keep = append(keep, framed(line))
+			keep = append(keep, framed(line)...)
 		}
 	}
 	ts.mu.Unlock()
@@ -207,8 +222,8 @@ func (ts *Tunnels) inbound(t *Tunnel, r *http.Response) {
 
 // framed makes a cookie of the far end host-only, so no Domain spreads it to
 // other tunnels, and lets it work in the application's frame, which is another
-// site: SameSite=None, which needs Secure (allowed on localhost).
-func framed(line string) string {
+// site, as sameSite does.
+func framed(line string) []string {
 	var parts []string
 	for i, p := range strings.Split(line, ";") {
 		a := strings.ToLower(strings.TrimSpace(p))
@@ -216,5 +231,16 @@ func framed(line string) string {
 			parts = append(parts, p)
 		}
 	}
-	return strings.Join(parts, ";") + "; SameSite=None; Secure"
+	return sameSite(strings.Join(parts, ";"))
+}
+
+// sameSite gives a cookie twice. A frame of another site needs SameSite=None,
+// which needs Secure; Chromium and Firefox store a Secure cookie from
+// http://*.localhost, WebKit does not. So first the cookie without Secure,
+// SameSite=Lax, which WebKit keeps (a tab works there; WebKit blocks a
+// frame's cookies anyway), then with Secure and SameSite=None, which replaces
+// it in the others. Secure adds nothing here: the tunnel is plain HTTP on
+// loopback, and its cookies are host-only, so they never cross a network.
+func sameSite(line string) []string {
+	return []string{line + "; SameSite=Lax", line + "; SameSite=None; Secure"}
 }

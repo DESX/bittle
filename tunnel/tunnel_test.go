@@ -54,6 +54,7 @@ func farEnd(w http.ResponseWriter, r *http.Request) {
 	}
 	http.SetCookie(w, &http.Cookie{Name: "far", Value: "1", Domain: "localhost", SameSite: http.SameSiteLaxMode})
 	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: "forged"})
+	w.Header().Add("Set-Cookie", "="+cookieName+"=nameless; Path=/") // a browser reads a cookie of the tunnel's name
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	io.WriteString(w, "cookies=["+r.Header.Get("Cookie")+"] auth=["+r.Header.Get("Authorization")+"] origin=["+r.Header.Get("Origin")+"]")
 }
@@ -71,7 +72,8 @@ func fake(ctx context.Context, socket string, args, env []string, stderr *bytes.
 }
 
 func setup(t *testing.T) (*Tunnels, Tunnel, *http.Client) {
-	ts, err := New(Options{Dir: t.TempDir(), Forward: fake, Allowed: []string{"me@box", "me@box db:5432"}})
+	ts, err := New(Options{Dir: t.TempDir(), Forward: fake, Allowed: []string{"me@box", "me@box db:5432"},
+		Ancestors: []string{"http://127.0.0.1:7717", "http://x; script-src *"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,16 +110,20 @@ func do(t *testing.T, c *http.Client, method, u string, h map[string]string) (*h
 
 func TestProxy(t *testing.T) {
 	ts, tun, c := setup(t)
-	if r, _ := do(t, c, "GET", tun.Origin+"/", nil); r.StatusCode != 401 {
-		t.Fatalf("no cookie: %d, want 401", r.StatusCode)
+	const policy = "connect-src 'self'; frame-src 'self'; form-action 'self'; frame-ancestors 'self' http://127.0.0.1:7717"
+	if r, _ := do(t, c, "GET", tun.Origin+"/", nil); r.StatusCode != 401 || r.Header.Get("Content-Security-Policy") != policy {
+		t.Fatalf("no cookie: %d %v, want 401 and the policy", r.StatusCode, r.Header)
 	}
 	link, _ := ts.Login(ref(tun))
 	r, _ := do(t, c, "GET", link, nil)
-	if r.StatusCode != 303 || r.Header.Get("Location") != "/" || len(r.Cookies()) != 1 {
+	if r.StatusCode != 303 || r.Header.Get("Location") != "/" || len(r.Cookies()) != 2 || r.Cookies()[0].Value != r.Cookies()[1].Value {
 		t.Fatalf("login: %d %v", r.StatusCode, r.Header)
 	}
-	if set := r.Header.Get("Set-Cookie"); !strings.Contains(set, "HttpOnly") || strings.Contains(set, "Domain") {
-		t.Fatalf("cookie: %s", set)
+	// Lax without Secure first (WebKit keeps it), then None and Secure.
+	sets := r.Header.Values("Set-Cookie")
+	if !strings.HasSuffix(sets[0], "HttpOnly; SameSite=Lax") || !strings.HasSuffix(sets[1], "HttpOnly; SameSite=None; Secure") ||
+		strings.Contains(sets[0]+sets[1], "Domain") {
+		t.Fatalf("cookie: %q", sets)
 	}
 	if r, _ := do(t, c, "GET", link, nil); r.StatusCode != 401 {
 		t.Fatalf("used link again: %d", r.StatusCode)
@@ -126,16 +132,22 @@ func TestProxy(t *testing.T) {
 
 	// The first page lets the far end set its cookie; then only it goes on.
 	got, body := do(t, c, "GET", tun.Origin+"/", map[string]string{"Cookie": mine})
-	if got.StatusCode != 200 || got.Header.Get("Referrer-Policy") != "no-referrer" || got.Header.Get("Access-Control-Allow-Origin") != "" {
+	if got.StatusCode != 200 || got.Header.Get("Referrer-Policy") != "no-referrer" || got.Header.Get("Access-Control-Allow-Origin") != "" ||
+		got.Header.Get("Content-Security-Policy") != policy {
 		t.Fatalf("page: %d %v", got.StatusCode, got.Header)
 	}
-	for _, set := range got.Header.Values("Set-Cookie") {
-		if strings.HasPrefix(set, cookieName) || strings.Contains(set, "Domain") || !strings.Contains(set, "SameSite=None; Secure") {
+	far := got.Header.Values("Set-Cookie")
+	if len(far) != 2 || !strings.HasSuffix(far[0], "SameSite=Lax") || !strings.HasSuffix(far[1], "SameSite=None; Secure") {
+		t.Fatalf("far end's cookies: %q", far)
+	}
+	for _, set := range far {
+		if !strings.HasPrefix(set, "far=1") || strings.Contains(set, "Domain") {
 			t.Fatalf("far end's cookie passed as: %s", set)
 		}
 	}
+	// A cookie of the tunnel's name that another port set comes first.
 	_, body = do(t, c, "GET", tun.Origin+"/", map[string]string{
-		"Cookie": "evil=2; far=1; " + mine, "Authorization": "Bearer app-token"})
+		"Cookie": cookieName + "=junk; evil=2; far=1; " + mine, "Authorization": "Bearer app-token"})
 	if !strings.Contains(body, "cookies=[far=1] auth=[Bearer app-token]") {
 		t.Fatalf("far end got %s", body)
 	}
