@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -372,5 +374,43 @@ func TestResume(t *testing.T) {
 	}
 	if len(r.model.last().Messages) < 3 {
 		t.Errorf("the conversation was not kept: %d messages", len(r.model.last().Messages))
+	}
+}
+
+// A host that stops while a watchdog turn's request is out resumes without a
+// panic: the job's end makes the kernel kill a request that died with the old
+// host. A session whose Spec failed at load goes the same way on Reconfigure.
+func TestResumeWatchdogRequest(t *testing.T) {
+	for _, specFails := range []bool{false, true} {
+		r := newRig(t, "sleep 30")
+		r.lim.Watchdog = 200 * time.Millisecond
+		h := r.open()
+		s, _ := h.Start("one")
+		s.Send("user", "go")
+		waitFor(t, "the watchdog request", func() bool { return r.model.count() == 2 && s.State() == "watchdog" })
+		h.Close()
+
+		var broken atomic.Bool
+		broken.Store(specFails)
+		r.model = &script{replies: []string{"echo back; bittle done"}}
+		r.spec = func(*Session) (Spec, error) {
+			if broken.Load() {
+				return Spec{}, errors.New("no settings")
+			}
+			return Spec{Model: r.model, Runner: newRunner(t, r.dir), Limits: r.lim}, nil
+		}
+		h = r.open()
+		s = h.Session(1)
+		if specFails {
+			r.until(s, "broken")
+			broken.Store(false)
+			s.Reconfigure()
+		}
+		waitFor(t, "a request", func() bool { return r.model.count() == 1 })
+		r.until(s, "idle")
+		if p := lastText(r.model.last()); !strings.Contains(p, "started again") || !strings.Contains(p, "lost") {
+			t.Errorf("spec fails %v: not told: %q", specFails, p)
+		}
+		h.Close()
 	}
 }

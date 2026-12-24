@@ -447,7 +447,9 @@ func (s *Session) resume() {
 		s.dog = nil
 	}
 	if k.Inference != kernel.None && !k.RetryPending {
-		s.out = true
+		// The request died with the old host: nothing to cancel, but the
+		// kernel may still kill it, as when the job's end comes first.
+		s.out, s.cancel = true, func() {}
 		n := s.req
 		s.h.post(func() { s.replied(n, reply{err: fmt.Errorf("the host was stopped")}) })
 	}

@@ -425,15 +425,32 @@ func TestSlowSubscriber(t *testing.T) {
 }
 
 // Crash windows: the record cut after any record, or in the middle of one,
-// opens; no message is lost and no empty prompt is sent.
+// opens; no message is lost and no empty prompt is sent. Two records: two
+// plain turns, and a job that gets a watchdog turn.
 func TestCrashWindows(t *testing.T) {
+	plain := func(r *rig, h *Host, s *Session) {
+		s.Send("user", "first message")
+		waitFor(t, "first", func() bool { return r.model.count() == 1 && s.State() == "idle" })
+		s.Send("user", "second message")
+		waitFor(t, "second", func() bool { return r.model.count() == 2 && s.State() == "idle" })
+	}
+	watchdog := func(r *rig, h *Host, s *Session) {
+		s.Send("user", "first message")
+		waitFor(t, "the watchdog turn and the end", func() bool {
+			return r.model.count() == 2 && s.State() == "idle" && count(h, "programs") == 3
+		})
+	}
 	r := newRig(t, "echo one; bittle done", "echo two; bittle done")
+	crashWindows(t, r, plain)
+	r = newRig(t, "sleep 0.6; echo one; bittle done", "echo fine; bittle watchdog 60; bittle ok")
+	r.lim.Watchdog = 200 * time.Millisecond
+	crashWindows(t, r, watchdog)
+}
+
+func crashWindows(t *testing.T, r *rig, scene func(*rig, *Host, *Session)) {
 	h := r.open()
 	s, _ := h.Start("one")
-	s.Send("user", "first message")
-	waitFor(t, "first", func() bool { return r.model.count() == 1 && s.State() == "idle" })
-	s.Send("user", "second message")
-	waitFor(t, "second", func() bool { return r.model.count() == 2 && s.State() == "idle" })
+	scene(r, h, s)
 	h.Close()
 	whole, err := os.ReadFile(filepath.Join(r.dir, "record.trak"))
 	if err != nil {
@@ -469,9 +486,11 @@ func TestCrashWindows(t *testing.T) {
 			text, _ := h.File().Latest().Text(fmt.Sprintf("sessions.0.inbox.%d.text", i))
 			inbox = append(inbox, text)
 		}
-		time.Sleep(30 * time.Millisecond)
-		if c.model.count() == 0 {
-			c.until(s, "idle")
+		// What resume posted, and what that posted, is over after two
+		// rounds of the loop: a session still idle then asks nothing.
+		h.call(func() {})
+		h.call(func() {})
+		if s.State() == "idle" && c.model.count() == 0 {
 			s.Send("user", "probe")
 			inbox = append(inbox, "probe")
 		}
