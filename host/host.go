@@ -32,7 +32,10 @@ type Reply struct {
 	Tokens int
 }
 
-// Runner runs one session's programs: here, over SSH, in a container.
+// Runner runs one session's programs: here, over SSH, in a container. The
+// host calls it off its loop, and may call it from several goroutines at
+// once. Run, Kill and Close must not wait for a command that a program has
+// called: a command may wait for the loop.
 type Runner interface {
 	Run(n int, program string, env []string) (Job, error)
 	Close() error // ends every program it runs
@@ -62,6 +65,13 @@ type Commands func(program int, args []string, stdin io.Reader, out io.Writer) (
 
 // Module is an opt-in part: what it adds to the prompt, the record and the
 // commands, and what it wants to hear.
+//
+// Check, Started and Events run on the host's loop, so they must be quick and
+// must never wait: not for I/O that can hang, and not for the loop itself
+// (Host.Start, Host.Close). They may call Session's methods. Check runs inside
+// the record group of the event that asked for it, so it must not call
+// Session.Append; Started and Events run after their group is written.
+// Commands run on the goroutine of the program's call, and may block.
 type Module struct {
 	Name     string
 	Prompt   string                                          // added to the system prompt
@@ -90,9 +100,14 @@ type Call struct {
 // Event is something that happened, after it was recorded.
 type Event struct {
 	Session int
-	Kind    string // a record list ("prompts", "replies", ...), or "part", "output", "state", "done"
+	// Kind is a record list ("prompts", "replies", "programs", "programs.N.end",
+	// ...), or one of: "part" of a reply, "output" of a program, "state", "done",
+	// "note" (for the person, not the model), and for a subscriber only "lost".
+	Kind    string
 	Path    string // the record item, if there is one
-	Text    string // a reply's part, a program's output, done's text, the new state
+	Text    string // a reply's part, a program's output, done's text, the new state, the note
+	Program int    // on "output", "programs" and its lists: the program's number, from 1
+	Prompt  int    // on "part", "prompts" and "replies": the prompt the reply answers, from 1
 }
 
 // Gate holds a program until it may run, such as for a person's approval.
@@ -110,7 +125,8 @@ type Options struct {
 	Now     func() time.Time // the clock; default time.Now. Tests may speed it up.
 }
 
-// Spec is what a session runs with.
+// Spec is what a session runs with. Options.Spec runs on the loop, so it must
+// be quick: it only builds values. The host calls Runner later, off the loop.
 type Spec struct {
 	Model  Model
 	Runner func(c RunnerConfig) (Runner, error)
@@ -134,6 +150,7 @@ type Limits struct {
 	MaxTokens                                   int           // a cap on each reply, passed to the model; 0: none
 	Shown                                       int           // bytes of a program's output the model is shown
 	Fails, Same                                 int           // stops: failed requests, the same program in a row
+	Kill                                        time.Duration // how long a killed request or program may take to end before the host reports it ended
 }
 
 // Defaults fills in what is zero.
@@ -150,6 +167,7 @@ func (l Limits) Defaults() Limits {
 	set(&l.WatchdogMin, 5*time.Second)
 	set(&l.WatchdogMax, 30*time.Minute)
 	set(&l.Program, 20*time.Second)
+	set(&l.Kill, 10*time.Second)
 	for _, p := range []struct {
 		v *int
 		d int

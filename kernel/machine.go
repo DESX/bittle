@@ -20,7 +20,8 @@ const (
 
 func (k Kind) String() string { return [...]string{"none", "operational", "watchdog", "compaction"}[k] }
 
-// Settings are the kernel's limits, in seconds.
+// Settings are the kernel's limits, in the unit of now below (host uses
+// milliseconds; the names say seconds because kernel.go's do).
 type Settings struct {
 	Grace           int // a job may run this long before a waiting message brings a look
 	Silence         int // an inference may go this long without a piece
@@ -63,7 +64,8 @@ func NewMachine(set Settings, d Driver) *Machine {
 	}}}
 }
 
-// The events. now is the time in whole seconds, from any fixed start.
+// The events. now is the time in whole units of Settings, from any fixed
+// start: host gives milliseconds since 1970.
 
 func (m *Machine) Inbox(now int)           { m.s.step(Event{kind: INBOX}, now) }
 func (m *Machine) Abort(now int)           { m.s.step(Event{kind: ABORT}, now) }

@@ -19,7 +19,7 @@ root bittle {
 object session {
   name: list(str) = "",
   events: list(event),            # every event the kernel got, but pieces of replies
-  kernel: list(kernel),           # its state after an event that changed it; the last is the current one
+  kernel: list(kernel),           # its state after an event that changed it, never for a piece of a reply; the last is the current one
   inbox: list(message),
   notes: list(text),              # lines from the host to the model
   prompts: list(prompt),
@@ -32,23 +32,24 @@ object event {
   now: num,                       # ms since 1970
 }
 
-# The kernel's state (kernel.State). Times are ms since 1970, 0 is off.
+# The kernel's state (kernel.State). Times are ms since 1970, 0 is off. A
+# field that has its default is not written, so an item shows what is set.
 object kernel {
-  aborted: bool,
-  inference: enum(none, operational, watchdog, compaction),
-  inference_timeout: num,
-  retry_pending: bool,
-  operational_running: bool,
-  operational_start_time: num,
-  operational_timeout: num,
-  output_waiting: bool,
-  stop_requested: bool,
-  watchdog_running: bool,
-  watchdog_timeout: num,
-  watchdog_chain_started: bool,
-  watchdog_next: num,
-  watchdog_stop: bool,
-  watchdog_kill: bool,
+  aborted: bool = false,
+  inference: enum(none, operational, watchdog, compaction) = none,
+  inference_timeout: num = 0,
+  retry_pending: bool = false,
+  operational_running: bool = false,
+  operational_start_time: num = 0,
+  operational_timeout: num = 0,
+  output_waiting: bool = false,
+  stop_requested: bool = false,
+  watchdog_running: bool = false,
+  watchdog_timeout: num = 0,
+  watchdog_chain_started: bool = false,
+  watchdog_next: num = 0,
+  watchdog_stop: bool = false,
+  watchdog_kill: bool = false,
 }
 
 object message {
@@ -73,7 +74,7 @@ object reply {
 object program {
   kind: enum(job, watchdog, monitor),
   text: text,
-  output: str,                    # the file with its full output, where the runner keeps it
+  output: list(str),              # the file with its full output, where the runner keeps it, once it started
   end: list(end),
 }
 
@@ -122,7 +123,7 @@ func (s *Session) recordState() {
 	k := s.m.State()
 	if k != s.seen {
 		s.seen = k
-		s.h.append(s, "kernel", kstate{k.Aborted, kinds[k.Inference], k.InferenceTimeout, k.RetryPending,
+		s.rec("kernel", kstate{k.Aborted, kinds[k.Inference], k.InferenceTimeout, k.RetryPending,
 			k.OperationalRunning, k.OperationalStartTime, k.OperationalTimeout, k.OutputWaiting, k.StopRequested,
 			k.WatchdogRunning, k.WatchdogTimeout, k.WatchdogChainStarted, k.WatchdogNextSeconds, k.WatchdogStop, k.WatchdogKill})
 	}
@@ -130,17 +131,20 @@ func (s *Session) recordState() {
 }
 
 func (s *Session) record(use, text string) {
-	s.h.append(s, "replies", map[string]any{"prompt": s.prompts - 1, "use": use, "tokens": s.tokens, "text": text})
+	s.h.append(Event{Session: s.n, Kind: "replies", Prompt: s.prompts},
+		map[string]any{"prompt": s.prompts - 1, "use": use, "tokens": s.tokens, "text": text})
 }
 
-// Reading it back.
+// Reading it back. Open reads only what resume needs, whatever the size of
+// the record: the last kernel state, the conversation since the last notes,
+// what came after the last prompt, and the programs that may still run.
 
 type item struct {
 	Created  trak.Append `trak:",created"`
 	Source   string
 	Kind     string
 	Text     string
-	Output   string
+	Output   *trak.List
 	Prompt   int
 	Use      string
 	Tokens   int
@@ -148,12 +152,55 @@ type item struct {
 	End      *trak.List
 }
 
-func list[T any](v *trak.View, path string) ([]T, error) {
+// last reads the last item of a list, if there is one.
+func last[T any](v *trak.View, path string) (x T, ok bool, err error) {
+	l, err := v.List(path)
+	if err != nil || l.Len() == 0 {
+		return x, false, err
+	}
+	xs, err := trak.Items[T](l, l.Len()-1, l.Len())
+	if err != nil || len(xs) == 0 {
+		return x, false, err
+	}
+	return xs[0], true, nil
+}
+
+// since reads the rows appended after version.
+func since[T any](v *trak.View, path string, version uint64) ([]T, error) {
 	l, err := v.List(path)
 	if err != nil {
 		return nil, err
 	}
-	return trak.Items[T](l, 0, l.Len())
+	lo, err := l.After(version)
+	if err != nil {
+		return nil, err
+	}
+	return trak.Items[T](l, lo, l.Len())
+}
+
+// back reads a list from its end, in pieces, until more says no; it returns
+// the row of the first item read and what was read, in order.
+func back[T any](v *trak.View, path string, more func(x T) bool) (uint64, []T, error) {
+	l, err := v.List(path)
+	if err != nil {
+		return 0, nil, err
+	}
+	hi := l.Len()
+	var got []T
+	for hi > 0 {
+		lo := hi - min(hi, 64)
+		xs, err := trak.Items[T](l, lo, hi)
+		if err != nil {
+			return 0, nil, err
+		}
+		for i := len(xs) - 1; i >= 0; i-- {
+			if !more(xs[i]) {
+				return lo + uint64(i), append(xs[i:], got...), nil
+			}
+		}
+		got, hi = append(xs, got...), lo
+	}
+	return 0, got, nil
 }
 
 // load builds the sessions again from the file.
@@ -176,16 +223,18 @@ func (h *Host) load() error {
 func (s *Session) load(v *trak.View) error {
 	at := s.Path()
 	if err := s.configure(); err != nil {
-		s.h.logf("session %d: no spec: %v", s.n, err)
-		s.spec, s.lim = Spec{}, Limits{}.Defaults()
+		// Loaded as it was, but stopped: Reconfigure tries the Spec again.
+		s.setErr(fmt.Errorf("no spec: %w", err))
+		s.specFailed = true
+		s.lim = Limits{}.Defaults()
 		s.machine()
+		s.h.logf("session %d: %v", s.n, s.err)
 	}
-	states, err := list[kstate](v, at+".kernel")
+	k, ok, err := last[kstate](v, at+".kernel")
 	if err != nil {
 		return err
 	}
-	if len(states) > 0 {
-		k := states[len(states)-1]
+	if ok {
 		st := kernel.State{Aborted: k.Aborted, InferenceTimeout: k.InferenceTimeout, RetryPending: k.RetryPending,
 			OperationalRunning: k.OperationalRunning, OperationalStartTime: k.OperationalStartTime, OperationalTimeout: k.OperationalTimeout,
 			OutputWaiting: k.OutputWaiting, StopRequested: k.StopRequested, WatchdogRunning: k.WatchdogRunning,
@@ -199,45 +248,51 @@ func (s *Session) load(v *trak.View) error {
 		s.m.Restore(st)
 		s.seen = st
 	}
-	s.state.Store(s.stateName())
-	events, err := list[struct {
-		Now int
-	}](v, at+".events")
+	e, ok, err := last[struct{ Now int }](v, at+".events")
 	if err != nil {
 		return err
 	}
-	if len(events) > 0 {
-		s.h.base = max(s.h.base, events[len(events)-1].Now) // the clock never goes back
+	if ok {
+		s.h.base = max(s.h.base, e.Now) // the clock never goes back
 	}
 
 	// The conversation: answered prompts since the last notes.
-	prompts, err := list[item](v, at+".prompts")
+	_, replies, err := back(v, at+".replies", func(r item) bool { return r.Use != "notes" })
 	if err != nil {
 		return err
 	}
-	replies, err := list[item](v, at+".replies")
+	pl, err := v.List(at + ".prompts")
 	if err != nil {
 		return err
 	}
+	s.prompts = int(pl.Len())
+	first := max(s.prompts-1, 0) // the last prompt, and those the replies answer
+	for _, r := range replies {
+		first = min(first, max(r.Prompt, 0))
+	}
+	prompts, err := trak.Items[item](pl, uint64(first), pl.Len())
+	if err != nil {
+		return err
+	}
+	prompt := func(i int) item { return prompts[i-first] }
 	answered := -1
 	for _, r := range replies {
 		s.tokens = r.Tokens
-		if r.Prompt < 0 || r.Prompt >= len(prompts) {
+		if r.Prompt < first || r.Prompt >= s.prompts {
 			continue
 		}
 		switch r.Use {
 		case "run", "not_run", "refused":
-			s.history = append(s.history, Message{"user", prompts[r.Prompt].Text}, Message{"assistant", r.Text})
+			s.history = append(s.history, Message{"user", prompt(r.Prompt).Text}, Message{"assistant", r.Text})
 			answered, s.asked = r.Prompt, ""
 		case "notes":
-			answered, s.asked = r.Prompt, opening(r.Text, prompts[r.Prompt].Text)
+			answered, s.asked = r.Prompt, opening(r.Text, prompt(r.Prompt).Text)
 			s.history, s.tokens = nil, 0
 		}
 	}
-	s.prompts = len(prompts)
 	var sent uint64 // what came later is in no prompt yet
 	if s.prompts > 0 {
-		p := prompts[s.prompts-1]
+		p := prompt(s.prompts - 1)
 		sent = p.Created.Version
 		if answered < s.prompts-1 {
 			s.asked, s.waiting = p.Text, p.Messages
@@ -248,24 +303,21 @@ func (s *Session) load(v *trak.View) error {
 			}
 		}
 	}
-	err = s.h.file.Changes(sent, v.Version(), at+".events", func(a trak.Append) error {
-		kind, err := v.Text(a.Path + ".kind")
-		if kind == "ABORT" {
-			s.waiting = false
-		}
-		return err
-	})
+	events, err := since[struct{ Kind string }](v, at+".events", sent)
 	if err != nil {
 		return err
 	}
-	inbox, err := list[item](v, at+".inbox")
+	for _, e := range events {
+		if e.Kind == "ABORT" {
+			s.waiting = false
+		}
+	}
+	inbox, err := since[item](v, at+".inbox", sent)
 	if err != nil {
 		return err
 	}
 	for _, m := range inbox {
-		if m.Created.Version > sent {
-			s.inbox = append(s.inbox, m.Source+": "+strings.TrimLeft(indent(m.Text), " "))
-		}
+		s.inbox = append(s.inbox, m.Source+": "+strings.TrimLeft(indent(m.Text), " "))
 	}
 
 	// Notes and ends that no prompt has told yet, in their order; and the
@@ -279,23 +331,43 @@ func (s *Session) load(v *trak.View) error {
 	if err != nil {
 		return err
 	}
-	err = notes.Range(0, notes.Len(), func(_ uint64, x any) error {
+	lo, err := notes.After(sent)
+	if err != nil {
+		return err
+	}
+	err = notes.Range(lo, notes.Len(), func(_ uint64, x any) error {
 		leaf, _ := x.(trak.Leaf)
 		a, err := leaf.Created()
-		if a.Version > sent {
-			untold = append(untold, told{a.Version, leaf.String()})
-		}
+		untold = append(untold, told{a.Version, leaf.String()})
 		return err
 	})
 	if err != nil {
 		return err
 	}
-	programs, err := list[item](v, at+".programs")
+	// Of the programs before the last prompt only the last job can have ended
+	// after it, or run still: the kernel asks the model only while no
+	// watchdog program runs.
+	row, programs, err := back(v, at+".programs", func(p item) bool {
+		return p.Created.Version > sent || p.Kind != "job"
+	})
 	if err != nil {
 		return err
 	}
-	s.programs = len(programs)
+	pg, err := v.List(at + ".programs")
+	if err != nil {
+		return err
+	}
+	s.programs = int(pg.Len())
 	for i, p := range programs {
+		n := int(row) + i + 1
+		files, err := trak.Items[string](p.Output, 0, p.Output.Len())
+		if err != nil {
+			return err
+		}
+		file := ""
+		if len(files) > 0 {
+			file = files[0]
+		}
 		ends, err := trak.Items[struct {
 			Created trak.Append `trak:",created"`
 			How     string
@@ -307,14 +379,14 @@ func (s *Session) load(v *trak.View) error {
 			return err
 		}
 		if len(ends) == 0 {
-			r := &program{n: i + 1, kind: p.Kind, file: p.Output, began: s.seen.OperationalStartTime}
+			r := &program{n: n, kind: p.Kind, file: file, began: s.seen.OperationalStartTime}
 			if p.Kind == "job" {
 				s.job = r
 			} else {
 				s.dog = r
 			}
 		} else if e := ends[len(ends)-1]; e.Created.Version > sent {
-			untold = append(untold, told{e.Created.Version, result(p.Kind, i+1, e.How, e.Seconds, p.Output, e.Tail, e.Bytes)})
+			untold = append(untold, told{e.Created.Version, result(p.Kind, n, e.How, e.Seconds, file, e.Tail, e.Bytes)})
 		}
 	}
 	sort.Slice(untold, func(i, j int) bool { return untold[i].version < untold[j].version })
@@ -326,22 +398,37 @@ func (s *Session) load(v *trak.View) error {
 
 // resume tells the kernel that what was in flight is over. The job comes
 // first: with it gone the kernel wants no more looks at it. The runner kills
-// what is left of its programs when it starts.
+// what is left of its programs when it starts, which is now. A message that
+// came while nothing was in flight is delivered again.
 func (s *Session) resume() {
+	s.state.Store(s.stateName())
+	if s.err != nil {
+		return // broken: resumed when Reconfigure finds a Spec
+	}
 	k := s.m.State()
 	if !k.OperationalRunning && !k.WatchdogRunning && k.Inference == kernel.None {
 		s.job, s.dog = nil, nil
+		if len(s.inbox) > 0 && !k.Aborted {
+			s.h.post(func() { s.deliver("INBOX", s.m.Inbox) })
+		}
 		return
 	}
 	s.tell("The host was stopped and has started again. Programs that ran were ended.")
-	if _, err := s.runnerOf(); err != nil { // a new runner ends what is left of the old one's programs
-		s.h.logf("session %d: %v", s.n, err)
-	}
+	go func(pl *place) { // a new runner ends what is left of the old one's programs
+		if _, err := pl.get(); err != nil {
+			s.h.logf("session %d: %v", s.n, err)
+		}
+	}(s.place)
 	lost := Result{Why: "lost: the host stopped while it ran"}
 	if k.OperationalRunning {
 		if s.job == nil {
-			s.job = &program{kind: "job"} // its end was recorded, the event was not
-			s.h.post(func() { s.job = nil; s.deliver("OPERATIONAL_DONE", s.m.OperationalDone) })
+			// It waited at the gate, or was being started: never recorded.
+			s.job = &program{kind: "job"}
+			s.h.post(func() {
+				s.job = nil
+				s.tell("Your last program was not run: the host stopped before it started.")
+				s.deliver("OPERATIONAL_DONE", s.m.OperationalDone)
+			})
 		} else {
 			p := s.job
 			s.h.post(func() { s.ended(p, lost) })
@@ -360,6 +447,8 @@ func (s *Session) resume() {
 		s.dog = nil
 	}
 	if k.Inference != kernel.None && !k.RetryPending {
-		s.h.post(func() { s.replied(reply{err: fmt.Errorf("the host was stopped")}) })
+		s.out = true
+		n := s.req
+		s.h.post(func() { s.replied(n, reply{err: fmt.Errorf("the host was stopped")}) })
 	}
 }
