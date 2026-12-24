@@ -75,7 +75,8 @@ func newSession(h *Host, n int) *Session {
 func (s *Session) Number() int  { return s.n }
 func (s *Session) Path() string { return fmt.Sprintf("sessions.%d", s.n-1) }
 
-// Send gives the session a message. from is "user" or a module's name.
+// Send gives the session a message. from is "user" or a module's name. A
+// broken session drops it with a note, and does not record it: check State.
 func (s *Session) Send(from, text string) {
 	s.h.post(func() {
 		if s.err != nil {
@@ -113,7 +114,9 @@ func (s *Session) Prefix() string { return s.h.prefix }
 // It waits for the loop, so it is for Commands, not Check, Started or Events.
 func (s *Session) Done(n int, text string) error {
 	answer, code := "the host has stopped", 1
-	s.h.call(func() { answer, code = s.command(n, "done", []string{text}) })
+	if err := s.h.call(func() { answer, code = s.command(n, "done", []string{text}) }); err == errOnLoop {
+		return err
+	}
 	if code != 0 {
 		return errors.New(answer)
 	}

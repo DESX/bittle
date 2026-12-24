@@ -67,11 +67,14 @@ type Commands func(program int, args []string, stdin io.Reader, out io.Writer) (
 // commands, and what it wants to hear.
 //
 // Check, Started and Events run on the host's loop, so they must be quick and
-// must never wait: not for I/O that can hang, and not for the loop itself
-// (Host.Start, Host.Close). They may call Session's methods. Check runs inside
-// the record group of the event that asked for it, so it must not call
-// Session.Append; Started and Events run after their group is written.
-// Commands run on the goroutine of the program's call, and may block.
+// must never wait: not for I/O that can hang, and not for the loop itself.
+// Host.Start, Host.Close and Session.Done return an error there instead of
+// waiting. Events runs for every event, each piece of a reply and of output
+// too, so it must return at once for what it ignores. Hooks may call
+// Session's other methods. Check runs inside the record group of the event
+// that asked for it, and Session.Append from it goes in that group; Started
+// and Events run after their group is written. Commands run on the goroutine
+// of the program's call, and may block.
 type Module struct {
 	Name     string
 	Prompt   string                                          // added to the system prompt
