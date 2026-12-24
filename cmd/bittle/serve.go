@@ -72,7 +72,11 @@ func open(data, addr, token string) error {
 	defer sec.Close()
 	conns := connections.New(connections.Options{})
 	var set *settings.Settings
-	gate := approve.New(approve.Options{On: func(s *host.Session) bool { return set.Values(s.Number()).Bool("approve") }})
+	opened := make(chan struct{}) // set is known; the gate may be asked while the host opens
+	gate := approve.New(approve.Options{On: func(s *host.Session) bool {
+		<-opened
+		return set == nil || set.Values(s.Number()).Bool("approve")
+	}})
 
 	defs := settings.BuiltIn()
 	defs[0].Default = "main" // model: the connection a new session uses, unless the form says another
@@ -84,6 +88,7 @@ func open(data, addr, token string) error {
 			web.Module(), messaging.Module(), conns.Module(), gate.Module(),
 			history.Module(history.Options{File: func() *trak.File { return h.File().File }}),
 		}})
+	close(opened)
 	if err != nil {
 		return fmt.Errorf("cannot open %s (is bittle serve already running?): %w", data, err)
 	}
