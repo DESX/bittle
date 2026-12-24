@@ -9,6 +9,7 @@ import (
 	"context"
 	"embed"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,7 +27,6 @@ type Options struct {
 	// job, off the loop, and may read settings. nil: Default for every session.
 	On      func(s *host.Session) bool
 	Default bool
-	Now     func() time.Time // the clock of the record's times; nil: time.Now
 }
 
 // Pending is a job that waits for the person.
@@ -55,14 +55,10 @@ type Approve struct {
 	o       Options
 	mu      sync.Mutex
 	pending map[int]*Pending
-	changed chan struct{} // closed and replaced when pending changes
 }
 
 func New(o Options) *Approve {
-	if o.Now == nil {
-		o.Now = time.Now
-	}
-	return &Approve{o: o, pending: map[int]*Pending{}, changed: make(chan struct{})}
+	return &Approve{o: o, pending: map[int]*Pending{}}
 }
 
 const schemaSession = "  approvals: list(approval),     # approve: the person's decisions on held jobs\n"
@@ -96,34 +92,35 @@ func (a *Approve) Gate(ctx context.Context, s *host.Session, program string) (st
 	}
 	prompt, n := s.Held()
 	p := &Pending{Session: s.Number(), Prompt: prompt, Program: n, Text: program,
-		Since: a.o.Now().UnixMilli(), answer: make(chan Decision, 1)}
-	a.set(p.Session, p)
-	defer a.drop(p)
+		Since: time.Now().UnixMilli(), answer: make(chan Decision, 1)}
+	a.mu.Lock()
+	a.pending[p.Session] = p
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		if a.pending[p.Session] == p {
+			delete(a.pending, p.Session)
+		}
+		a.mu.Unlock()
+	}()
 	var d Decision
 	select {
 	case d = <-p.answer:
 	case <-ctx.Done():
-		return "", false, ctx.Err() // stopped: the host tells the model
 	}
 	if ctx.Err() != nil {
-		return "", false, ctx.Err()
+		return "", false, ctx.Err() // stopped, which is no decision: the host tells the model
 	}
-	item := map[string]any{"prompt": prompt, "program": n, "proposed": program,
-		"decision": d.Decision, "time": a.o.Now().UnixMilli()}
-	switch d.Decision {
-	case "edit":
-		item["ran"] = d.Text
-	case "reject":
-		item["reason"] = d.Reason
-	}
-	if err := s.Append("approvals", item); err != nil {
+	// Decide left Text only for an edit and Reason only for a rejection.
+	err := s.Append("approvals", map[string]any{"prompt": prompt, "program": n, "proposed": program,
+		"decision": d.Decision, "ran": d.Text, "reason": d.Reason, "time": time.Now().UnixMilli()})
+	switch {
+	case err != nil:
 		return "", false, err // nothing runs that the record does not show
-	}
-	switch d.Decision {
-	case "edit":
-		return d.Text, true, nil
-	case "reject":
+	case d.Decision == "reject":
 		return d.Reason, false, nil
+	case d.Decision == "edit":
+		return d.Text, true, nil
 	}
 	return program, true, nil
 }
@@ -145,7 +142,7 @@ var errGone = errors.New("no such program waits for approval: it was decided, st
 // approval.
 func (a *Approve) Decide(n, prompt int, d Decision) error {
 	switch {
-	case d.Decision == "edit" && d.Text == "":
+	case d.Decision == "edit" && strings.TrimSpace(d.Text) == "":
 		return errors.New("an edit needs the program to run")
 	case d.Decision != "approve" && d.Decision != "edit" && d.Decision != "reject":
 		return errors.New(`the decision is "approve", "edit" or "reject"`)
@@ -168,32 +165,6 @@ func (a *Approve) Decide(n, prompt int, d Decision) error {
 		d.Reason = ""
 	}
 	p.answer <- d // buffered, and sent once: the job no longer waits
-	a.drop0(p)
+	delete(a.pending, n)
 	return nil
-}
-
-func (a *Approve) set(n int, p *Pending) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.pending[n] = p
-	a.signal()
-}
-
-func (a *Approve) drop(p *Pending) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.drop0(p)
-}
-
-// drop0 takes p out of what waits; a.mu is held.
-func (a *Approve) drop0(p *Pending) {
-	if a.pending[p.Session] == p {
-		delete(a.pending, p.Session)
-		a.signal()
-	}
-}
-
-func (a *Approve) signal() {
-	close(a.changed)
-	a.changed = make(chan struct{})
 }

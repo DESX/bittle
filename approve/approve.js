@@ -3,7 +3,7 @@
 // leaves it) and Reject (with a reason the agent is told; Enter rejects). It
 // reads GET src?session=N through client.js (src is under web's base), again
 // on the session's state and approvals events and after a reset. Hidden while
-// nothing waits. It loads approve.css beside itself.
+// nothing waits. The page links approve.css, beside it, after bittle.css.
 import { get, post, subscribe } from './client.js';
 
 const CAP = 100000; // characters of a program shown; Edit has all of it
@@ -20,12 +20,6 @@ const button = (text, fn) => {
   b.addEventListener('click', fn);
   return b;
 };
-if (!document.querySelector('link[data-bittle-approve]')) {
-  const css = el('link');
-  Object.assign(css, { rel: 'stylesheet', href: new URL('approve.css', import.meta.url) });
-  css.dataset.bittleApprove = '';
-  document.head.append(css);
-}
 
 export class BittleApprove extends HTMLElement {
   static observedAttributes = ['session'];
@@ -121,15 +115,15 @@ export class BittleApprove extends HTMLElement {
     const body = { prompt: p.prompt, decision };
     if (decision === 'edit') body.text = e.edit.value;
     if (decision === 'reject') body.reason = e.reason.value.trim();
-    for (const b of [e.approve, e.open, e.run, e.cancel, e.reject]) b.disabled = true;
+    const buttons = [e.approve, e.open, e.run, e.cancel, e.reject];
+    buttons.forEach((b) => { b.disabled = true; });
     try {
       await post(`${this.src}decide?session=${p.session}`, body);
       e.error.textContent = '';
     } catch (err) {
       e.error.textContent = err.message;
-    } finally {
-      for (const b of [e.approve, e.open, e.run, e.cancel, e.reject]) b.disabled = false;
     }
+    buttons.forEach((b) => { b.disabled = false; });
     this.refresh();
   }
 }

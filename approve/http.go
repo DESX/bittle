@@ -58,28 +58,17 @@ func (a *Approve) Handler(h *host.Host) http.Handler {
 // look is a session's waiting job. The host's state says approval before the
 // gate is asked, so a page that follows the state may come a little early.
 func (a *Approve) look(r *http.Request, s *host.Session) map[string]any {
-	end := time.After(2 * time.Second)
-	for {
-		a.mu.Lock()
-		changed := a.changed
-		a.mu.Unlock()
+	v := map[string]any{"session": s.Number()}
+	for end := time.Now().Add(2 * time.Second); ; {
 		p, ok := a.Waiting(s.Number())
-		state := s.State()
-		if ok || state != "approval" {
-			v := map[string]any{"session": s.Number(), "state": state, "pending": nil}
-			if ok {
-				v["pending"] = p
-			}
+		v["state"], v["pending"] = s.State(), nil
+		if ok {
+			v["pending"] = p
+		}
+		if ok || v["state"] != "approval" || time.Now().After(end) || r.Context().Err() != nil {
 			return v
 		}
-		select {
-		case <-changed:
-		case <-time.After(50 * time.Millisecond):
-		case <-end:
-			return map[string]any{"session": s.Number(), "state": state, "pending": nil}
-		case <-r.Context().Done():
-			return nil
-		}
+		time.Sleep(25 * time.Millisecond)
 	}
 }
 
