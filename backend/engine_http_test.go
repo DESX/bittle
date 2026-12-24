@@ -24,7 +24,7 @@ func TestHTTPSilence(t *testing.T) {
 			defer c.Close()
 		}
 	}()
-	b, err := HTTP().New(Conn{Options: map[string]string{"url": "http://" + l.Addr().String() + "/v1", "login": "none", "silence": "0.3"}})
+	b, err := engineHTTP().New(Conn{Options: map[string]string{"url": "http://" + l.Addr().String() + "/v1", "login": "none", "silence": "0.3"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +36,7 @@ func TestHTTPSilence(t *testing.T) {
 	if d := time.Since(began); d > 2*time.Second {
 		t.Errorf("took %v", d)
 	}
-	if _, err := HTTP().New(Conn{Options: map[string]string{"url": "http://x/v1", "silence": "-1"}}); err == nil {
+	if _, err := engineHTTP().New(Conn{Options: map[string]string{"url": "http://x/v1", "silence": "-1"}}); err == nil {
 		t.Error("a negative silence was taken")
 	}
 }

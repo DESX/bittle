@@ -1,5 +1,7 @@
 package backend
 
+// The old engine's kind; see engine.go.
+
 import (
 	"context"
 	"errors"
@@ -31,9 +33,9 @@ const FakeHelp = `The fake backend answers without a model. In a message:
   @fail login             the login has expired until somebody logs in
 Anything else is echoed in the chat and the run ends.`
 
-// Fake is the kind that answers from directives in the message: no login, no
+// engineFake is the kind that answers from directives in the message: no login, no
 // network, no model. It is what a first run uses.
-func Fake() Kind {
+func engineFake() Kind {
 	return Kind{
 		Name:  "fake",
 		Label: "Fake backend, for testing",

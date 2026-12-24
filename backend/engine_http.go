@@ -1,5 +1,7 @@
 package backend
 
+// The old engine's kind; see engine.go.
+
 import (
 	"bufio"
 	"bytes"
@@ -16,9 +18,9 @@ import (
 	"time"
 )
 
-// HTTP is the kind for chat-completions endpoints: POST a list of messages,
+// engineHTTP is the kind for chat-completions endpoints: POST a list of messages,
 // get the reply as a stream of server-sent events.
-func HTTP() Kind {
+func engineHTTP() Kind {
 	return Kind{
 		Name:  "http",
 		Label: "Chat completions endpoint (HTTP)",
