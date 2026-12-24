@@ -209,13 +209,13 @@ Each module has a tiny example host under `examples/<module>/`. The example uses
 | `secret` | nothing | 350 + 120 JS |
 | `frame` | nothing | 80 JS |
 | `approve` | host: it is a `Gate` | 150 + 100 JS |
-| `settings` | host: it supplies `Spec` | 350 + 140 JS |
+| `settings` | host: it supplies `Spec` | 350 + 240 JS, with the new-session form |
 | `connections` | host; backend, because a login becomes the headers its HTTP adapter sends | 550 + 200 JS |
 | `web` | host | 350 + 250 JS (client.js) |
 | `guard` | nothing | 120 |
 | `cli` | nothing: it talks to `web` over HTTP | 200 |
 | `table` | client.js | 500 JS |
-| `chat` | client.js | 400 JS |
+| `chat` | client.js | 500 JS, with the compose box |
 | `term` | an application: host, shell, backend | 300 |
 
 **shell.** It runs a session's programs where its run context says: on this machine, over SSH, in a container, in WSL, or through a chain of those. Its far end is one ordinary bash process, `runner.sh`, which needs nothing installed. Prefix commands from a program travel back over the same connection, so they work at the far end too, and their answers stream back in chunks. The full output stays in a file there. The runner kills a program whose output passes a limit (100 GB by default) or whose disk falls below a floor (10 GB free); it checks the disk at the far end, every few seconds. Each program's process group is kept in a file, so a restart kills what is left. Programs start with a clean environment: no API key and no token of the person's door, only what the application names. Only the first SSH hop can ask for a password or a host key, through `SSH_ASKPASS`, which the application provides, usually from `secret`. A later hop needs a key or an agent. `shell.Local()` is the runner with no hops.
@@ -266,7 +266,7 @@ Nothing is accepted silently. [SECURITY.md](SECURITY.md) says what this does not
 - each session's own;
 - the application's global ones.
 
-It supplies `host.Options.Spec`, built from those values with the `shell` and `backend` constructors that the application hands it: model, run context, limits and the rest. A change calls `Reconfigure`. Its widget is the settings editor.
+It supplies `host.Options.Spec`, built from those values with the `shell` and `backend` constructors that the application hands it: model, run context, limits and the rest. A change calls `Reconfigure`. Its widgets are the settings editor and the new-session form: name, folder and run context (its SSH, container and WSL hops), with the defaults filled in.
 
 **connections.** Named model connections, each with a state: ready, needs login, failing. It also holds login methods, which turn what a person types into the headers the HTTP adapter sends. Sophie's header, password and token methods move here (principle 3). A credential is held in memory only.
 
@@ -279,13 +279,19 @@ It supplies `host.Options.Spec`, built from those values with the `shell` and `b
 
 `web.Options.Spec` comes from `settings`. It decides nothing about who may reach it.
 
-**guard.** Who may reach an application's HTTP: a token always, on loopback too, since the agent's own programs can reach loopback. It also checks the Host and the exact Origin against DNS rebinding, and sends `frame-ancestors 'none'`. Sophie's guard moves here (principle 3).
+**guard.** Who may reach an application's HTTP: a token always, on loopback too, since the agent's own programs can reach loopback. It also checks the Host and the exact Origin against DNS rebinding. It sends the whole set of security headers, CSP included, with `frame-ancestors 'none'`. Its `frame-src` lists the origins of a function the application passes in, usually `tunnel`'s list, so an application never writes an origin itself and guard needs no import. Sophie's guard moves here (principle 3).
 
 **cli.** The `bittle` command line as a client of a running `web`: start, send, list, show and stop. Sophie uses it for its own command line. It finds the server and its token in a file only this user can read.
 
 **table** (f). The standard table: sortable, scrollable, responsive and virtualised, with the same look everywhere. It reads pages from any endpoint that answers `?offset=&limit=&sort=&q=` with `{total, rows}`. The page holds a bounded number of rows.
 
-**chat** (g). The chat view, virtualised: a bounded DOM, with pages of history fetched ahead from `history`'s endpoints. It shows the person's and the agent's messages, or every kind when the full log is asked for. It is judged by one measure: at 10,000 interactions, opening the session, scrolling back and jumping anywhere are each immediate, in under 100 ms in headless Chromium on this machine.
+**chat** (g). The chat view, virtualised: a bounded DOM, with pages of history fetched ahead from `history`'s endpoints. It shows the person's and the agent's messages. With the full log it shows every kind, and a watchdog turn stays under the job it looked at. It also holds the compose box:
+
+- a draft per session;
+- Enter sends, Shift+Enter starts a new line;
+- the text comes back if a send fails;
+- it is read-only while the session can't be written to;
+- an optional notification when the session goes idle. It is judged by one measure: at 10,000 interactions, opening the session, scrolling back and jumping anywhere are each immediate, in under 100 ms in headless Chromium on this machine.
 
 **term.** The minimal terminal harness, an application built from `host`, `shell` and `backend`. It reads lines, sends them as messages, prints the stream, and switches between sessions. It is mainly for trying real models.
 
