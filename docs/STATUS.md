@@ -38,7 +38,7 @@ Never stuck; ABORT always reaches idle; no job runs past the maximum without a l
 * `connections`: definitions, methods, the record, the scrub, the handler, and each attack of its review (`review_test.go`); `examples/connections`' leak test (below).
 * `tunnel`, `guard` (with a fuzz target), `approve`, `settings` (20,000 `Spec`s write nothing, about 36 µs each with `-race`), `web`, `cli`, `term`, `widgets`, and `cmd/bittle`'s flags and page.
 
-**The browser tests** (headless, through playwright; not part of `go test`):
+**The browser tests** (headless browsers driven from node; not part of `go test`):
 
 | Test | What it checked |
 |---|---|
@@ -83,12 +83,12 @@ Never stuck; ABORT always reaches idle; no job runs past the maximum without a l
 
 Reviewed, or compiled, but never run:
 
-* **Windows.** Everything builds and vets for Windows. Git for Windows' bash is found by path; process groups under it, the token file's privacy (its folder's access list), the output file's open without reparse points, and a chain of two ssh hops (Win32-OpenSSH has no `/bin/sh` for a `ProxyCommand`) are untested.
+* **Windows.** Everything builds and vets for Windows. A Windows bash is found by its usual paths; process groups under it, the token file's privacy (its folder's access list), the output file's open without reparse points, and a chain of two ssh hops (Windows' own ssh has no `/bin/sh` for a `ProxyCommand`) are untested.
 * **macOS and the BSDs.** runner.sh's path for a dd without `iflag` was measured on Linux (about 8 MB/s); nothing ran on those systems. macOS's own bash 3.2 is too old for runner.sh.
-* **Tunnels in a frame in WebKit.** The isolation checks ran in WebKit, but a framed tunnel there gets no cookie (it is third-party) and answers 401; only the widget's Tab was seen to work. Safari itself was not tried.
+* **Tunnels in a frame in WebKit.** The isolation checks ran in WebKit, but a framed tunnel there gets no cookie (it is third-party) and answers 401; only the widget's Tab was seen to work.
 * **Containers and WSL** as run contexts, and an SSH hop after one of them: built, never run.
-* **A real far end behind a tunnel** (Jupyter or the like): only test servers.
-* **OpenRouter or any endpoint with a key**, models larger than 35B, long real sessions, and compaction by a real model.
+* **A real far end behind a tunnel** (a notebook server or the like): only test servers.
+* **A hosted endpoint with a key**, models larger than 35B, long real sessions, and compaction by a real model.
 
 ## 4. Not mature yet
 

@@ -20,7 +20,7 @@ You need Linux, bash and Go 1.22 or newer.
 
 ## Quick start: `bittle serve`
 
-You need a model behind an OpenAI-style chat-completions endpoint, such as a local server on `http://127.0.0.1:11434/v1`.
+You need a model behind a chat-completions endpoint (the common `/v1/chat/completions` form), such as a local server on `http://127.0.0.1:11434/v1`.
 
     ./bittle serve
 
@@ -51,7 +51,7 @@ From a terminal, against the same server (`-data` if you gave it to serve):
 `bittle term` is the terminal harness, mainly for trying a model. It needs no server and no login:
 
     ./bittle term -url http://127.0.0.1:11434/v1 -model NAME -reasoning none
-    ./bittle term -url https://openrouter.ai/api/v1 -model NAME -key-env OPENROUTER_API_KEY
+    ./bittle term -url https://HOST/v1 -model NAME -key-env API_KEY
 
 `-reasoning none` keeps a model that thinks first from thinking for minutes. A key comes from a variable (`-key-env`) or a file (`-key-file`), never from the command line. Each line you type goes to the current session as a message; you see the reply as it streams, the program's output, the agent's messages and the session's state. `:new NAME`, `:ls`, `:go N`, `:stop` and `:quit` are the commands; `./bittle term -h` lists them and the flags. Ctrl-C leaves, and so does the end of the input once every session is idle, so `echo TASK | ./bittle term ...` works in a pipe. Everything is kept in `.bittle/term.trak` (`-file`), and the next start goes on from there.
 
@@ -72,7 +72,7 @@ From a terminal, against the same server (`-data` if you gave it to serve):
 | [`kernel`](kernel) | the step function and `Machine`, which a host drives |
 | [`host`](host) | the one host: sessions, the loop, the record, resume |
 | [`shell`](shell) | runs programs on this machine, over SSH, in a container or WSL, or a chain of those |
-| [`backend`](backend) | the model adapter for OpenAI-style endpoints, and a scripted fake for tests |
+| [`backend`](backend) | the model adapter for chat-completions endpoints, and a scripted fake for tests |
 | [`messaging`](messaging) | the agent's messages to the person: every reply opens with `bittle start LEVEL "message"` |
 | [`history`](history) | the whole session as plain text, to the agent (`bittle history`) and over HTTP |
 | [`web`](web) | the HTTP API: sessions, sending, the event stream, program output, `client.js` |
