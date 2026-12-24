@@ -52,7 +52,8 @@ func ParseContext(s string) ([]Hop, error) {
 	return hops, nil
 }
 
-// Programs names the programs for the first hop; "" finds them on PATH. With
+// Programs names the programs that run here: SSH for every ssh hop at the
+// start of a chain, Docker or WSL for a first hop; "" finds them on PATH. With
 // no hops, Bash runs runner.sh here: see localBash.
 type Programs struct{ Bash, SSH, Docker, WSL string }
 
