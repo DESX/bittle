@@ -1,0 +1,203 @@
+// Package messaging is talk with a chat window: every reply opens with the
+// start call, which carries a message for the person, and programs add more
+// with chat, done and blocked. docs/ARCHITECTURE.md, section 4, is its
+// contract.
+package messaging
+
+import (
+	"fmt"
+	"io"
+	"strings"
+	"sync"
+
+	"github.com/desx/bittle/host"
+)
+
+// Levels are the watchdog times of the start call's LEVEL 1 to 4, in
+// seconds: when a job of that level is first looked at. They are the old
+// engine's defaults. Module takes a copy, so a change counts for the
+// modules made after it.
+var Levels = [4]int{10, 30, 120, 240}
+
+// Message is one item of a session's messages list. Its time is the one trak
+// records with each append.
+type Message struct {
+	Who      string `trak:"who"`      // agent
+	Kind     string `trak:"kind"`     // start, chat, done or blocked; done and blocked end the task
+	Text     string `trak:"text"`     // what the person reads
+	Program  int    `trak:"program"`  // the program it came from, from 1
+	Prompt   int    `trak:"prompt"`   // the prompt that program answers, from 1; 0: not known
+	Watchdog bool   `trak:"watchdog"` // from a watchdog program
+}
+
+const schemaSession = "  messages: list(agent_message),  # what the agent said to the person\n"
+
+const schemaTypes = `
+# A message of the agent for the person. Its time is the append's.
+object agent_message {
+  who: str = "agent",
+  kind: enum(start, chat, done, blocked),  # done and blocked end the task: the last message
+  text: text,
+  program: num,                   # the program it came from
+  prompt: num = 0,                # the prompt that program answers; 0: not known, as for a chat from a program that has ended
+  watchdog: bool = false,         # from a watchdog program
+}
+`
+
+const prompt = `The user talks with you in a chat window. They read only your messages, not your programs or what they print. Every reply opens with the start call, on its first line:
+
+{P} start LEVEL "message"
+
+The message tells the user in one line what this program does. It is read before the program runs, so write it plainly, without $ or $(...). LEVEL says how long the program may take: 1 up to %d s, 2 up to %d s, 3 up to %d s, 4 up to %d s. A program still running then is not stopped; you get a watchdog turn. A reply without the start call on its first line is not run, and you are told why.
+
+More messages:
+  {P} chat TEXT     a message to the user from the middle of a program; any number. With - as TEXT it is read from standard input.
+  {P} done TEXT     you are finished: TEXT is your last message, the result.
+  {P} blocked TEXT  you can't go on without the user: TEXT is your question. The task ends with it, as with done.
+A reply that is only {P} done TEXT or {P} blocked TEXT needs no start call. To "how many files are here?" a whole reply would be:
+
+{P} start 1 "Counting the files"
+{P} done "There are $(ls | wc -l) files here."
+
+A watchdog reply needs no start call. If the user wrote while a program runs, answer in the watchdog program with {P} chat, and let the program go on unless the message asks you to stop it. For example: {P} chat "The build is half done."; {P} ok`
+
+type key struct{ session, program int }
+
+type state struct {
+	levels   [4]int
+	mu       sync.Mutex
+	sessions map[int]*host.Session
+	prompt   map[int]int    // a session's last reply: the prompt it answers
+	programs map[key]int    // a running program: the prompt it answers
+	starts   map[key]string // a job's start message, until its program is recorded
+	blocked  map[key]bool   // blocked was called: the done that follows is a question
+}
+
+// Module is messaging, for host.Options.Modules.
+func Module() host.Module {
+	m := &state{levels: Levels, sessions: map[int]*host.Session{}, prompt: map[int]int{},
+		programs: map[key]int{}, starts: map[key]string{}, blocked: map[key]bool{}}
+	return host.Module{
+		Name:    "messaging",
+		Prompt:  fmt.Sprintf(prompt, Levels[0], Levels[1], Levels[2], Levels[3]),
+		Session: schemaSession,
+		Types:   schemaTypes,
+		Check: func(s *host.Session, reply string) string {
+			_, problem := parse(reply, s.Prefix())
+			return problem
+		},
+		Started:  m.started,
+		Events:   m.event,
+		Commands: map[string]func(host.Call) int{"chat": m.chat, "blocked": m.block},
+		Words:    []string{"start"},
+	}
+}
+
+// started keeps a job's start message until the record has its program, so
+// that the message knows its prompt, and sets the job's watchdog time.
+func (m *state) started(s *host.Session, n int, kind, program string) {
+	m.mu.Lock()
+	m.sessions[s.Number()] = s
+	m.mu.Unlock()
+	st, problem := parse(program, s.Prefix())
+	if kind != "job" || problem != "" || st.only {
+		return
+	}
+	m.mu.Lock()
+	m.starts[key{s.Number(), n}] = st.text
+	m.mu.Unlock()
+	s.SetWatchdog(m.levels[st.level-1])
+}
+
+// event records the start message once its program is recorded, and done's
+// or blocked's text as the last message.
+func (m *state) event(e host.Event) {
+	k := key{e.Session, e.Program}
+	var kind, text string // a message to add
+	m.mu.Lock()
+	s := m.sessions[e.Session]
+	switch {
+	case e.Kind == "replies":
+		m.prompt[e.Session] = e.Prompt
+	case e.Kind == "programs":
+		m.programs[k] = m.prompt[e.Session]
+		if t, ok := m.starts[k]; ok {
+			kind, text = "start", t
+			delete(m.starts, k)
+		}
+	case e.Kind == "done":
+		kind, text = "done", e.Text
+		if m.blocked[k] {
+			kind = "blocked"
+		}
+		delete(m.blocked, k)
+	case strings.HasPrefix(e.Kind, "programs.") && strings.HasSuffix(e.Kind, ".end"):
+		delete(m.programs, k)
+		delete(m.blocked, k)
+	}
+	m.mu.Unlock()
+	if strings.TrimSpace(text) != "" {
+		m.add(s, k, kind, text, false)
+	}
+}
+
+// add appends one message. In a hook an error has nowhere to go: a record
+// that can't be written breaks the session anyway.
+func (m *state) add(s *host.Session, k key, kind, text string, watchdog bool) error {
+	if s == nil {
+		return fmt.Errorf("unknown session %d", k.session)
+	}
+	m.mu.Lock()
+	p := m.programs[k]
+	m.mu.Unlock()
+	return s.Append("messages", Message{"agent", kind, text, k.program, p, watchdog})
+}
+
+// text is a command's TEXT: its words, or with - standard input.
+func text(c host.Call) string {
+	if len(c.Args) == 1 && c.Args[0] == "-" {
+		b, _ := io.ReadAll(io.LimitReader(c.Stdin, 1<<20))
+		return strings.TrimRight(string(b), "\n")
+	}
+	return strings.Join(c.Args, " ")
+}
+
+func (m *state) chat(c host.Call) int {
+	t := text(c)
+	if strings.TrimSpace(t) == "" {
+		fmt.Fprintf(c.Out, "usage: %s chat TEXT, or %s chat - to read it from standard input\n", c.Session.Prefix(), c.Session.Prefix())
+		return 2
+	}
+	m.mu.Lock()
+	m.sessions[c.Session.Number()] = c.Session
+	m.mu.Unlock()
+	if err := m.add(c.Session, key{c.Session.Number(), c.Program}, "chat", t, c.Watchdog); err != nil {
+		fmt.Fprintln(c.Out, err)
+		return 1
+	}
+	return 0
+}
+
+func (m *state) block(c host.Call) int {
+	t, p := text(c), c.Session.Prefix()
+	switch {
+	case strings.TrimSpace(t) == "":
+		fmt.Fprintf(c.Out, "usage: %s blocked TEXT, the question for the user\n", p)
+		return 2
+	case c.Watchdog:
+		fmt.Fprintf(c.Out, "not for watchdog programs; answer the user with %s chat TEXT\n", p)
+		return 2
+	}
+	k := key{c.Session.Number(), c.Program}
+	m.mu.Lock()
+	m.blocked[k] = true
+	m.mu.Unlock()
+	if err := c.Session.Done(c.Program, t); err != nil {
+		m.mu.Lock()
+		delete(m.blocked, k)
+		m.mu.Unlock()
+		fmt.Fprintln(c.Out, err)
+		return 1
+	}
+	return 0
+}
