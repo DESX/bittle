@@ -170,6 +170,10 @@ func (w *Web) start(rw http.ResponseWriter, r *http.Request) {
 	if err == nil && b.Folder != "" {
 		err = w.write(s, "web_folder", b.Folder)
 	}
+	if errors.Is(err, host.ErrSpec) {
+		answer(rw, http.StatusBadRequest, nil, err)
+		return
+	}
 	if err != nil {
 		answer(rw, http.StatusInternalServerError, nil, err)
 		return

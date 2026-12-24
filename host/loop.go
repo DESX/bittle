@@ -3,6 +3,7 @@ package host
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -98,9 +99,13 @@ func Open(o Options) (*Host, error) {
 	if err := os.MkdirAll(filepath.Dir(o.File), 0o700); err != nil {
 		return nil, err
 	}
+	_, statErr := os.Stat(o.File)
 	w, err := trak.OpenWriter(o.File, schema(o.Modules), &trak.Options{Now: o.Now})
 	if err != nil {
 		return nil, err
+	}
+	if errors.Is(statErr, fs.ErrNotExist) {
+		os.Chmod(o.File, 0o600) // a new record is this user's alone, wherever it is
 	}
 	h := &Host{o: o, file: w, prefix: o.Prefix, wake: make(chan struct{}, 1), subs: map[int]*sub{}, stopped: make(chan struct{}), unsent: map[int]uint64{}}
 	h.loopID.Store(goid()) // until the loop runs, its tasks run here
@@ -322,6 +327,11 @@ func goid() uint64 {
 	return n
 }
 
+// ErrSpec is what Start's error wraps when Options.Spec failed for the new
+// session: a setting to fix, such as a model that isn't there, not a fault
+// of the host. Nothing is recorded then.
+var ErrSpec = errors.New("host: the new session's spec failed")
+
 // Start makes a new session.
 func (h *Host) Start(name string) (*Session, error) {
 	var s *Session
@@ -333,6 +343,7 @@ func (h *Host) Start(name string) (*Session, error) {
 		}
 		s = newSession(h, len(h.sessions)+1)
 		if err = s.configure(); err != nil {
+			err = fmt.Errorf("%w: %w", ErrSpec, err)
 			return
 		}
 		s.new = true

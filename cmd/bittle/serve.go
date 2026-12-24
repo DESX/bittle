@@ -43,15 +43,16 @@ func serve(args []string) int {
 	fl := flag.NewFlagSet("serve", flag.ContinueOnError)
 	data := fl.String("data", defaultData(), "the record; the token file is next to it, as FILE.token")
 	addr := fl.String("addr", "127.0.0.1:7717", "where to listen, as the browser reaches it; port 0 picks a free one")
-	token := fl.String("token", "", "the page's token, at least 22 letters and digits; empty: the token file's, or a new one")
-	if err := fl.Parse(args); err != nil {
+	if err := fl.Parse(args); errors.Is(err, flag.ErrHelp) {
+		return 0
+	} else if err != nil {
 		return 2
 	}
 	if fl.NArg() > 0 {
 		fmt.Fprintf(os.Stderr, "bittle serve: unexpected %q\n", fl.Arg(0))
 		return 2
 	}
-	if err := open(*data, *addr, *token); err != nil {
+	if err := open(*data, *addr, ""); err != nil {
 		fmt.Fprintln(os.Stderr, "bittle serve:", err)
 		return 1
 	}

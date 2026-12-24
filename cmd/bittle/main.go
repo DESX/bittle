@@ -1,6 +1,6 @@
 // Command bittle is Bittle's own application:
 //
-//	bittle serve [-data FILE] [-addr HOST:PORT] [-token T]   the page and its API
+//	bittle serve [-data FILE] [-addr HOST:PORT]   the page and its API
 //	bittle [-data FILE] list|start|send|show|follow|stop|link ...  the command line, a client of serve
 //	bittle term [flags]   the terminal harness (package term), for trying models
 //	bittle askpass   what ssh runs to ask the person (secret's helper)
@@ -22,7 +22,7 @@ import (
 )
 
 const usage = `usage:
-  bittle serve [-data FILE] [-addr HOST:PORT] [-token T]   serve the page; prints a login link
+  bittle serve [-data FILE] [-addr HOST:PORT]              serve the page; prints a login link
   bittle [-data FILE] COMMAND ...                           talk to a running serve
   bittle term [-url U -model M ...]                         the terminal harness, for trying models
   bittle askpass                                            secret's helper: ssh runs it, not a person
