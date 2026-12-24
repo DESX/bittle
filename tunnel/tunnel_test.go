@@ -236,6 +236,10 @@ func TestPendingAndArgs(t *testing.T) {
 	if strings.Contains(strings.Join(ts.Args("s", "r", "t"), " "), "BatchMode") {
 		t.Error("batch mode with askpass")
 	}
+	ts.o.SSHFor = func(target string) []string { return []string{"-o", "HostKeyAlias=" + target} }
+	if got := strings.Join(ts.Args("s", "r", "me@box"), " "); !strings.HasSuffix(got, "-o HostKeyAlias=me@box -L s:r -- me@box") {
+		t.Errorf("SSHFor: %s", got)
+	}
 }
 
 // The agent swaps a pending tunnel for another under the same name between

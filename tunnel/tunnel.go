@@ -28,7 +28,10 @@ import (
 type Options struct {
 	SSH        string   // the ssh program; "" is "ssh"
 	SSHOptions []string // more options, before the target, such as "-p", "2222"
-	KnownHosts string   // the application's own known-hosts file; required
+	// SSHFor gives more options for one target, after SSHOptions, such as
+	// secret.SSHOptions with the target's own HostKeyAlias. Nil: none.
+	SSHFor     func(target string) []string
+	KnownHosts string // the application's own known-hosts file; required
 	// Askpass gives the environment for one ssh process, such as SSH_ASKPASS,
 	// SSH_ASKPASS_REQUIRE and a one-time token. Nil: ssh runs in batch mode
 	// and can ask nothing.
@@ -214,6 +217,9 @@ func (ts *Tunnels) Args(socket, remote, target string) []string {
 		args = append(args, "-o", "BatchMode=yes")
 	}
 	args = append(args, ts.o.SSHOptions...)
+	if ts.o.SSHFor != nil {
+		args = append(args, ts.o.SSHFor(target)...)
+	}
 	return append(args, "-L", socket+":"+remote, "--", target)
 }
 
