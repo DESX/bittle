@@ -5,7 +5,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	trak "github.com/desx/trak/go"
@@ -27,7 +31,13 @@ type Host struct {
 	gerr    error
 	touched map[*Session]bool
 	after   []func()
-	pending []Event
+	pending []told
+	told    uint64 // the highest version of an item told so far
+
+	amu    sync.Mutex
+	unsent map[int]uint64 // Session.Append's items off the loop whose events are not told: the version before each
+	nextU  int
+	loopID atomic.Uint64 // the goroutine that runs the loop's tasks, for onLoop
 
 	mu       sync.Mutex
 	queue    []task
@@ -55,10 +65,21 @@ type sub struct {
 	lost bool // the queue overflowed
 }
 
+// told is an event to tell, with the version of its item, if it has one,
+// and for an item that Session.Append wrote off the loop, its key in unsent.
+type told struct {
+	e      Event
+	v      uint64
+	unsent int
+}
+
 // subQueue is how many events a subscriber may be behind before it is cut off.
 const subQueue = 4096
 
-var errClosed = errors.New("host: closed")
+var (
+	errClosed = errors.New("host: closed")
+	errOnLoop = errors.New("host: called from the host's loop, such as from a hook; this would wait for itself")
+)
 
 // Open opens or creates the file, and resumes the sessions in it.
 func Open(o Options) (*Host, error) {
@@ -81,7 +102,8 @@ func Open(o Options) (*Host, error) {
 	if err != nil {
 		return nil, err
 	}
-	h := &Host{o: o, file: w, prefix: o.Prefix, wake: make(chan struct{}, 1), subs: map[int]*sub{}, stopped: make(chan struct{})}
+	h := &Host{o: o, file: w, prefix: o.Prefix, wake: make(chan struct{}, 1), subs: map[int]*sub{}, stopped: make(chan struct{}), unsent: map[int]uint64{}}
+	h.loopID.Store(goid()) // until the loop runs, its tasks run here
 	for _, m := range o.Modules {
 		h.words = append(h.words, m.Words...)
 	}
@@ -92,6 +114,7 @@ func Open(o Options) (*Host, error) {
 	for _, s := range h.sessions {
 		h.run(task{f: s.resume})
 	}
+	h.loopID.Store(0)
 	go h.loop()
 	return h, nil
 }
@@ -128,6 +151,9 @@ func (h *Host) enqueue(t task) bool {
 // call runs f on the loop and waits until it and its group are over. It
 // must not be called from the loop.
 func (h *Host) call(f func()) error {
+	if h.onLoop() {
+		return errOnLoop
+	}
 	done := make(chan struct{})
 	if !h.enqueue(task{f: f, done: done}) {
 		return errClosed
@@ -142,6 +168,7 @@ func (h *Host) call(f func()) error {
 
 func (h *Host) loop() {
 	defer close(h.stopped)
+	h.loopID.Store(goid())
 	timer := time.NewTimer(time.Hour) // one timer, reused: an unstopped time.After lives until it fires
 	defer timer.Stop()
 	for {
@@ -223,10 +250,12 @@ func (h *Host) run(t task) {
 		h.after = h.after[1:]
 		f()
 	}
-	events := h.pending
-	h.pending = nil
-	for _, e := range events {
-		h.publish(e)
+	for len(h.pending) > 0 { // an Events hook may append, and so tell more
+		events := h.pending
+		h.pending = nil
+		for _, e := range events {
+			h.publish(e)
+		}
 	}
 	if t.done != nil {
 		close(t.done)
@@ -252,8 +281,8 @@ func (h *Host) unrecorded(err error) {
 // append records one item, in the task's group, and tells of it once the
 // group is written. e names the session, the list and the numbers to tell.
 func (h *Host) append(e Event, v any) string {
-	if e.Session <= len(h.sessions) && h.sessions[e.Session-1].err != nil {
-		return "" // closed or broken: its record must stay as its kernel last saw it
+	if e.Session > len(h.sessions) || h.sessions[e.Session-1].err != nil {
+		return "" // not recorded yet; or closed or broken: its record must stay as its kernel last saw it
 	}
 	list := fmt.Sprintf("sessions.%d.%s", e.Session-1, e.Kind)
 	if h.g == nil { // a quick task should not append; if one does, it goes alone
@@ -263,7 +292,7 @@ func (h *Host) append(e Event, v any) string {
 			return ""
 		}
 		e.Path = a.Path
-		h.emit(e)
+		h.pending = append(h.pending, told{e: e, v: a.Version})
 		return a.Path
 	}
 	h.touched[h.sessions[e.Session-1]] = true
@@ -275,12 +304,23 @@ func (h *Host) append(e Event, v any) string {
 		return ""
 	}
 	e.Path = a.Path
-	h.emit(e)
+	h.pending = append(h.pending, told{e: e, v: a.Version})
 	return a.Path
 }
 
 // emit tells of an event once the task is over. On the loop only.
-func (h *Host) emit(e Event) { h.pending = append(h.pending, e) }
+func (h *Host) emit(e Event) { h.pending = append(h.pending, told{e: e}) }
+
+// onLoop is whether the caller runs on the loop, as a hook does.
+func (h *Host) onLoop() bool { return h.loopID.Load() == goid() }
+
+// goid is the calling goroutine's number, from the first line of its stack.
+func goid() uint64 {
+	var b [64]byte
+	f := strings.Fields(string(b[:runtime.Stack(b[:], false)])) // "goroutine 7 [running]:"
+	n, _ := strconv.ParseUint(f[1], 10, 64)
+	return n
+}
 
 // Start makes a new session.
 func (h *Host) Start(name string) (*Session, error) {
@@ -372,8 +412,18 @@ func (h *Host) Subscribe(fn func(Event)) (cancel func()) {
 }
 
 // publish tells the modules, on the loop, and queues the event for each
-// subscriber.
-func (h *Host) publish(e Event) {
+// subscriber. Its Version is the highest told, but below every item that
+// Session.Append wrote and whose event is still on its way.
+func (h *Host) publish(t told) {
+	e := t.e
+	h.amu.Lock()
+	delete(h.unsent, t.unsent)
+	h.told = max(h.told, t.v)
+	e.Version = h.told
+	for _, floor := range h.unsent {
+		e.Version = min(e.Version, floor)
+	}
+	h.amu.Unlock()
 	for _, m := range h.o.Modules {
 		if m.Events != nil {
 			m.Events(e)
@@ -396,6 +446,9 @@ func (h *Host) publish(e Event) {
 // so the next Open reports it as over. Kills and the runners' Close run off
 // the loop, and Close waits for them at most for the sessions' Kill limit.
 func (h *Host) Close() error {
+	if h.onLoop() {
+		return errOnLoop
+	}
 	h.shut.Do(func() {
 		var stops []func()
 		wait := Limits{}.Defaults().Kill

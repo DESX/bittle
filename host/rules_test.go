@@ -684,3 +684,54 @@ func TestSetWatchdogIdle(t *testing.T) {
 		t.Errorf("%d events, a timer at %d", n, next)
 	}
 }
+
+// Hooks: Append from Check goes in its group; Close and Start from a hook
+// say so instead of waiting for themselves. Events carry a Version that
+// never goes down, and reaches every item told.
+func TestHooksAndVersions(t *testing.T) {
+	r := newRig(t, "echo x; bittle done")
+	var closeErr, startErr, appendErr atomic.Value
+	h := (*Host)(nil)
+	r.mods = []Module{{
+		Name:    "probe",
+		Session: "  probe: list(str),\n",
+		Check: func(s *Session, reply string) string {
+			if err := s.Append("probe", "checked"); err != nil {
+				appendErr.Store(err)
+			}
+			return ""
+		},
+		Events: func(e Event) {
+			if e.Kind == "probe" {
+				closeErr.Store(h.Close())
+				_, err := h.Start("from a hook")
+				startErr.Store(err)
+			}
+		},
+	}}
+	h = r.open()
+	defer h.Close()
+	ev := listen(h)
+	s, _ := h.Start("one")
+	s.Send("user", "go")
+	r.until(s, "idle")
+	if err := s.Append("probe", "from outside"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "both probes", func() bool { return count(h, "probe") == 2 && len(ev.texts("probe")) == 2 })
+	if appendErr.Load() != nil || closeErr.Load() != errOnLoop || startErr.Load() != errOnLoop {
+		t.Errorf("append %v, close %v, start %v", appendErr.Load(), closeErr.Load(), startErr.Load())
+	}
+	ev.mu.Lock()
+	defer ev.mu.Unlock()
+	var last uint64
+	for _, e := range ev.list {
+		if e.Version < last {
+			t.Errorf("%s: version %d after %d", e.Kind, e.Version, last)
+		}
+		last = e.Version
+	}
+	if v := h.File().Latest().Version(); last != v {
+		t.Errorf("the last event's version is %d, the record's %d", last, v)
+	}
+}

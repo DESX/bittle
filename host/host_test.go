@@ -393,6 +393,7 @@ func TestResumeWatchdogRequest(t *testing.T) {
 		var broken atomic.Bool
 		broken.Store(specFails)
 		r.model = &script{replies: []string{"echo back; bittle done"}}
+		r.lim.Watchdog = 3 * time.Second // no look at the next job
 		r.spec = func(*Session) (Spec, error) {
 			if broken.Load() {
 				return Spec{}, errors.New("no settings")

@@ -160,13 +160,38 @@ func (s *Session) setErr(err error) {
 }
 
 // Append records an item in one of a module's lists of this session. It may
-// be called from any goroutine, but not from Check or Options.Spec.
+// be called from any goroutine. From a hook, on the loop, the item goes in the
+// record group of the hook's task, and its event comes in order; elsewhere it
+// is written at once, and its event comes later, after events of later items.
+// A broken or closed session records nothing more.
 func (s *Session) Append(list string, v any) error {
-	a, err := s.h.file.Append(s.Path()+"."+list, v)
+	h := s.h
+	if h.onLoop() {
+		if h.append(Event{Session: s.n, Kind: list}, v) == "" {
+			return fmt.Errorf("can't record %s: %v", list, s.err)
+		}
+		return nil
+	}
+	if err := s.Err(); err != nil {
+		return fmt.Errorf("can't record %s: %w", list, err)
+	}
+	h.amu.Lock()
+	h.nextU++ // from 1: 0 is no key
+	u := h.nextU
+	h.unsent[u] = h.file.Version() // events told meanwhile stay below this item
+	h.amu.Unlock()
+	a, err := h.file.Append(s.Path()+"."+list, v)
+	if err == nil && h.postQuick(func() {
+		h.pending = append(h.pending, told{Event{Session: s.n, Kind: list, Path: a.Path}, a.Version, u})
+	}) {
+		return nil
+	}
+	h.amu.Lock()
+	delete(h.unsent, u)
+	h.amu.Unlock()
 	if err != nil {
 		return fmt.Errorf("can't record %s: %w", list, err)
 	}
-	s.h.postQuick(func() { s.h.emit(Event{Session: s.n, Kind: list, Path: a.Path}) })
 	return nil
 }
 

@@ -97,17 +97,25 @@ type Call struct {
 	Out      io.Writer // streams back to the program
 }
 
-// Event is something that happened, after it was recorded.
+// Event is something that happened, after it was recorded. Numbers count
+// from 1, and the record's paths from 0: Program n is the item programs.(n-1),
+// and Prompt n is prompts.(n-1), whose replies have prompt n-1.
 type Event struct {
 	Session int
 	// Kind is a record list ("prompts", "replies", "programs", "programs.N.end",
-	// ...), or one of: "part" of a reply, "output" of a program, "state", "done",
-	// "note" (for the person, not the model), and for a subscriber only "lost".
+	// ...), or one of: "part" of a reply, "output" of a program, "state", "done"
+	// (STOP was asked: the program may still run), "note" (for the person, not
+	// the model), and for a subscriber only "lost".
 	Kind    string
 	Path    string // the record item, if there is one
 	Text    string // a reply's part, a program's output, done's text, the new state, the note
-	Program int    // on "output", "programs" and its lists: the program's number, from 1
+	Program int    // on "output", "done", "programs" and its lists: the program's number, from 1
 	Prompt  int    // on "part", "prompts" and "replies": the prompt the reply answers, from 1
+	// Version is the record's version (trak's) as far as events have told
+	// it: every item up to it has had its event, this one or one before. It
+	// never goes down. A subscriber that got "lost" reads the record after
+	// the last Version it saw; it may find items it was already told of.
+	Version uint64
 }
 
 // Gate holds a program until it may run, such as for a person's approval.
