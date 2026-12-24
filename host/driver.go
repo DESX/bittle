@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/desx/bittle/kernel"
 )
@@ -15,6 +16,9 @@ type driver struct{ s *Session }
 
 func (d driver) Infer(kind kernel.Kind) {
 	s := d.s
+	if s.stale {
+		s.reconfigure()
+	}
 	s.waiting = s.waiting || len(s.inbox) > 0
 	s.fresh, s.inbox = append(s.fresh, s.inbox...), nil
 	if kind == kernel.Watchdog && s.job != nil {
@@ -27,12 +31,14 @@ func (d driver) Infer(kind kernel.Kind) {
 	if s.asked == "" {
 		s.asked = "Go on."
 	}
-	s.h.append(s, "prompts", map[string]any{"kind": kind.String(), "messages": s.waiting, "text": s.asked})
 	s.prompts++
+	s.h.append(Event{Session: s.n, Kind: "prompts", Prompt: s.prompts},
+		map[string]any{"kind": kind.String(), "messages": s.waiting, "text": s.asked})
 	d.Resend()
 }
 
-// Resend asks the model what the last Infer asked.
+// Resend asks the model what the last Infer asked. Each request has a number;
+// only the reply of the last one counts.
 func (d driver) Resend() {
 	s := d.s
 	ask := s.asked
@@ -46,19 +52,18 @@ func (d driver) Resend() {
 		MaxTokens: s.lim.MaxTokens,
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s.cancel = cancel
-	model := s.spec.Model
+	s.req++
+	s.out, s.cancel = true, cancel
+	n, prompt, model := s.req, s.prompts, s.spec.Model
 	go func() {
-		var r Reply
-		err := errors.New("no model")
-		if model != nil {
-			r, err = model.Chat(ctx, req, func(part string) {
-				s.h.post(func() {
-					s.h.publish(Event{Session: s.n, Kind: "part", Text: part})
+		r, err := model.Chat(ctx, req, func(part string) {
+			s.h.postQuick(func() {
+				if n == s.req && s.out {
+					s.h.emit(Event{Session: s.n, Kind: "part", Text: part, Prompt: prompt})
 					s.deliver("INFERENCE_PET", s.m.InferencePet)
-				})
+				}
 			})
-		}
+		})
 		if err == nil && strings.TrimSpace(r.Text) == "" {
 			err = errors.New("the reply is empty")
 		}
@@ -66,12 +71,17 @@ func (d driver) Resend() {
 			err = errors.New("stopped, by the user or because nothing arrived any more")
 		}
 		cancel()
-		s.h.post(func() { s.replied(reply{r.Text, r.Tokens, err}) })
+		s.h.post(func() { s.replied(n, reply{r.Text, r.Tokens, err}) })
 	}()
 }
 
-// replied hands a reply to the kernel.
-func (s *Session) replied(r reply) {
+// replied hands the reply of request n to the kernel, unless another request
+// has been sent since, or the host has given up on this one.
+func (s *Session) replied(n int, r reply) {
+	if n != s.req || !s.out {
+		return
+	}
+	s.out = false
 	s.reply = r
 	if r.err == nil && r.tokens > 0 {
 		s.tokens = r.tokens
@@ -99,16 +109,21 @@ func (s *Session) replied(r reply) {
 	s.halt(why)
 }
 
-// note tells the person, not the model: an event, and a line in the log.
-func (s *Session) note(text string) {
-	s.h.publish(Event{Session: s.n, Kind: "note", Text: text})
-	s.h.logf("session %d: %s", s.n, text)
-}
-
+// KillInference cancels the request. A model that ignores its context is
+// given up on after the Kill limit, and the request ends as failed
+// (ARCHITECTURE.md, 3.3, rule 1).
 func (d driver) KillInference() {
-	if d.s.cancel != nil {
-		d.s.cancel()
+	s := d.s
+	if !s.out {
+		return
 	}
+	s.cancel()
+	n := s.req
+	time.AfterFunc(s.lim.Kill, func() {
+		s.h.post(func() {
+			s.replied(n, reply{err: fmt.Errorf("the model did not stop within %v of being stopped", s.lim.Kill)})
+		})
+	})
 }
 
 // use makes the prompt and its reply part of the conversation.
@@ -143,8 +158,8 @@ func (d driver) RunOperational(text string) {
 		}
 	}
 	s.use("run")
-	text = s.repeated("job", text)
-	if s.h.o.Gate == nil {
+	text, ok := s.repeated("job", text)
+	if s.h.o.Gate == nil || !ok {
 		s.job = s.start("job", text)
 		return
 	}
@@ -173,6 +188,11 @@ func (d driver) RunOperational(text string) {
 			default:
 				s.job = s.start("job", run)
 				s.setState()
+				if !d.InboxEmpty() {
+					// InboxEmpty said yes while the gate waited; now the
+					// kernel hears of the message.
+					s.deliver("INBOX", s.m.Inbox)
+				}
 			}
 		})
 	}()
@@ -181,7 +201,8 @@ func (d driver) RunOperational(text string) {
 func (d driver) RunWatchdog(text string) {
 	s := d.s
 	s.use("run")
-	s.dog = s.start("watchdog", s.repeated("watchdog", text))
+	text, _ = s.repeated("watchdog", text)
+	s.dog = s.start("watchdog", text)
 }
 
 func (d driver) RunMonitor() {
@@ -210,6 +231,7 @@ func (d driver) KillOperational() {
 	if s.gate != nil {
 		s.gate()
 		s.gate, s.job = nil, nil
+		s.tell("Your last program was not run: it was stopped while it waited for approval.")
 		s.later(func() { s.deliver("OPERATIONAL_DONE", s.m.OperationalDone) })
 		return
 	}
@@ -218,39 +240,35 @@ func (d driver) KillOperational() {
 
 func (d driver) KillWatchdog() { d.s.kill(d.s.dog) }
 
-// InboxEmpty counts a message as waiting until a reply answered it.
-func (d driver) InboxEmpty() bool { return len(d.s.inbox) == 0 && !d.s.waiting }
+// InboxEmpty counts a message as waiting until a reply answered it. While a
+// program waits at the gate it says yes: a message can't shorten a look that
+// the host answers at once, and asking for one would loop. The gate's end
+// tells the kernel of the message.
+func (d driver) InboxEmpty() bool {
+	return d.s.gate != nil || (len(d.s.inbox) == 0 && !d.s.waiting)
+}
 
 func (d driver) ContextFull() bool { return d.s.lim.Context > 0 && d.s.tokens >= d.s.lim.Context }
 
-func (d driver) Idle() {
-	s := d.s
-	s.same = 0
-	if s.stale {
-		s.later(func() {
-			if err := s.configure(); err != nil {
-				s.note("the new settings could not be used: " + err.Error())
-			}
-		})
-	}
-}
+func (d driver) Idle() { d.s.same = 0 }
 
 // repeated keeps a model from sending the same program for ever: it is told
-// the third time, and stopped the fifth, as if the user had.
-func (s *Session) repeated(kind, program string) string {
+// the third time, and stopped the fifth (Limits.Same), as if the user had.
+// ok is false for a program that is not to run.
+func (s *Session) repeated(kind, program string) (string, bool) {
 	key := kind + " " + strings.Join(strings.Fields(program), " ")
 	if key != s.prev {
 		s.prev, s.same = key, 0
 	}
 	s.same++
 	switch {
-	case s.same == 3:
-		s.tell(fmt.Sprintf("Your last 3 programs were the same, so their output will be the same. Do something else, or end with %s done.", s.h.prefix))
 	case s.same >= s.lim.Same:
 		why := fmt.Sprintf("The host stopped you: you sent the same program %d times in a row.", s.same)
 		s.note(why)
 		s.later(func() { s.halt(why) })
-		return "echo 'not run: the same program again'"
+		return "echo 'not run: the same program again'", false
+	case s.same == 3:
+		s.tell(fmt.Sprintf("Your last 3 programs were the same, so their output will be the same. Do something else, or end with %s done.", s.h.prefix))
 	}
-	return program
+	return program, true
 }

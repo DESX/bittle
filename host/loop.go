@@ -12,7 +12,8 @@ import (
 )
 
 // Host keeps the sessions of one trak file. Everything that changes a session
-// happens on one goroutine, the loop; other goroutines post to it.
+// happens on one goroutine, the loop; other goroutines post to it. Nothing on
+// the loop waits for a model, a runner or a subscriber.
 type Host struct {
 	o      Options
 	file   *trak.Writer
@@ -20,15 +21,44 @@ type Host struct {
 	prefix string
 	words  []string
 
+	// The loop's own: the record group of the task that runs, the sessions it
+	// wrote to, and what is told once the group is written.
+	g       *trak.Group
+	gerr    error
+	touched map[*Session]bool
+	after   []func()
+	pending []Event
+
 	mu       sync.Mutex
-	queue    []func()
+	queue    []task
 	wake     chan struct{}
 	sessions []*Session
-	subs     map[int]func(Event)
+	subs     map[int]*sub
 	nextSub  int
 	closed   bool
 	stopped  chan struct{}
+	shut     sync.Once
+	shutErr  error
 }
+
+// task is one thing for the loop to do. A quick task appends nothing, so it
+// needs no record group: a piece of a reply, or of a program's output.
+type task struct {
+	f     func()
+	quick bool
+	done  chan struct{} // closed when it is over, group and all
+}
+
+// sub is one subscriber: its events wait in a bounded queue.
+type sub struct {
+	ch   chan Event
+	lost bool // the queue overflowed
+}
+
+// subQueue is how many events a subscriber may be behind before it is cut off.
+const subQueue = 4096
+
+var errClosed = errors.New("host: closed")
 
 // Open opens or creates the file, and resumes the sessions in it.
 func Open(o Options) (*Host, error) {
@@ -51,7 +81,7 @@ func Open(o Options) (*Host, error) {
 	if err != nil {
 		return nil, err
 	}
-	h := &Host{o: o, file: w, prefix: o.Prefix, wake: make(chan struct{}, 1), subs: map[int]func(Event){}, stopped: make(chan struct{})}
+	h := &Host{o: o, file: w, prefix: o.Prefix, wake: make(chan struct{}, 1), subs: map[int]*sub{}, stopped: make(chan struct{})}
 	for _, m := range o.Modules {
 		h.words = append(h.words, m.Words...)
 	}
@@ -60,7 +90,7 @@ func Open(o Options) (*Host, error) {
 		return nil, err
 	}
 	for _, s := range h.sessions {
-		s.resume()
+		h.run(task{f: s.resume})
 	}
 	go h.loop()
 	return h, nil
@@ -72,25 +102,41 @@ func (h *Host) now() int {
 	return h.base
 }
 
-// post runs f on the loop, after what is queued. It never blocks, so it may be
-// called from the loop itself.
-func (h *Host) post(f func()) {
+// post runs f on the loop, after what is queued, in a record group of its
+// own. It never blocks, so it may be called from the loop itself. It says no
+// once the host is closed.
+func (h *Host) post(f func()) bool { return h.enqueue(task{f: f}) }
+
+// postQuick is post for a task that appends nothing.
+func (h *Host) postQuick(f func()) bool { return h.enqueue(task{f: f, quick: true}) }
+
+func (h *Host) enqueue(t task) bool {
 	h.mu.Lock()
-	h.queue = append(h.queue, f)
+	if h.closed {
+		h.mu.Unlock()
+		return false
+	}
+	h.queue = append(h.queue, t)
 	h.mu.Unlock()
 	select {
 	case h.wake <- struct{}{}:
 	default:
 	}
+	return true
 }
 
-// call runs f on the loop and waits for it.
-func (h *Host) call(f func()) {
+// call runs f on the loop and waits until it and its group are over. It
+// must not be called from the loop.
+func (h *Host) call(f func()) error {
 	done := make(chan struct{})
-	h.post(func() { f(); close(done) })
+	if !h.enqueue(task{f: f, done: done}) {
+		return errClosed
+	}
 	select {
 	case <-done:
+		return nil
 	case <-h.stopped:
+		return errClosed
 	}
 }
 
@@ -98,22 +144,27 @@ func (h *Host) loop() {
 	defer close(h.stopped)
 	for {
 		h.mu.Lock()
-		q := h.queue
+		q, closed := h.queue, h.closed
 		h.queue = nil
 		h.mu.Unlock()
-		for _, f := range q {
-			f()
+		if closed && len(q) == 0 {
+			return
+		}
+		for _, t := range q {
+			h.run(t)
 		}
 		h.mu.Lock()
-		closed := h.closed
+		closed = h.closed
 		h.mu.Unlock()
 		if closed {
-			return
+			continue // what was posted before the close, and nothing else
 		}
 		next := 0
 		for _, s := range h.sessions {
-			s.expire()
-			if t := s.m.Next(); t != 0 && (next == 0 || t < next) {
+			if t := s.m.Next(); t != 0 && t <= h.now() && s.err == nil {
+				h.run(task{f: s.expire})
+			}
+			if t := s.m.Next(); t != 0 && s.err == nil && (next == 0 || t < next) {
 				next = t
 			}
 		}
@@ -128,29 +179,117 @@ func (h *Host) loop() {
 	}
 }
 
+// run does one task. What it appends is one trak group, which survives a
+// crash whole or not at all; then what it has to tell is told.
+func (h *Host) run(t task) {
+	if t.quick {
+		t.f()
+	} else {
+		h.touched = map[*Session]bool{}
+		err := h.file.Together(func(g *trak.Group) error {
+			h.g, h.gerr = g, nil
+			defer func() { h.g = nil }()
+			t.f()
+			return h.gerr
+		})
+		if err != nil {
+			h.unrecorded(err)
+		}
+		for s := range h.touched {
+			s.new = false
+		}
+	}
+	for len(h.after) > 0 {
+		f := h.after[0]
+		h.after = h.after[1:]
+		f()
+	}
+	events := h.pending
+	h.pending = nil
+	for _, e := range events {
+		h.publish(e)
+	}
+	if t.done != nil {
+		close(t.done)
+	}
+}
+
+// unrecorded handles a group that could not be written: nothing of it is in
+// the file, so the sessions it wrote to no longer match their record and are
+// stopped. A session that was being started is dropped.
+func (h *Host) unrecorded(err error) {
+	h.pending, h.after = nil, nil
+	for s := range h.touched {
+		if s.new {
+			h.mu.Lock()
+			h.sessions = h.sessions[:s.n-1]
+			h.mu.Unlock()
+			continue
+		}
+		s.breakDown(fmt.Errorf("the record could not be written: %w", err))
+	}
+}
+
+// append records one item, in the task's group, and tells of it once the
+// group is written. e names the session, the list and the numbers to tell.
+func (h *Host) append(e Event, v any) string {
+	list := fmt.Sprintf("sessions.%d.%s", e.Session-1, e.Kind)
+	if h.g == nil { // a quick task should not append; if one does, it goes alone
+		a, err := h.file.Append(list, v)
+		if err != nil {
+			h.logf("can't record %s: %v", list, err)
+			return ""
+		}
+		e.Path = a.Path
+		h.emit(e)
+		return a.Path
+	}
+	h.touched[h.sessions[e.Session-1]] = true
+	a, err := h.g.Append(list, v)
+	if err != nil {
+		if h.gerr == nil {
+			h.gerr = fmt.Errorf("%s: %w", list, err)
+		}
+		return ""
+	}
+	e.Path = a.Path
+	h.emit(e)
+	return a.Path
+}
+
+// emit tells of an event once the task is over. On the loop only.
+func (h *Host) emit(e Event) { h.pending = append(h.pending, e) }
+
 // Start makes a new session.
 func (h *Host) Start(name string) (*Session, error) {
 	var s *Session
 	var err error
-	h.call(func() {
-		n := len(h.sessions) + 1
-		if _, err = h.file.Append("sessions", map[string]any{}); err != nil {
-			return
-		}
-		s = newSession(h, n)
+	cerr := h.call(func() {
+		s = newSession(h, len(h.sessions)+1)
 		if err = s.configure(); err != nil {
-			s = nil
 			return
 		}
+		s.new = true
 		h.mu.Lock()
 		h.sessions = append(h.sessions, s)
 		h.mu.Unlock()
+		h.touched[s] = true
+		if _, aerr := h.g.Append("sessions", map[string]any{}); aerr != nil {
+			h.gerr = aerr
+			return
+		}
 		s.rename(name)
+		s.setState()
 	})
-	if s == nil && err == nil {
-		err = errors.New("host: closed")
+	switch {
+	case cerr != nil:
+		return nil, cerr
+	case err != nil:
+		return nil, err
+	case h.Session(s.n) != s:
+		return nil, errors.New("host: the new session could not be recorded")
 	}
-	return s, err
+	return s, nil
 }
 
 // Session is session n, counted from 1, or nil.
@@ -173,21 +312,41 @@ func (h *Host) Sessions() []*Session {
 // File is the record, for reading.
 func (h *Host) File() *trak.Writer { return h.file }
 
-// Subscribe calls fn after each event, on the loop or on the goroutine that
-// caused it. fn must not block.
+// Subscribe calls fn after each event, on a goroutine of its own and in
+// order. Events wait for fn in a queue of 4096. A subscriber that falls that
+// far behind is cut off: fn gets one last event of kind "lost" and no more,
+// and can subscribe again and read the record for what it missed.
 func (h *Host) Subscribe(fn func(Event)) (cancel func()) {
+	sb := &sub{ch: make(chan Event, subQueue)}
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	id := h.nextSub
 	h.nextSub++
-	h.subs[id] = fn
+	if h.closed {
+		close(sb.ch)
+	} else {
+		h.subs[id] = sb
+	}
+	h.mu.Unlock()
+	go func() {
+		for e := range sb.ch {
+			fn(e)
+		}
+		if sb.lost {
+			fn(Event{Kind: "lost"})
+		}
+	}()
 	return func() {
 		h.mu.Lock()
-		delete(h.subs, id)
+		if h.subs[id] == sb {
+			delete(h.subs, id)
+			close(sb.ch)
+		}
 		h.mu.Unlock()
 	}
 }
 
+// publish tells the modules, on the loop, and queues the event for each
+// subscriber.
 func (h *Host) publish(e Event) {
 	for _, m := range h.o.Modules {
 		if m.Events != nil {
@@ -195,43 +354,56 @@ func (h *Host) publish(e Event) {
 		}
 	}
 	h.mu.Lock()
-	subs := make([]func(Event), 0, len(h.subs))
-	for _, fn := range h.subs {
-		subs = append(subs, fn)
-	}
-	h.mu.Unlock()
-	for _, fn := range subs {
-		fn(e)
+	defer h.mu.Unlock()
+	for id, sb := range h.subs {
+		select {
+		case sb.ch <- e:
+		default:
+			sb.lost = true
+			delete(h.subs, id)
+			close(sb.ch)
+		}
 	}
 }
 
 // Close ends what runs and closes the file. The record says what was running,
-// so the next Open reports it as over.
+// so the next Open reports it as over. Kills and the runners' Close run off
+// the loop, and Close waits for them at most for the sessions' Kill limit.
 func (h *Host) Close() error {
-	h.call(func() {
-		for _, s := range h.sessions {
-			s.shutDown()
+	h.shut.Do(func() {
+		var stops []func()
+		wait := Limits{}.Defaults().Kill
+		h.call(func() {
+			for _, s := range h.sessions {
+				stops = append(stops, s.shutDown()...)
+				wait = max(wait, s.lim.Kill)
+			}
+			h.mu.Lock()
+			h.closed = true
+			h.mu.Unlock()
+		})
+		<-h.stopped
+		var wg sync.WaitGroup
+		for _, stop := range stops {
+			wg.Add(1)
+			go func() { defer wg.Done(); stop() }()
+		}
+		over := make(chan struct{})
+		go func() { wg.Wait(); close(over) }()
+		select {
+		case <-over:
+		case <-time.After(wait):
+			h.logf("some programs or runners did not end within %v", wait)
 		}
 		h.mu.Lock()
-		h.closed = true
+		for id, sb := range h.subs {
+			delete(h.subs, id)
+			close(sb.ch)
+		}
 		h.mu.Unlock()
+		h.shutErr = h.file.Close()
 	})
-	<-h.stopped
-	return h.file.Close()
-}
-
-// append records one item. A host that can't record says so; it can't go on
-// keeping its promise, so the session is stopped.
-func (h *Host) append(s *Session, list string, v any) string {
-	a, err := h.file.Append(s.Path()+"."+list, v)
-	if err != nil {
-		h.o.Logf("can't record %s of session %d: %v", list, s.n, err)
-		return ""
-	}
-	h.publish(Event{Session: s.n, Kind: list, Path: a.Path})
-	return a.Path
+	return h.shutErr
 }
 
 func (h *Host) logf(format string, args ...any) { h.o.Logf(format, args...) }
-
-var errClosed = fmt.Errorf("host: closed")

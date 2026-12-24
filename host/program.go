@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -15,60 +16,110 @@ type program struct {
 	kind   string // job, watchdog or monitor
 	began  int    // ms
 	file   string
-	job    Job // nil while it waits at the gate, or if it could not start
+	job    Job // nil while it waits at the gate or starts, or if it could not start
 	killed bool
+
+	mu      sync.Mutex // the runner's goroutine and Output share what follows
+	size    int64      // bytes of output the host has seen
+	fans    map[int]func([]byte)
+	nextFan int
 }
 
-// start gives a program to the runner, and follows it to its end.
+// start records a program and gives it to the runner, off the loop; started
+// follows it from there.
 func (s *Session) start(kind, text string) *program {
+	if kind == "job" && s.next != nil { // a new Spec's runner, now that nothing runs
+		old := s.place
+		s.place, s.next = s.next, nil
+		go old.close()
+	}
 	s.programs++
-	p := &program{n: s.programs, kind: kind, began: s.h.now()}
+	p := &program{n: s.programs, kind: kind, began: s.h.now(), fans: map[int]func([]byte){}}
+	s.h.append(Event{Session: s.n, Kind: "programs", Program: p.n}, map[string]any{"kind": kind, "text": text})
+	s.h.after = append(s.h.after, func() {
+		for _, m := range s.h.o.Modules {
+			if m.Started != nil {
+				m.Started(s, p.n, kind, text)
+			}
+		}
+	})
 	var env []string
-	if kind != "job" && s.job != nil && s.job.job != nil {
+	if kind != "job" && s.job != nil && s.job.file != "" {
 		env = append(env, "BITTLE_OUTPUT="+s.job.file)
 	}
-	r, err := s.runnerOf()
-	if err == nil {
-		p.job, err = r.Run(p.n, text, env)
-	}
-	if p.job != nil {
-		p.file = p.job.File()
-	}
-	s.h.append(s, "programs", map[string]any{"kind": kind, "text": text, "output": p.file})
-	for _, m := range s.h.o.Modules {
-		if m.Started != nil {
-			m.Started(s, p.n, kind, text)
-		}
-	}
-	if err != nil {
-		s.later(func() { s.ended(p, Result{Why: "it could not start: " + err.Error()}) })
-		return p
-	}
-	if kind != "monitor" {
-		p.job.Output(func(part []byte) {
-			s.h.publish(Event{Session: s.n, Kind: "output", Text: string(part)})
-		})
-	}
+	pl := s.place
 	go func() {
-		<-p.job.Done()
-		res := p.job.Result()
-		s.h.post(func() { s.ended(p, res) })
+		var job Job
+		r, err := pl.get()
+		if err == nil {
+			job, err = r.Run(p.n, text, env)
+		}
+		if !s.h.post(func() { s.started(p, job, err) }) && job != nil {
+			job.Kill() // the host has closed
+		}
 	}()
 	return p
 }
 
-// kill ends a program. Its end is reported within a bounded time, even if
-// its run context hangs (ARCHITECTURE.md, 3.3).
+// current is whether p is the session's job or watchdog program.
+func (s *Session) current(p *program) bool { return p != nil && (s.job == p || s.dog == p) }
+
+// started takes the runner's answer for p.
+func (s *Session) started(p *program, job Job, err error) {
+	switch {
+	case err != nil:
+		s.ended(p, Result{Why: "it could not start: " + err.Error()})
+		return
+	case !s.current(p) || s.err != nil:
+		go job.Kill() // ended meanwhile, and already reported
+		return
+	}
+	p.job, p.file = job, job.File()
+	s.h.append(Event{Session: s.n, Kind: fmt.Sprintf("programs.%d.output", p.n-1), Program: p.n}, p.file)
+	if p.killed {
+		go job.Kill()
+	}
+	p.mu.Lock()
+	p.size = job.Size()
+	p.mu.Unlock()
+	job.Output(func(part []byte) {
+		p.mu.Lock()
+		p.size += int64(len(part))
+		fans := make([]func([]byte), 0, len(p.fans))
+		for _, fn := range p.fans {
+			fans = append(fans, fn)
+		}
+		p.mu.Unlock()
+		for _, fn := range fans {
+			fn(part)
+		}
+		text := string(part)
+		s.h.postQuick(func() { s.h.emit(Event{Session: s.n, Kind: "output", Text: text, Program: p.n}) })
+	})
+	s.mu.Lock()
+	s.live[p.n] = p
+	s.mu.Unlock()
+	go func() {
+		<-job.Done()
+		res := job.Result()
+		s.h.post(func() { s.ended(p, res) })
+	}()
+}
+
+// kill ends a program. Its end is reported within the Kill limit, even if
+// the runner never answers (ARCHITECTURE.md, 3.3, rule 1).
 func (s *Session) kill(p *program) {
-	if p == nil || p.killed || p.job == nil {
+	if p == nil || p.killed {
 		return
 	}
 	p.killed = true
-	p.job.Kill()
-	time.AfterFunc(10*time.Second, func() {
+	if j := p.job; j != nil {
+		go j.Kill()
+	} // else it starts: started kills it
+	time.AfterFunc(s.lim.Kill, func() {
 		s.h.post(func() {
-			if s.job == p || s.dog == p {
-				s.ended(p, Result{Why: "lost: it did not end after it was killed"})
+			if s.current(p) {
+				s.ended(p, Result{Why: fmt.Sprintf("lost: it did not end within %v of being killed", s.lim.Kill)})
 			}
 		})
 	})
@@ -76,9 +127,12 @@ func (s *Session) kill(p *program) {
 
 // ended reports a program's end to the kernel, once.
 func (s *Session) ended(p *program, r Result) {
-	if s.job != p && s.dog != p {
+	if !s.current(p) {
 		return
 	}
+	s.mu.Lock()
+	delete(s.live, p.n)
+	s.mu.Unlock()
 	how := fmt.Sprintf("exit code %d", r.Code)
 	switch {
 	case r.Why != "":
@@ -87,7 +141,7 @@ func (s *Session) ended(p *program, r Result) {
 		how = "killed"
 	}
 	seconds := (s.h.now() - p.began) / 1000
-	s.h.append(s, fmt.Sprintf("programs.%d.end", p.n-1), map[string]any{
+	s.h.append(Event{Session: s.n, Kind: fmt.Sprintf("programs.%d.end", p.n-1), Program: p.n}, map[string]any{
 		"how": how, "code": r.Code, "seconds": seconds, "bytes": r.Size, "head": r.Head, "tail": r.Tail})
 	s.fresh = append(s.fresh, result(p.kind, p.n, how, seconds, p.file, r.Tail, r.Size))
 	if p == s.job {
@@ -99,26 +153,27 @@ func (s *Session) ended(p *program, r Result) {
 	s.deliver("WATCHDOG_DONE", s.m.WatchdogDone)
 }
 
-// commands answers what programs call. The host's own words go through the
-// loop; a module's words run here, so a long answer streams.
+// commands answers what programs call, off the loop. A module's words run
+// here, so a long answer streams; the host's own are checked and done in one
+// call to the loop.
 func (s *Session) commands(n int, args []string, stdin io.Reader, out io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprintf(out, "usage: %s COMMAND ...\n", s.h.prefix)
 		return 2
 	}
 	word, rest := args[0], args[1:]
-	var watchdog, current bool
-	s.h.call(func() {
-		watchdog = s.dog != nil && s.dog.n == n
-		current = watchdog || (s.job != nil && s.job.n == n)
-	})
 	for _, m := range s.h.o.Modules {
 		if f := m.Commands[word]; f != nil {
+			var watchdog bool
+			if s.h.call(func() { watchdog = s.dog != nil && s.dog.n == n }) != nil {
+				fmt.Fprintln(out, "the host has stopped")
+				return 1
+			}
 			return f(Call{Session: s, Program: n, Watchdog: watchdog, Args: rest, Stdin: stdin, Out: out})
 		}
 	}
-	answer, code := "", 0
-	s.h.call(func() { answer, code = s.command(n, word, rest, watchdog, current) })
+	answer, code := "the host has stopped", 1
+	s.h.call(func() { answer, code = s.command(n, word, rest) })
 	if answer != "" {
 		fmt.Fprintln(out, answer)
 	}
@@ -126,11 +181,16 @@ func (s *Session) commands(n int, args []string, stdin io.Reader, out io.Writer)
 }
 
 // command is one of the host's words, on the loop.
-func (s *Session) command(n int, word string, args []string, watchdog, current bool) (string, int) {
+func (s *Session) command(n int, word string, args []string) (string, int) {
+	watchdog := s.dog != nil && s.dog.n == n
+	current := watchdog || (s.job != nil && s.job.n == n)
 	text := strings.Join(args, " ")
 	if word == "post" {
 		if strings.TrimSpace(text) == "" {
 			return "nothing to post", 2
+		}
+		if s.err != nil {
+			return "the session has stopped", 1
 		}
 		s.message(fmt.Sprintf("program %d", n), text)
 		return "", 0
@@ -144,7 +204,7 @@ func (s *Session) command(n int, word string, args []string, watchdog, current b
 			return "not for watchdog programs; to let the job go on, call " + s.h.prefix + " ok", 2
 		}
 		s.deliver("STOP", func(now int) { s.m.Stop(false, now) })
-		s.h.publish(Event{Session: s.n, Kind: "done", Text: text})
+		s.h.emit(Event{Session: s.n, Kind: "done", Text: text, Program: n})
 	case "ok", "kill":
 		if !watchdog {
 			return "only for watchdog programs; when you are finished, call " + s.h.prefix + " done", 2
