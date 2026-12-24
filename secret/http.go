@@ -17,8 +17,10 @@ var widget []byte
 //	GET  /secret.js   the widget
 //	POST /answer?id=  the body, as it is, is the answer (a secret question only)
 //	POST /accept?id=  trust the host key (a host-key question only)
-//	POST /cancel?id=  refuse, or cancel
+//	POST /cancel?id=  refuse, or cancel, or dismiss a notice
 //
+// An id is the one question's that the person saw: an answer typed for a
+// question that has ended is refused, never given to the next.
 // A POST needs the header X-Bittle: 1, which no form can send.
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -62,7 +64,7 @@ func (s *Server) Handler() http.Handler {
 		case "/accept":
 			v, kinds = []byte("yes"), []string{KindHostKey, KindNewKeyType, KindChangedKey}
 		case "/cancel":
-			kinds = []string{KindSecret, KindHostKey, KindNewKeyType, KindChangedKey}
+			kinds = []string{KindSecret, KindHostKey, KindNewKeyType, KindChangedKey, KindNotice}
 		default:
 			http.NotFound(w, r)
 			return

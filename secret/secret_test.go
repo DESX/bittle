@@ -2,6 +2,7 @@ package secret
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -560,6 +561,40 @@ func TestOldSSH(t *testing.T) {
 	check(KindNewKeyType, strings.Replace(newType, "ED25519 key", "ECDSA key", 1), target, true) // a new type indeed
 	check(KindNewKeyType, newType, Target{User: "jo", Host: "127.0.0.1", Port: 2223, KnownHosts: known}, false)
 	check(KindHostKey, unknownKey, Target{User: "jo", Host: "127.0.0.1", Port: 2223, KnownHosts: known}, true)
+}
+
+// A changed key of a hop past the first is not fetched from here: the
+// person is told, and can only dismiss it.
+func TestReplaceInnerHop(t *testing.T) {
+	r := newRig(t)
+	target := Target{User: "kim", Host: "10.0.0.2", Hop: 2, Hops: 2}
+	if ok, err := r.AskReplaceKey(context.Background(), target, filepath.Join(r.dir, "known_hosts")); ok || err == nil {
+		t.Fatal("an inner hop's key was replaced")
+	}
+	q := r.waiting()
+	if q.Kind != KindNotice || q.Target != target || q.Remote {
+		t.Fatalf("question %+v", q)
+	}
+	if r.post("/accept", q.ID, "") != http.StatusNotFound || r.post("/cancel", q.ID, "") != http.StatusNoContent {
+		t.Fatal("a notice takes only a dismissal")
+	}
+}
+
+// A question for a target that was asked about before says how often.
+func TestAgain(t *testing.T) {
+	r := newRig(t)
+	target := Target{User: "lee", Host: "127.0.0.1"}
+	for i := 0; i < 3; i++ {
+		env, done := r.Env(target)
+		cmd, _, _ := r.fakeSSH(env, "Password: ")
+		q := r.waiting()
+		if q.Again != i {
+			t.Fatalf("question %d says again %d", i, q.Again)
+		}
+		r.post("/cancel", q.ID, "")
+		cmd.Wait()
+		done(false)
+	}
 }
 
 func TestDoneEndsQuestion(t *testing.T) {

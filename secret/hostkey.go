@@ -71,11 +71,27 @@ func knownName(t Target) string {
 // host key, and if they accept, replaces the key in knownHosts, and only
 // there. The application calls it once after ChangedKey, then reconnects
 // once: a reconnect that meets a changed key again stops.
+//
+// For a hop past the first it only tells the person, and fails: ssh-keyscan
+// would run from here, not through the hops before, so it would fetch some
+// other host's key, or one an attacker on this side offers.
 func (s *Server) AskReplaceKey(ctx context.Context, t Target, knownHosts string) (bool, error) {
 	if strings.HasPrefix(t.Host, "-") {
 		return false, errors.New("bad host name")
 	}
 	name, port := knownName(t), t.Port
+	if t.Hop > 1 {
+		q := &Question{Kind: KindNotice, Target: t,
+			Prompt: "The host key of " + name + " has changed. It is reached through the hops before it, so its new key can't be " +
+				"fetched safely from here. If you know why it changed, remove the old key from " + knownHosts +
+				" (ssh-keygen -R '" + name + "' -f FILE) and connect again."}
+		go func() {
+			if v := s.ask(context.Background(), q); v != nil {
+				clear(v)
+			}
+		}()
+		return false, fmt.Errorf("the host key of hop %d (%s) changed; it can't be replaced from here", t.Hop, name)
+	}
 	if port == 0 {
 		port = 22
 	}

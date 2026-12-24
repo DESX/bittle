@@ -131,6 +131,7 @@ const (
 	KindHostKey    = "hostkey"    // ssh asks whether to trust an unknown key
 	KindNewKeyType = "newkeytype" // unknown, though keys of other types are known for the host
 	KindChangedKey = "changedkey" // the key changed; replace it?
+	KindNotice     = "notice"     // something the person should know; only /cancel ends it
 )
 
 // Question is what the person sees. Prompt was written by ssh or the remote
@@ -142,7 +143,8 @@ type Question struct {
 	Prompt      string `json:"prompt"`
 	Remote      bool   `json:"remote"` // the prompt came from ssh or the remote side
 	Fingerprint string `json:"fingerprint,omitempty"`
-	Old         string `json:"old,omitempty"` // a changed key's old fingerprint
+	Old         string `json:"old,omitempty"`   // a changed key's old fingerprint
+	Again       int    `json:"again,omitempty"` // how many questions of this kind for this target came in the last hour before it
 
 	answer chan []byte // nil: refused
 }
@@ -212,6 +214,7 @@ type Server struct {
 	next    int
 	tickets map[string]*ticket
 	pending map[string]*Question
+	asked   map[string][]time.Time // when questions came, by kind and target, for Again
 
 	version sync.Once
 	old     bool // ssh is OpenSSH before 8.4, or not known to be later
@@ -244,7 +247,7 @@ func New(o Options) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{o: o, dir: dir, path: filepath.Join(dir, "s"), self: self, exe: exe, stop: make(chan struct{}),
-		tickets: map[string]*ticket{}, pending: map[string]*Question{}}
+		tickets: map[string]*ticket{}, pending: map[string]*Question{}, asked: map[string][]time.Time{}}
 	if len(s.path) > 100 {
 		err = fmt.Errorf("socket path too long for unix sockets: %s", s.path)
 	} else if s.ln, err = net.Listen("unix", s.path); err == nil {
@@ -573,6 +576,16 @@ func (s *Server) ask(ctx context.Context, q *Question) []byte {
 	s.mu.Lock()
 	s.next++
 	q.ID = fmt.Sprintf("q%d", s.next)
+	key := fmt.Sprintf("%s %+v", q.Kind, q.Target)
+	now := time.Now()
+	recent := slices.DeleteFunc(s.asked[key], func(at time.Time) bool { return now.Sub(at) > time.Hour })
+	q.Again = len(recent)
+	s.asked[key] = append(recent, now)
+	for k, list := range s.asked { // a long-lived server forgets old targets
+		if now.Sub(list[len(list)-1]) > time.Hour {
+			delete(s.asked, k)
+		}
+	}
 	s.pending[q.ID] = q
 	s.mu.Unlock()
 	s.o.Logf("secret: %s question %s for %s", q.Kind, q.ID, q.Target)
