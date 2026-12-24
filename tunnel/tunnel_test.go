@@ -267,3 +267,28 @@ func TestAllowed(t *testing.T) {
 		}
 	}
 }
+
+// The agent gets a few of the slots, and a tunnel it asked for that nobody
+// allows goes away.
+func TestAgentLimits(t *testing.T) {
+	ts, _, _ := setup(t) // the agent's "ui" is one
+	ts.pendingLife = 200 * time.Millisecond
+	for i := 1; i < maxAgent; i++ {
+		if _, err := ts.Open("x@far", "80", fmt.Sprint("p", i), true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := ts.Open("x@far", "80", "over", true); err == nil {
+		t.Fatal("the agent opened more than its share")
+	}
+	if _, err := ts.Open("me@box", "81", "person", false); err != nil {
+		t.Fatalf("the person was crowded out: %v", err)
+	}
+	time.Sleep(400 * time.Millisecond)
+	if n := len(ts.List()); n != 2 {
+		t.Fatalf("%d tunnels after the pending ones expired, want 2: %v", n, ts.List())
+	}
+	if _, err := ts.Open("x@far", "80", "again", true); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -73,9 +73,14 @@ type Tunnels struct {
 	mu      sync.Mutex
 	all     map[string]*Tunnel
 	next    int // numbers the sockets
+
+	pendingLife time.Duration // a pending tunnel nobody allowed goes after this
 }
 
-const maxTunnels = 32
+const (
+	maxTunnels = 32
+	maxAgent   = 8 // of them asked for by the agent, pending or not
+)
 
 var (
 	validTarget = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.@%-]*$`)
@@ -106,7 +111,7 @@ func New(o Options) (*Tunnels, error) {
 	if err := os.Chmod(o.Dir, 0o700); err != nil {
 		return nil, err
 	}
-	ts := &Tunnels{o: o, allowed: map[string]bool{}, all: map[string]*Tunnel{}}
+	ts := &Tunnels{o: o, allowed: map[string]bool{}, all: map[string]*Tunnel{}, pendingLife: 10 * time.Minute}
 	for _, a := range o.Allowed {
 		target, remote, pair := strings.Cut(strings.TrimSpace(a), " ")
 		if !validTarget.MatchString(target) {
@@ -193,9 +198,23 @@ func (ts *Tunnels) Open(target, remote, name string, byAgent bool) (Tunnel, erro
 
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
-	if ts.all[name] != nil || len(ts.all) >= maxTunnels {
+	agents := 0
+	for _, o := range ts.all {
+		if o.ByAgent {
+			agents++
+		}
+	}
+	switch {
+	case ts.all[name] != nil:
+		err = fmt.Errorf("a tunnel named %s is open", name)
+	case len(ts.all) >= maxTunnels:
+		err = fmt.Errorf("%d tunnels are open, the most there can be", maxTunnels)
+	case byAgent && agents >= maxAgent:
+		err = fmt.Errorf("the agent has %d tunnels open, the most it may; close one first", maxAgent)
+	}
+	if err != nil {
 		ln.Close()
-		return Tunnel{}, fmt.Errorf("a tunnel named %s is open, or too many are", name)
+		return Tunnel{}, err
 	}
 	ts.next++
 	t.socket = filepath.Join(ts.o.Dir, strconv.Itoa(ts.next)+".sock")
@@ -204,6 +223,8 @@ func (ts *Tunnels) Open(target, remote, name string, byAgent bool) (Tunnel, erro
 	ts.all[name] = t
 	if !byAgent || ts.allows(target, remote) {
 		ts.start(t)
+	} else {
+		time.AfterFunc(ts.pendingLife, func() { ts.expire(t) })
 	}
 	return t.view(), nil
 }
@@ -213,6 +234,17 @@ func (ts *Tunnels) Open(target, remote, name string, byAgent bool) (Tunnel, erro
 func (ts *Tunnels) allows(target, remote string) bool {
 	h, _, _ := net.SplitHostPort(remote)
 	return ts.allowed[target+" "+remote] || ts.allowed[target] && (h == "localhost" || h == "127.0.0.1")
+}
+
+// expire ends a tunnel that is still pending: nobody said yes in time.
+func (ts *Tunnels) expire(t *Tunnel) {
+	ts.mu.Lock()
+	pending := ts.all[t.Name] == t && t.State == "pending"
+	ts.mu.Unlock()
+	if pending {
+		ts.o.Logf("tunnel %s: nobody allowed it in %v; closed", t.Name, ts.pendingLife)
+		ts.end(t)
+	}
 }
 
 // Ref names a tunnel as the person saw it: its ID, and the target and remote
