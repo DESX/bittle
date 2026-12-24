@@ -4,11 +4,16 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -291,4 +296,172 @@ func TestAgentLimits(t *testing.T) {
 	if _, err := ts.Open("x@far", "80", "again", true); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// failing is a forward that never comes up: it says msg and ends.
+func failing(runs *atomic.Int32, msg string) func(context.Context, string, []string, []string, *bytes.Buffer) error {
+	return func(_ context.Context, _ string, _, _ []string, stderr *bytes.Buffer) error {
+		runs.Add(1)
+		stderr.WriteString(msg + "\n")
+		return errors.New("exit status 255")
+	}
+}
+
+// waitState waits for a tunnel to reach a state, and fails the test if it
+// does not.
+func waitState(t *testing.T, ts *Tunnels, name, state string) Tunnel {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if tun := ts.get(name); tun.State == state {
+			return tun
+		}
+	}
+	t.Fatalf("%s never %s: %+v", name, state, ts.get(name))
+	return Tunnel{}
+}
+
+// A tunnel that never comes up stops after a few tries; with an askpass, a
+// run that ends before the forward is up stops at once, since it may have
+// asked the person; a refused login stops at once.
+func TestGivingUp(t *testing.T) {
+	cases := []struct {
+		msg     string
+		askpass bool
+		runs    int32
+	}{
+		{"ssh: connect to host box port 22: Connection refused", false, maxTries},
+		{"ssh: connect to host box port 22: Connection refused", true, maxTries},
+		{"Connection closed by 10.0.0.1 port 22", false, maxTries},
+		{"Connection closed by 10.0.0.1 port 22", true, 1},
+		{"me@box: Permission denied (publickey,password).", false, 1},
+		{"Host key verification failed.", true, 1},
+	}
+	for _, c := range cases {
+		var runs atomic.Int32
+		o := Options{Dir: t.TempDir(), Forward: failing(&runs, c.msg)}
+		if c.askpass {
+			o.Askpass = func(string) []string { return nil }
+		}
+		ts, err := New(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ts.retry = time.Millisecond
+		ts.Open("me@box", "80", "a", false)
+		tun := waitState(t, ts, "a", "failed")
+		time.Sleep(50 * time.Millisecond)
+		if n := runs.Load(); n != c.runs || !strings.Contains(tun.Error, "not tried again") {
+			t.Errorf("%q askpass=%v: %d runs, want %d; %q", c.msg, c.askpass, n, c.runs, tun.Error)
+		}
+		ts.CloseAll()
+	}
+}
+
+// Check reads the tunnel while its state changes (run with -race).
+func TestCheckRace(t *testing.T) {
+	ts, tun, _ := setup(t)
+	ts.mu.Lock()
+	live := ts.all[tun.Name]
+	ts.mu.Unlock()
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				ts.Check(tun.Name)
+			}
+		}()
+	}
+	for j := 0; j < 200; j++ {
+		ts.set(live, []string{"down", "up"}[j%2], "")
+	}
+	wg.Wait()
+}
+
+// A run that ends just as its socket appears never leaves the tunnel "up"
+// after it was marked down.
+func TestNoStaleUp(t *testing.T) {
+	var runs atomic.Int32
+	quick := func(ctx context.Context, socket string, _, _ []string, stderr *bytes.Buffer) error {
+		runs.Add(1)
+		ln, err := net.Listen("unix", socket)
+		if err != nil {
+			return err
+		}
+		time.Sleep(time.Duration(90+runs.Load()%20) * time.Millisecond) // about when the poll looks
+		ln.Close()
+		stderr.WriteString("ssh: connect to host box port 22: Connection reset\n")
+		return errors.New("exit status 255")
+	}
+	ts, err := New(Options{Dir: t.TempDir(), Forward: quick})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ts.CloseAll()
+	ts.retry = time.Hour // after the first drop, it stays down
+	for i := 0; i < 12; i++ {
+		ts.Open("me@box", "80", fmt.Sprint("q", i), false)
+	}
+	for i := 0; i < 12; i++ {
+		waitState(t, ts, fmt.Sprint("q", i), "down")
+	}
+	time.Sleep(300 * time.Millisecond)
+	for _, tun := range ts.List() {
+		if tun.State != "down" {
+			t.Errorf("%s is %s after it dropped", tun.Name, tun.State)
+		}
+	}
+}
+
+// CloseAll removes the folder the module made; a folder that ssh's -L would
+// misread, or too long for a socket, is refused.
+func TestDir(t *testing.T) {
+	ts, err := New(Options{Forward: fake})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts.Open("me@box", "80", "a", false)
+	waitState(t, ts, "a", "up")
+	ts.CloseAll()
+	if _, err := os.Stat(ts.o.Dir); !os.IsNotExist(err) {
+		t.Errorf("the folder is left: %v", err)
+	}
+	if _, err := ts.Open("me@box", "80", "b", false); err == nil {
+		t.Error("opened after CloseAll")
+	}
+	mine := t.TempDir()
+	ts, _ = New(Options{Dir: mine, Forward: fake})
+	ts.CloseAll()
+	if _, err := os.Stat(mine); err != nil {
+		t.Errorf("the application's folder went: %v", err)
+	}
+	for _, bad := range []string{filepath.Join(mine, "a:b"), filepath.Join(mine, strings.Repeat("d", 90))} {
+		if _, err := New(Options{Dir: bad, Forward: fake}); err == nil {
+			t.Errorf("Dir %q taken", bad)
+		}
+	}
+}
+
+// Close removes the socket only once the forward is gone.
+func TestCloseWaits(t *testing.T) {
+	var gone atomic.Bool
+	slow := func(ctx context.Context, socket string, args, env []string, stderr *bytes.Buffer) error {
+		ln, err := net.Listen("unix", socket)
+		if err != nil {
+			return err
+		}
+		<-ctx.Done()
+		time.Sleep(100 * time.Millisecond) // ssh takes a moment to die
+		ln.Close()
+		gone.Store(true)
+		return ctx.Err()
+	}
+	ts, _ := New(Options{Dir: t.TempDir(), Forward: slow})
+	tun, _ := ts.Open("me@box", "80", "a", false)
+	waitState(t, ts, "a", "up")
+	if err := ts.Close(ref(tun)); err != nil || !gone.Load() {
+		t.Fatalf("Close returned before the forward ended: %v", err)
+	}
+	ts.CloseAll()
 }

@@ -63,6 +63,8 @@ type Tunnel struct {
 	far    map[string]bool // names of cookies the far end set
 	auth   bool            // the far end asked for HTTP authentication
 	stop   context.CancelFunc
+	done   chan struct{} // closed once the forward has stopped for good
+	run    int           // numbers the forward's runs
 	server *http.Server
 }
 
@@ -74,10 +76,15 @@ type Tunnels struct {
 	all     map[string]*Tunnel
 	next    int // numbers the sockets
 
+	tmp    bool // Dir is the module's own, removed by CloseAll
+	closed bool // CloseAll was called
+
 	pendingLife time.Duration // a pending tunnel nobody allowed goes after this
+	retry       time.Duration // the first wait before a forward is tried again
 }
 
 const (
+	maxDir     = 80 // leaves room for "/NNNNNNNNNN.sock" in a socket's path
 	maxTunnels = 32
 	maxAgent   = 8 // of them asked for by the agent, pending or not
 )
@@ -99,19 +106,38 @@ func New(o Options) (*Tunnels, error) {
 	if o.Logf == nil {
 		o.Logf = func(string, ...any) {}
 	}
-	if o.Dir == "" {
+	tmp := o.Dir == ""
+	if tmp {
 		d, err := os.MkdirTemp("", "bittle-tunnel-")
 		if err != nil {
 			return nil, err
 		}
 		o.Dir = d
-	} else if err := os.MkdirAll(o.Dir, 0o700); err != nil {
+	}
+	d, err := filepath.Abs(o.Dir)
+	switch {
+	case err != nil:
+		return nil, err
+	case strings.Contains(d, ":"): // ssh's -L would split the socket's path there
+		err = fmt.Errorf("tunnel: Options.Dir %q has a colon", d)
+	case len(d) > maxDir: // a unix socket's path has room for 104 bytes on some systems
+		err = fmt.Errorf("tunnel: Options.Dir %q is longer than %d bytes", d, maxDir)
+	}
+	if err != nil {
+		if tmp {
+			os.Remove(o.Dir)
+		}
+		return nil, err
+	}
+	o.Dir = d
+	if err := os.MkdirAll(o.Dir, 0o700); err != nil {
 		return nil, err
 	}
 	if err := os.Chmod(o.Dir, 0o700); err != nil {
 		return nil, err
 	}
-	ts := &Tunnels{o: o, allowed: map[string]bool{}, all: map[string]*Tunnel{}, pendingLife: 10 * time.Minute}
+	ts := &Tunnels{o: o, allowed: map[string]bool{}, all: map[string]*Tunnel{}, pendingLife: 10 * time.Minute,
+		retry: time.Second, tmp: tmp}
 	for _, a := range o.Allowed {
 		target, remote, pair := strings.Cut(strings.TrimSpace(a), " ")
 		if !validTarget.MatchString(target) {
@@ -205,6 +231,8 @@ func (ts *Tunnels) Open(target, remote, name string, byAgent bool) (Tunnel, erro
 		}
 	}
 	switch {
+	case ts.closed:
+		err = errors.New("the tunnels are closed")
 	case ts.all[name] != nil:
 		err = fmt.Errorf("a tunnel named %s is open", name)
 	case len(ts.all) >= maxTunnels:
@@ -218,6 +246,10 @@ func (ts *Tunnels) Open(target, remote, name string, byAgent bool) (Tunnel, erro
 	}
 	ts.next++
 	t.socket = filepath.Join(ts.o.Dir, strconv.Itoa(ts.next)+".sock")
+	if len(t.socket) > 103 {
+		ln.Close()
+		return Tunnel{}, fmt.Errorf("the socket's path is too long: %s", t.socket)
+	}
 	t.server = &http.Server{Handler: ts.proxy(t), ReadHeaderTimeout: 10 * time.Second, ErrorLog: quiet}
 	go t.server.Serve(ln)
 	ts.all[name] = t
@@ -287,13 +319,14 @@ func (ts *Tunnels) Approve(r Ref) error {
 // start runs the forward and brings it back when it drops. ts.mu is held.
 func (ts *Tunnels) start(t *Tunnel) {
 	ctx, stop := context.WithCancel(context.Background())
-	t.stop = stop
+	t.stop, t.done = stop, make(chan struct{})
 	t.State = "starting"
 	go func() {
-		wait := time.Second
-		for ctx.Err() == nil {
+		defer close(t.done)
+		wait, tries := ts.retry, 0 // tries: runs in a row that never came up
+		for {
 			began := time.Now()
-			stderr, err := ts.forward(ctx, t)
+			stderr, wasUp, err := ts.forward(ctx, t)
 			if ctx.Err() != nil {
 				return
 			}
@@ -301,15 +334,19 @@ func (ts *Tunnels) start(t *Tunnel) {
 			if why == "" && err != nil {
 				why = err.Error()
 			}
+			if wasUp {
+				tries = 0
+			} else {
+				tries++
+			}
 			ts.o.Logf("tunnel %s dropped: %s", t.Name, why)
-			fatal := strings.Contains(stderr, "Host key verification failed") ||
-				strings.Contains(stderr, "Permission denied")
-			ts.set(t, map[bool]string{true: "failed", false: "down"}[fatal], why)
-			if fatal { // trying again would loop on a prompt or lock an account
+			if stop := ts.fatal(stderr, wasUp, tries); stop != "" {
+				ts.set(t, "failed", why+" ("+stop+"; not tried again)")
 				return
 			}
+			ts.set(t, "down", why)
 			if time.Since(began) > 30*time.Second {
-				wait = time.Second
+				wait = ts.retry
 			}
 			select {
 			case <-ctx.Done():
@@ -322,13 +359,48 @@ func (ts *Tunnels) start(t *Tunnel) {
 	}()
 }
 
-// forward runs one ssh, and marks the tunnel up once its socket is there.
-func (ts *Tunnels) forward(ctx context.Context, t *Tunnel) (string, error) {
+// maxTries is how often a tunnel that never came up is started.
+const maxTries = 5
+
+// fatal says why a run that ended must not be tried again, or "". Trying
+// again after a refused login or a changed host key would lock an account or
+// loop on a prompt; so would trying again after ssh may have asked the person
+// something, unless it plainly never reached the login.
+func (ts *Tunnels) fatal(stderr string, wasUp bool, tries int) string {
+	switch {
+	case strings.Contains(stderr, "Host key verification failed"), strings.Contains(stderr, "Permission denied"):
+		return "refused"
+	case wasUp:
+		return ""
+	case ts.o.Askpass != nil && !beforeLogin(stderr):
+		return "it stopped before the forward was up, perhaps after asking for a login"
+	case tries >= maxTries:
+		return fmt.Sprintf("not up after %d tries", tries)
+	}
+	return ""
+}
+
+// beforeLogin is true for ssh's messages from before any login question.
+func beforeLogin(stderr string) bool {
+	for _, m := range []string{"ssh: connect to host ", "ssh: Could not resolve hostname",
+		"kex_exchange_identification:", "Connection timed out during banner exchange"} {
+		if strings.Contains(stderr, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// forward runs one ssh, and marks the tunnel up once its socket is there. It
+// says whether it was up. Each run has its number, so a run that ended can't
+// mark the tunnel up after the fact.
+func (ts *Tunnels) forward(ctx context.Context, t *Tunnel) (string, bool, error) {
 	os.Remove(t.socket)
-	args := ts.Args(t.socket, t.Remote, t.Target)
-	var stderr bytes.Buffer
+	ts.mu.Lock()
+	t.run++
+	run := t.run
+	ts.mu.Unlock()
 	done := make(chan struct{})
-	defer close(done)
 	go func() {
 		for {
 			select {
@@ -337,7 +409,11 @@ func (ts *Tunnels) forward(ctx context.Context, t *Tunnel) (string, error) {
 			case <-time.After(100 * time.Millisecond):
 			}
 			if _, err := os.Stat(t.socket); err == nil {
-				ts.set(t, "up", "")
+				ts.mu.Lock()
+				if t.run == run && t.State == "starting" {
+					t.State, t.Error = "up", ""
+				}
+				ts.mu.Unlock()
 				return
 			}
 		}
@@ -346,9 +422,15 @@ func (ts *Tunnels) forward(ctx context.Context, t *Tunnel) (string, error) {
 	if f == nil {
 		f = ts.ssh
 	}
-	err := f(ctx, t.socket, args, ts.env(t.Target), &stderr)
+	var stderr bytes.Buffer
+	err := f(ctx, t.socket, ts.Args(t.socket, t.Remote, t.Target), ts.env(t.Target), &stderr)
+	close(done)
+	ts.mu.Lock()
+	t.run++ // this run is over
+	wasUp := t.State == "up"
+	ts.mu.Unlock()
 	b := stderr.Bytes()
-	return string(b[max(0, len(b)-2000):]), err
+	return string(b[max(0, len(b)-2000):]), wasUp, err
 }
 
 func (ts *Tunnels) ssh(ctx context.Context, socket string, args, env []string, stderr *bytes.Buffer) error {
@@ -391,23 +473,32 @@ func (ts *Tunnels) closeByAgent(name string) error {
 	return nil
 }
 
+// end stops a tunnel, and removes its socket once ssh is gone.
 func (ts *Tunnels) end(t *Tunnel) {
 	ts.mu.Lock()
 	if ts.all[t.Name] == t {
 		delete(ts.all, t.Name)
 	}
 	t.State = "closed"
+	stop, done := t.stop, t.done
 	ts.mu.Unlock()
-	if t.stop != nil {
-		t.stop()
-	}
 	t.server.Close()
+	if stop != nil {
+		stop()
+		select { // ssh is killed, and waited for at most 2 s more (WaitDelay)
+		case <-done:
+		case <-time.After(10 * time.Second):
+			ts.o.Logf("tunnel %s: its forward did not stop", t.Name)
+		}
+	}
 	os.Remove(t.socket)
 }
 
-// CloseAll ends every tunnel.
+// CloseAll ends every tunnel, and no more can be opened. It removes the
+// socket folder if the module made it.
 func (ts *Tunnels) CloseAll() {
 	ts.mu.Lock()
+	ts.closed = true
 	all := make([]*Tunnel, 0, len(ts.all))
 	for _, t := range ts.all {
 		all = append(all, t)
@@ -415,6 +506,9 @@ func (ts *Tunnels) CloseAll() {
 	ts.mu.Unlock()
 	for _, t := range all {
 		ts.end(t)
+	}
+	if ts.tmp {
+		os.RemoveAll(ts.o.Dir)
 	}
 }
 
@@ -449,17 +543,21 @@ func (ts *Tunnels) Origins() []string {
 func (ts *Tunnels) Check(name string) (string, error) {
 	ts.mu.Lock()
 	t := ts.all[name]
+	var state, socket, remote string
+	if t != nil {
+		state, socket, remote = t.State, t.socket, t.Remote
+	}
 	ts.mu.Unlock()
 	if t == nil {
 		return "", fmt.Errorf("no tunnel %s", name)
 	}
-	c, err := net.DialTimeout("unix", t.socket, 3*time.Second)
+	c, err := net.DialTimeout("unix", socket, 3*time.Second)
 	if err != nil {
-		return "", fmt.Errorf("%s: the socket takes no connection", t.State)
+		return "", fmt.Errorf("%s: the socket takes no connection", state)
 	}
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(5 * time.Second))
-	fmt.Fprintf(c, "HEAD / HTTP/1.0\r\nHost: %s\r\n\r\n", t.Remote)
+	fmt.Fprintf(c, "HEAD / HTTP/1.0\r\nHost: %s\r\n\r\n", remote)
 	line := make([]byte, 64)
 	n, _ := c.Read(line)
 	status := strings.SplitN(string(line[:n]), "\r\n", 2)[0]
