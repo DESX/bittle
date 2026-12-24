@@ -10,6 +10,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -18,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/desx/bittle/backend"
 	"github.com/desx/bittle/host"
@@ -29,6 +32,7 @@ const (
 	Ready      = "ready"
 	NeedsLogin = "needs login"
 	Failing    = "failing"
+	Deleted    = "deleted" // only in what Options.Changed is told, after a Delete
 )
 
 // Def is what is kept of a connection: never a secret.
@@ -42,6 +46,10 @@ type Def struct {
 	File   string `json:"file,omitempty" trak:"file"`     // file: the file that holds the key
 	Token  string `json:"token,omitempty" trak:"token"`   // token: where the typed key is traded for a token
 	Scope  string `json:"scope,omitempty" trak:"scope"`   // token: the scope asked for
+	// PlainHTTP lets a login go over plain http:// to a host that is not
+	// loopback, where anyone on the way can read it. Without it, such a
+	// login, and a request with an env or file key, is refused.
+	PlainHTTP bool `json:"plain_http,omitempty" trak:"plain_http"`
 }
 
 // Connection is a definition with its state.
@@ -56,11 +64,16 @@ type Connection struct {
 type Options struct {
 	// Client makes the requests: to the model and, for the token method, to
 	// the token URL. nil: one that follows no redirects, since a redirect
-	// would carry the login elsewhere.
+	// would carry the login elsewhere. A Client given is copied, and its
+	// copy refuses every redirect to another scheme, host or port; within
+	// the same origin its own CheckRedirect decides.
 	Client *http.Client
 	// Changed is told of a connection whose state changed, such as after a
-	// 401, on the goroutine that saw it. It must not block.
+	// 401, on the goroutine that saw it, and of a deleted one, with the
+	// state Deleted. It must not block.
 	Changed func(c Connection)
+	// Logf is told of what Load skips; it is never given a secret. nil: log.Printf.
+	Logf func(format string, args ...any)
 }
 
 // Connections is the module. Its methods may be called from any goroutine.
@@ -72,16 +85,17 @@ type Connections struct {
 }
 
 type conn struct {
-	def   Def
-	cred  *cred
-	state string // "": as the method and the login say; else NeedsLogin or Failing, from the last request
-	err   string
+	def    Def
+	cred   *cred
+	state  string // "": as the method and the login say; else NeedsLogin or Failing, from the last request
+	err    string
+	logout int // Logouts so far, so a login under way when one came is dropped
 }
 
 // cred is a login, held in memory only.
 type cred struct {
 	headers http.Header
-	secrets []string // what an error text must not hold a piece of
+	secrets secrets // what an error text or a reply must not hold a piece of
 	expires time.Time
 }
 
@@ -99,6 +113,7 @@ object connections_def {
   file: str = "",                 # method file: the file that holds the key
   token: str = "",                # method token: the URL that trades the typed key for a token
   scope: str = "",                # method token: the scope
+  plain_http: bool = false,       # a login may go over http:// to a host that is not loopback
   removed: bool = false,          # deleted
 }
 `
@@ -106,10 +121,43 @@ object connections_def {
 // New makes the module. Pass Module in host.Options.Modules, then Load with
 // the host's file once it is open.
 func New(o Options) *Connections {
-	if o.Client == nil {
-		o.Client = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	o.Client = sameOrigin(o.Client)
+	if o.Logf == nil {
+		o.Logf = log.Printf
 	}
 	return &Connections{o: o, m: map[string]*conn{}}
+}
+
+// sameOrigin gives a copy of cl that follows no redirect to another
+// scheme, host or port, which would carry a login's headers, or a token
+// request's secret (307 and 308 send the body again), elsewhere. nil: one
+// that follows none.
+func sameOrigin(cl *http.Client) *http.Client {
+	if cl == nil {
+		return &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	}
+	cp, own := *cl, cl.CheckRedirect
+	cp.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if origin(req.URL) != origin(via[0].URL) {
+			return http.ErrUseLastResponse // answered as the redirect itself, an error
+		}
+		if own != nil {
+			return own(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+	return &cp
+}
+
+func origin(u *url.URL) string {
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
+	}
+	return u.Scheme + "://" + strings.ToLower(u.Hostname()) + ":" + port
 }
 
 // Module gives the record the module's list. It adds no commands: the agent
@@ -135,11 +183,18 @@ func (c *Connections) Load(w *trak.Writer) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.w = w
-	for _, it := range items {
-		delete(c.m, it.Name)
-		if !it.Removed {
-			c.m[it.Name] = &conn{def: it.Def}
+	for i, it := range items {
+		delete(c.m, it.Name) // the last item of a name wins, even one that is skipped
+		if it.Removed {
+			continue
 		}
+		d, err := check(it.Def)
+		if err != nil {
+			c.o.Logf("connections: item %d of the record's list is skipped: %v", i, err)
+			continue
+		}
+		delete(c.m, d.Name)
+		c.m[d.Name] = &conn{def: d}
 	}
 	return nil
 }
@@ -207,7 +262,7 @@ func check(d Def) (Def, error) {
 			return d, errors.New("each field is one line of at most 2000 bytes")
 		}
 	}
-	keep := Def{Name: d.Name, URL: d.URL, Model: d.Model, Method: d.Method}
+	keep := Def{Name: d.Name, URL: d.URL, Model: d.Model, Method: d.Method, PlainHTTP: d.PlainHTTP}
 	switch d.Method {
 	case "header":
 		keep.Header = http.CanonicalHeaderKey(d.Header)
@@ -279,7 +334,8 @@ func (c *Connections) Put(old string, d Def) (Connection, error) {
 				}
 			}
 			_, err := g.Append("connections", map[string]any{"name": d.Name, "url": d.URL, "model": d.Model,
-				"method": d.Method, "header": d.Header, "env": d.Env, "file": d.File, "token": d.Token, "scope": d.Scope})
+				"method": d.Method, "header": d.Header, "env": d.Env, "file": d.File, "token": d.Token, "scope": d.Scope,
+				"plain_http": d.PlainHTTP})
 			return err
 		})
 	}
@@ -290,7 +346,8 @@ func (c *Connections) Put(old string, d Def) (Connection, error) {
 	k := &conn{def: d}
 	if prev != nil {
 		delete(c.m, old)
-		if same := prev.def; same.URL == d.URL && same.Method == d.Method && same.Header == d.Header && same.Token == d.Token && same.Scope == d.Scope {
+		if same := prev.def; same.URL == d.URL && same.Method == d.Method && same.Header == d.Header && same.Token == d.Token &&
+			same.Scope == d.Scope && same.PlainHTTP == d.PlainHTTP {
 			k.cred = prev.cred
 		}
 	}
@@ -301,37 +358,93 @@ func (c *Connections) Put(old string, d Def) (Connection, error) {
 	return v, nil
 }
 
-// Delete forgets a connection and its login.
+// Delete forgets a connection and its login, and tells Changed.
 func (c *Connections) Delete(name string) error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.m[name] == nil || c.w == nil {
+	k := c.m[name]
+	if k == nil || c.w == nil {
+		c.mu.Unlock()
 		return fmt.Errorf("no connection %q", name)
 	}
 	if _, err := c.w.Append("connections", map[string]any{"name": name, "removed": true}); err != nil {
+		c.mu.Unlock()
 		return err
 	}
 	delete(c.m, name)
+	c.mu.Unlock()
+	c.tell(Connection{Def: k.def, State: Deleted})
 	return nil
 }
 
 // Login logs a connection in with what the person typed, the fields of its
-// method (Fields). Nothing of it is kept but in memory.
+// method (Fields). Nothing of it is kept but in memory. With "url" among
+// the values, as the widget sends the URL its form showed, the login is
+// refused unless that is the connection's URL now. The login is set only
+// on the definition it was made for: if the connection was edited, deleted
+// or logged out while it was under way (a token exchange takes up to 30 s),
+// it is dropped with an error.
 func (c *Connections) Login(ctx context.Context, name string, values map[string]string) (Connection, error) {
-	d, err := c.Get(name)
-	if err != nil {
-		return d, err
+	c.mu.Lock()
+	k := c.m[name]
+	if k == nil {
+		c.mu.Unlock()
+		return Connection{}, fmt.Errorf("no connection %q", name)
 	}
-	cr, err := c.login(ctx, d.Def, values)
-	if err != nil {
-		return d, err
+	d, logouts, now := k.def, k.logout, k.view()
+	c.mu.Unlock()
+	v := make(map[string]string, len(values))
+	for f, s := range values {
+		v[f] = s
 	}
-	return c.set(name, func(k *conn) { k.cred, k.state, k.err = cr, "", "" })
+	if u, ok := v["url"]; ok {
+		delete(v, "url")
+		if strings.TrimSpace(u) != d.URL {
+			return now, fmt.Errorf("the connection's URL is now %s: it was changed since this form was opened, so look at it again before you log in", d.URL)
+		}
+	}
+	if err := plainHTTP(d); err != nil {
+		return now, err
+	}
+	cr, err := c.login(ctx, d, v)
+	if err != nil {
+		return now, err
+	}
+	c.mu.Lock()
+	if c.m[name] != k || k.def != d || k.logout != logouts {
+		c.mu.Unlock()
+		return now, errors.New("the connection was edited, deleted or logged out while the login was under way, so the login was dropped: look at it again and log in")
+	}
+	was := k.view()
+	k.cred, k.state, k.err = cr, "", ""
+	now = k.view()
+	c.mu.Unlock()
+	if now != was {
+		c.tell(now)
+	}
+	return now, nil
 }
 
-// Logout forgets a connection's login.
+// plainHTTP refuses a login that would go over plain http:// to a host
+// that is not loopback, unless the definition allows it.
+func plainHTTP(d Def) error {
+	if d.PlainHTTP || d.Method == "none" {
+		return nil
+	}
+	for _, s := range []string{d.URL, d.Token} {
+		u, err := url.Parse(s)
+		if s == "" || err != nil || u.Scheme != "http" {
+			continue
+		}
+		if h := u.Hostname(); !strings.EqualFold(h, "localhost") && !net.ParseIP(h).IsLoopback() {
+			return fmt.Errorf("the login would go over plain http:// to %s, where anyone on the way can read it: use https://, or allow plain http in the connection's definition", u.Host)
+		}
+	}
+	return nil
+}
+
+// Logout forgets a connection's login, and drops a login under way.
 func (c *Connections) Logout(name string) (Connection, error) {
-	return c.set(name, func(k *conn) { k.cred, k.state, k.err = nil, "", "" })
+	return c.set(name, func(k *conn) { k.cred, k.state, k.err = nil, "", ""; k.logout++ })
 }
 
 // set changes a connection and tells of it if its state changed.
@@ -387,47 +500,69 @@ func (m model) Chat(ctx context.Context, r host.Request, part func(string)) (hos
 	}
 	d, cr := k.def, k.cred
 	c.mu.Unlock()
-	o := backend.HTTPOptions{URL: d.URL, Model: d.Model, Client: c.o.Client}
-	switch d.Method {
-	case "env":
-		o.KeyEnv = d.Env
-	case "file":
-		o.KeyFile = d.File
-	case "none":
-	default:
-		o.Headers = func() (http.Header, error) {
-			switch {
-			case cr == nil:
-				return nil, errors.New("not logged in")
-			case !cr.expires.IsZero() && time.Now().After(cr.expires):
-				return nil, errors.New("the token has expired")
-			}
-			return cr.headers.Clone(), nil
-		}
+	var sec secrets
+	if cr != nil {
+		sec = cr.secrets
 	}
-	h, err := backend.NewHTTP(o)
+	headers, err := c.headers(d, cr, &sec)
+	if err != nil {
+		return host.Reply{}, c.after(m.name, d, cr, sec, err, false)
+	}
+	h, err := backend.NewHTTP(backend.HTTPOptions{URL: d.URL, Model: d.Model, Client: c.o.Client,
+		Headers: func() (http.Header, error) { return headers, nil }})
 	if err != nil {
 		return host.Reply{}, err
 	}
-	reply, err := h.Chat(ctx, r, part)
-	return reply, c.after(m.name, d, cr, err, ctx.Err() != nil)
+	ctx2, stop := context.WithCancel(ctx)
+	defer stop()
+	g := &replyGuard{f: sec.replyFinder(), part: part, stop: stop}
+	reply, err := g.end(h.Chat(ctx2, r, g.take))
+	return reply, c.after(m.name, d, cr, sec, err, ctx.Err() != nil)
+}
+
+// headers gives what a request logs in with, and adds an env or file key
+// to sec. Its error is a LoginError, or a plain http refusal.
+func (c *Connections) headers(d Def, cr *cred, sec *secrets) (http.Header, error) {
+	h := http.Header{}
+	key, from := "", ""
+	switch d.Method {
+	case "none":
+		return h, nil
+	case "env":
+		key, from = strings.TrimSpace(os.Getenv(d.Env)), "the environment variable "+d.Env
+	case "file":
+		k, err := backend.ReadKeyFile(d.File)
+		if err != nil {
+			return nil, &backend.LoginError{Msg: err.Error()}
+		}
+		key, from = k, "the key file"
+	default:
+		switch {
+		case cr == nil:
+			return nil, &backend.LoginError{Msg: "not logged in"}
+		case !cr.expires.IsZero() && time.Now().After(cr.expires):
+			return nil, &backend.LoginError{Msg: "the token has expired"}
+		}
+		return cr.headers.Clone(), nil
+	}
+	switch {
+	case key == "":
+		return nil, &backend.LoginError{Msg: from + " holds no key"}
+	case utf8.RuneCountInString(key) < minSecret:
+		return nil, &backend.LoginError{Msg: fmt.Sprintf("the key in %s is shorter than %d characters", from, minSecret)}
+	}
+	if err := plainHTTP(d); err != nil {
+		return nil, err
+	}
+	sec.strong, sec.wrapped = append(sec.strong, key), append(sec.wrapped, "Bearer "+key)
+	h.Set("Authorization", "Bearer "+key)
+	return h, nil
 }
 
 // after scrubs a request's error and keeps the state in step with its end,
 // unless it was cancelled.
-func (c *Connections) after(name string, d Def, cr *cred, err error, cancelled bool) error {
-	var secrets []string
-	if cr != nil {
-		secrets = cr.secrets
-	}
-	switch d.Method { // the key the adapter read itself
-	case "env":
-		secrets = append(secrets, os.Getenv(d.Env))
-	case "file":
-		b, _ := os.ReadFile(d.File)
-		secrets = append(secrets, strings.TrimSpace(string(b)))
-	}
-	if err = scrub(err, secrets); cancelled {
+func (c *Connections) after(name string, d Def, cr *cred, sec secrets, err error, cancelled bool) error {
+	if err = scrub(err, sec.errorFinder()); cancelled {
 		return err
 	}
 	var login *backend.LoginError
@@ -458,47 +593,4 @@ func (c *Connections) Check(ctx context.Context, name string) (Connection, error
 	m.Chat(ctx, host.Request{Kind: "check", MaxTokens: 16,
 		Messages: []host.Message{{Role: "user", Text: "Reply with the one word: ok"}}}, func(string) {})
 	return c.Get(name)
-}
-
-// scrub takes every piece of 4 bytes or more of each secret out of an
-// error's text, keeping its type: an endpoint may echo a key, or its end.
-func scrub(err error, secrets []string) error {
-	if err == nil {
-		return nil
-	}
-	grams := map[string]bool{}
-	for _, s := range secrets {
-		for i := 0; i+4 <= len(s); i++ {
-			grams[s[i:i+4]] = true
-		}
-	}
-	clean := func(t string) string {
-		hide := make([]bool, len(t))
-		for i := 0; i+4 <= len(t); i++ {
-			if grams[t[i:i+4]] {
-				hide[i], hide[i+1], hide[i+2], hide[i+3] = true, true, true, true
-			}
-		}
-		var b strings.Builder
-		for i := 0; i < len(t); i++ {
-			if !hide[i] {
-				b.WriteByte(t[i])
-			} else if i == 0 || !hide[i-1] {
-				b.WriteString("[hidden]")
-			}
-		}
-		return b.String()
-	}
-	var login *backend.LoginError
-	var quota *backend.QuotaError
-	switch {
-	case errors.As(err, &login):
-		return &backend.LoginError{Msg: clean(login.Msg)}
-	case errors.As(err, &quota):
-		return &backend.QuotaError{Until: quota.Until, Msg: clean(quota.Msg)}
-	}
-	if t := clean(err.Error()); t != err.Error() {
-		return errors.New(t)
-	}
-	return err // such as ErrSilent, still wrapped
 }

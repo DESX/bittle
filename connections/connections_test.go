@@ -269,15 +269,15 @@ func TestScrub(t *testing.T) {
 		{"ends ..." + secret[len(secret)-4:], "ends ...[hidden]"},
 		{"nothing here", "nothing here"},
 	} {
-		if got := scrub(errors.New(tc.in), []string{secret}).Error(); got != tc.want {
+		if got := scrub(errors.New(tc.in), secrets{strong: []string{secret}}.errorFinder()).Error(); got != tc.want {
 			t.Errorf("%q: %q", tc.in, got)
 		}
 	}
 	var l *backend.LoginError
-	if err := scrub(&backend.LoginError{Msg: secret}, []string{secret}); !errors.As(err, &l) || l.Msg != "[hidden]" {
+	if err := scrub(&backend.LoginError{Msg: secret}, secrets{strong: []string{secret}}.errorFinder()); !errors.As(err, &l) || l.Msg != "[hidden]" {
 		t.Errorf("a LoginError: %v", err)
 	}
-	if err := scrub(backend.ErrSilent, nil); err != backend.ErrSilent {
+	if err := scrub(backend.ErrSilent, secrets{}.errorFinder()); err != backend.ErrSilent {
 		t.Error("an error with nothing to hide was changed")
 	}
 }
