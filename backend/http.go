@@ -27,6 +27,7 @@ func HTTP() Kind {
 			{Name: "model", Label: "Model", Desc: "Used by sessions that don't name one", Optional: true},
 			{Name: "limit", Label: "Context size in tokens", Optional: true},
 			{Name: "login", Label: "Login", Words: []string{"needed", "none"}, Default: "needed"},
+			{Name: "silence", Label: "Seconds without a piece of the reply before it is given up", Optional: true, Default: "120"},
 			{Name: "key_env", Label: "Environment variable holding the key", Desc: "Read at each request; then no login is needed", Optional: true},
 		},
 		Methods: []Method{{
@@ -53,15 +54,24 @@ func HTTP() Kind {
 				url += "/chat/completions"
 			}
 			limit, _ := strconv.ParseInt(c.Options["limit"], 10, 64)
-			return &httpBackend{url: url, opt: c.Options, limit: limit}, nil
+			silence := 120 * time.Second
+			if s := strings.TrimSpace(c.Options["silence"]); s != "" {
+				n, err := strconv.ParseFloat(s, 64)
+				if err != nil || n <= 0 {
+					return nil, errors.New("silence must be a number of seconds above 0")
+				}
+				silence = time.Duration(n * float64(time.Second))
+			}
+			return &httpBackend{url: url, opt: c.Options, limit: limit, silence: silence}, nil
 		},
 	}
 }
 
 type httpBackend struct {
-	url   string
-	opt   map[string]string
-	limit int64
+	url     string
+	opt     map[string]string
+	limit   int64
+	silence time.Duration // the longest wait for the answer or its next piece
 
 	mu   sync.Mutex
 	cred *Credential
@@ -97,7 +107,22 @@ type wireChunk struct {
 	Error json.RawMessage
 }
 
+// Chat gives up when nothing arrives for b.silence: an endpoint that takes the
+// connection and never answers would hold the session for good.
 func (b *httpBackend) Chat(ctx context.Context, r Request, onText func(string)) (Reply, error) {
+	quiet, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	silent := fmt.Errorf("nothing arrived from the endpoint for %v", b.silence)
+	watch := time.AfterFunc(b.silence, func() { cancel(silent) })
+	defer watch.Stop()
+	reply, err := b.chat(quiet, r, onText, func() { watch.Reset(b.silence) })
+	if err != nil && ctx.Err() == nil && context.Cause(quiet) == silent {
+		err = silent
+	}
+	return reply, err
+}
+
+func (b *httpBackend) chat(ctx context.Context, r Request, onText func(string), heard func()) (Reply, error) {
 	type msg struct {
 		Role    string `json:"role"`
 		Content string `json:"content"`
@@ -184,6 +209,7 @@ func (b *httpBackend) Chat(ctx context.Context, r Request, onText func(string)) 
 	rd := bufio.NewReader(resp.Body)
 	for done := false; !done; {
 		line, err := rd.ReadString('\n')
+		heard()
 		if d, ok := strings.CutPrefix(strings.TrimRight(line, "\r\n"), "data:"); ok {
 			d = strings.TrimSpace(d)
 			if d == "[DONE]" {

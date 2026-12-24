@@ -213,6 +213,10 @@ func (bs *backends) chat(ctx context.Context, name string, r backend.Request, on
 		c.in = false
 	case err == nil && c.state != "":
 		c.state, c.note = "", ""
+	case err != nil && ctx.Err() == nil:
+		// Refused connections, unknown models and the like: it is not ready,
+		// though it may work at the next try.
+		c.state, c.note = "failing", oneLine(err.Error(), 300)
 	}
 	now, note := c.state, c.note
 	bs.mu.Unlock()
@@ -355,7 +359,7 @@ type BackendStatus struct {
 	Name    string            `json:"name"`
 	Kind    string            `json:"kind"`
 	Label   string            `json:"label"`
-	State   string            `json:"state"` // ready, login, expired, quota or broken
+	State   string            `json:"state"` // ready, login, expired, quota, failing or broken
 	Note    string            `json:"note"`
 	Expires int64             `json:"expires,omitempty"` // ms since 1970
 	Held    string            `json:"held,omitempty"`    // where the credential is kept

@@ -18,6 +18,9 @@ Everything in the plan's sections 3, 4, 7 and 9 (with 9.1) is written and has no
 | Children, their limit, notify on idle to a parent and to another session | scenario 10 |
 | Pace, changed on the way | scenario 11; through the event stream: 183 characters/s at a setting of 200, 985 bytes/s at 1000 |
 | A run context that can't be reached | scenario 13 |
+| An http endpoint that never answers: given up after `silence` | `go test ./backend`, with 0.3 s |
+| A backend whose requests fail shows `failing`, with the reason | `go test .`, a refused connection |
+| A reply that is only `done` or `blocked` needs no start call; anything more still does | `go test .`, 13 cases. All 13 scenarios passed again after these three changes (2026-12-24) |
 | Stop of a script that ignores the polite signal, with a child | gone by force after about 3 s |
 | `kill -9` of the engine in the middle of a script | no script left; after a restart the session goes on and is told |
 | Web API, all widgets and tabs of the test page, sending from the page | Chromium, no page errors |

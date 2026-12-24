@@ -2,7 +2,7 @@
 // the login panel of one, <bittle-connect> to add, change and remove them.
 import { client, Widget, make, button, setText, format } from './client.js';
 
-const WORDS = { ready: 'ready', login: 'login needed', expired: 'login expired', quota: 'quota used up', broken: 'not working' };
+const WORDS = { ready: 'ready', login: 'login needed', expired: 'login expired', quota: 'quota used up', broken: 'not working', failing: 'failing' };
 
 // What a person asked the page to remember for logging in again. It is only
 // here: a refresh of the page forgets it.

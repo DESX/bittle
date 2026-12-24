@@ -336,8 +336,12 @@ func unfence(text string) string {
 	return strings.ReplaceAll(text, "\r\n", "\n")
 }
 
-// parseStart reads the start call, which must be the first command.
+// parseStart reads the start call, which must be the first command. A reply
+// that is only a done or blocked call needs none: it counts as level 1.
 func parseStart(script, cmd string) (level int, summary string, ok bool) {
+	if word, only := onlyEnds(script, cmd); only {
+		return 1, word, true
+	}
 	for _, line := range strings.Split(script, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -385,4 +389,33 @@ func firstWords(s string) string {
 		s, _, _ = strings.Cut(s, stop)
 	}
 	return strings.TrimSpace(s)
+}
+
+// onlyEnds says if a script is one call of done or blocked and nothing else:
+// one quoted text, or one line with no other command in it.
+func onlyEnds(script, cmd string) (word string, ok bool) {
+	var lines []string
+	for _, line := range strings.Split(strings.TrimSpace(script), "\n") {
+		if l := strings.TrimSpace(line); l != "" && !strings.HasPrefix(l, "#") {
+			lines = append(lines, line)
+		}
+	}
+	rest := strings.TrimSpace(strings.Join(lines, "\n"))
+	for _, w := range []string{"done", "blocked"} {
+		if text, found := strings.CutPrefix(rest, cmd+" "+w+" "); found {
+			word, rest = w, strings.TrimSpace(text)
+			break
+		}
+	}
+	if word == "" || rest == "" {
+		return "", false
+	}
+	if q := rest[0]; (q == '"' || q == '\'') && len(rest) > 1 && rest[len(rest)-1] == q {
+		inner := rest[1 : len(rest)-1]
+		if q == '\'' {
+			return word, !strings.Contains(inner, "'")
+		}
+		return word, !strings.ContainsAny(inner, "`$") && !strings.Contains(strings.ReplaceAll(inner, `\"`, ""), `"`)
+	}
+	return word, !strings.ContainsAny(rest, ";&|`$<>()\n\"'")
 }

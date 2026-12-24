@@ -192,7 +192,7 @@ In a terminal: `sophie <command>` (through `cli.Main`), sent to the running engi
 
 | Command | Does |
 |---|---|
-| `start LEVEL SUMMARY` | Must be the first command of every script. LEVEL 1 to 4 picks the watchdog limit |
+| `start LEVEL SUMMARY` | Must be the first command of every script, except one that is only a `done` or `blocked` call (then level 1). LEVEL 1 to 4 picks the watchdog limit |
 | `chat TEXT` | A line in the chat window |
 | `done TEXT`, `blocked TEXT` | Ends the run when the script ends |
 | `kill` | From a check script: kills the main script |
@@ -233,7 +233,7 @@ All paths are relative to where the handler is mounted. `v` is an optional trak 
 | `GET api/text?turn=sN.M&part=all&max=BYTES&v=` | JSON `{prompt, reply, output}`, each `{text, size}`, cut to `max` bytes |
 | `GET api/timeline?session=sN&from=MS&to=MS&px=W&v=` | `{start, end, spans: [[fromMs, toMs, state], ...]}` |
 | `GET api/settings?scope=defaults\|global\|sN&v=` | `{scope, fields: [...], values: {...}}` |
-| `GET api/backends` | `[{name, kind, label, state, note, expires, held, options, methods: [...], default}]`. States: `ready`, `login`, `expired`, `quota`, `broken` |
+| `GET api/backends` | `[{name, kind, label, state, note, expires, held, options, methods: [...], default}]`. States: `ready`, `login`, `expired`, `quota`, `failing` (the last request failed for another reason; `note` says why; back to `ready` when one works), `broken` |
 | `GET api/kinds` | `[{name, label, options: [...], methods: [...]}]`: what can be connected |
 | `GET api/asks` | The questions of run contexts that wait, as in the `ask` event |
 | `GET api/waiting?session=sN` | `{waiting, turn, script}`: the script that waits for approval |
@@ -357,3 +357,4 @@ That is 1000 turns that take the scripts in rotation, with `$TURN` (1 to N) and 
 * First version.
 * After Joel's update (plan 9.1): `<bittle-tree>`, settings `pace.reply` and `pace.bash`, `Request.Pace`, `NeedsLogin`, the fake backend's loop (section 6).
 * With the widgets: `live` carries `detail`, `used` and `text`; `--json` counts only as the first word, or the last one of commands without free text; `api/text` with `part=all`; `api/kinds`, `api/asks`, `api/waiting`; the `beat` event; `ask` with `canRemember` and `held`; turn states listed; class names begin with `b-`; `<bittle-tree all>`.
+* For Sophie's NEEDS.md items 2 to 4 (2026-12-24): the http kind's option `silence` (seconds without a piece of the answer before it is given up, default 120); the backend state `failing`; a script that is only `done` or `blocked` needs no start call.
