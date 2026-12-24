@@ -26,9 +26,9 @@ Imports go only downward. `kernel` uses only the standard library. `host` import
 
 ## 3. The core
 
-### 3.1 kernel (417 lines: kernel.go 253, machine.go 164)
+### 3.1 kernel (419 lines: kernel.go 253, machine.go 166)
 
-`kernel.go` decides, for one session, what runs next: one `Session`, one `step(event, now)`, 12 events and 3 timers. `machine.go` exports it as `Machine`, with a `Driver` interface and its state for a restart. Nothing else is in this folder, besides their tests and the exhaustive check. The minimal harness that lived here is deleted: its host became `host`, its terminal `term`, and the rules its tests proved are `host`'s and `term`'s tests now (section 6).
+`kernel.go` decides, for one session, what runs next: one `Session`, one `step(event, now)`, 12 events and 3 timers. `machine.go` exports it as `Machine`, with a `Driver` interface and its state for a restart. Nothing else is in this folder, besides their tests and the exhaustive check. The minimal harness that lived here is deleted: its host became `host`, its terminal `term`, and the rules its tests proved are `host`'s and `term`'s tests now (section 5).
 
 ### 3.2 host (budget 1,800)
 
@@ -257,26 +257,29 @@ A module adds its own lists through `Module.Session` and `Module.Root`. The sche
 
 Each module has a tiny example host under `examples/<module>/`. The example uses that module and nothing else besides `host`, `shell`, and `backend`'s fake model. Widgets are plain custom elements. Each module embeds its own widget files; `widgets` embeds the shared `bittle.css`, the table, and the chat with its compose box, and `widgets.Handler` serves them all under one path. Every widget imports `client.js` from `web` for fetch and the event stream, and `bittle.css` for the colours and the table look; that is the one shared dependency. A widget's server side is its module's `http.Handler`, which the application mounts behind `guard`.
 
-| Module | Imports, and why | Budget |
-|---|---|---|
-| `shell` | host: it is a `Runner` | 650 Go + 330 bash |
-| `backend` | host: it is a `Model` | 800 |
-| `messaging` | host | 200 |
-| `history` | host | 500 + 150 JS |
-| `tunnel` | host, for its commands; guard, for its host and origin checks on its own ports | 500 + 120 JS |
-| `secret` | nothing | 350 + 120 JS |
-| `frame` | nothing | 80 JS |
-| `approve` | host: it is a `Gate` | 150 + 100 JS |
-| `settings` | host: it supplies `Spec`; shell, for run contexts and the default runner | 350 + 240 JS, with the new-session form |
-| `connections` | host; backend, because a login becomes the headers its HTTP adapter sends | 550 + 200 JS |
-| `web` | host | 350 + 250 JS (client.js) |
-| `guard` | nothing | 120 |
-| `cli` | guard, for its token file and `LinkPath`; it talks to `web` and `history` over HTTP | 300 |
-| `table` | client.js | 500 JS |
-| `chat` | client.js | 600 JS + 150 CSS, and 120 JS for the compose box |
-| `term` | an application: host, shell, backend; messaging, to show the agent's messages | 300 |
+The last column is the count on 2026-12-24, by the command in section 6: Go lines without tests, blank lines and comment lines, and JavaScript and CSS lines without blank and comment lines.
 
-**shell.** It runs a session's programs where its run context says: on this machine, over SSH, in a container, in WSL, or through a chain of those. Its far end is one ordinary bash process, `runner.sh`, which needs nothing installed. Prefix commands from a program travel back over the same connection, so they work at the far end too, and their answers stream back in chunks. The full output stays in a file there. The runner kills a program whose output passes a limit (100 GB by default) or whose disk falls below a floor (10 GB free); it checks the disk at the far end, every few seconds. Each program's process group is kept in a file, so a restart kills what is left. Programs start with a clean environment: no API key and no token of the person's door, only what the application names. The SSH hops at the start of a chain each run on this machine as their own ssh, each the `ProxyCommand` (with `-W`) of the next, so each gets the application's own options (`Options.SSHOptions(hop)`, such as `secret`'s pinned host-key checks) and its own askpass (`Options.SSHEnv(hop, of)`, usually `secret.Env` for that hop), and every one of them can ask for a password or a host key. Hop n's ssh runs with `BITTLE_SSH_HOP=n`. An SSH hop after a container or WSL runs over there, in batch mode: it needs a key or an agent there. `shell.Local()` is the runner with no hops.
+| Module | Imports, and why | Budget | Actual |
+|---|---|---|---|
+| `shell` | host: it is a `Runner` | 650 Go + 330 bash | 724 + runner.sh 256 |
+| `backend` | host: it is a `Model` | 800 | 507 |
+| `messaging` | host | 200 | 555 |
+| `history` | host | 500 + 150 JS | 1,012, no JS |
+| `tunnel` | host, for its commands. Its Host and Origin checks are its own, not guard's (DECISIONS.md) | 500 + 120 JS | 881 + 248 JS + 30 CSS |
+| `secret` | nothing | 350 + 120 JS | 591 + 97 JS |
+| `frame` | nothing | 80 JS | 52 JS (and 3 Go that embed it) |
+| `approve` | host: it is a `Gate` | 150 + 100 JS | 196 + 113 JS + 13 CSS |
+| `settings` | host: it supplies `Spec`; shell, for run contexts and the default runner | 350 + 240 JS, with the new-session form | 571 + 285 JS |
+| `connections` | host; backend, because a login becomes the headers its HTTP adapter sends | 550 + 200 JS | 920 + 160 JS |
+| `web` | host | 350 + 250 JS (client.js) | 710 + 226 JS (client.js 149, status.js 77) |
+| `guard` | nothing | 120 | 296 |
+| `cli` | guard, for its token file and `LinkPath`; it talks to `web` and `history` over HTTP | 300 | 322 |
+| `table` | client.js | 500 JS | 454 JS |
+| `chat` | client.js | 600 JS + 150 CSS, and 120 JS for the compose box | 677 JS + 60 CSS, compose 109 JS |
+| `widgets` | nothing; it embeds the table, the chat and `bittle.css` | none | 28 Go + 128 CSS |
+| `term` | an application: host, shell; messaging, to show the agent's messages. Its model is the caller's (`bittle term` uses backend) | 300 | 264 |
+
+**shell.** It runs a session's programs where its run context says: on this machine, over SSH, in a container, in WSL, or through a chain of those. Its far end is one ordinary bash process, `runner.sh`, which needs nothing installed. Prefix commands from a program travel back over the same connection, so they work at the far end too, and their answers stream back in chunks. The full output stays in a file there. The runner kills a program whose output passes a limit (100 GB by default) or whose disk falls below a floor (10 GB free); it checks the disk at the far end, every few seconds. Each program's process group is kept in a file, so a restart kills what is left. Programs start with a clean environment: no API key and no token of the person's door, only what the application names. The SSH hops at the start of a chain each run on this machine as their own ssh, each the `ProxyCommand` (with `-W`) of the next, so each gets the application's own options (`Options.SSHOptions(hop)`, such as `secret`'s pinned host-key checks) and its own askpass (`Options.SSHEnv(hop, of)`, usually secret's `Server.Env` for that hop), and every one of them can ask for a password or a host key. Hop n's ssh runs with `BITTLE_SSH_HOP=n`. An SSH hop after a container or WSL runs over there, in batch mode: it needs a key or an agent there. `shell.Local()` is the runner with no hops.
 
 **backend.** Model adapters that satisfy `host.Model`: `NewHTTP(HTTPOptions)` for an OpenAI-style chat-completions endpoint, streaming, and `NewFake(steps...)`, a scripted model for tests and examples. The HTTP adapter gives up on a reply that stops arriving (its silence limit, 120 s by default), returns at once when its context ends, and caps a reply's size. It holds no login: `HTTPOptions.Headers`, a function asked before each request, gives the headers, which is how `connections` plugs in. A key may instead come from an environment variable or a file the application names (`ReadKeyFile`: a regular file of at most 64 KiB, not through a symbolic link where the system can), and is never written down. No error text holds a header's value, and none holds an error body: only the status and the body's decoded `message` or `error.message`.
 
@@ -317,8 +320,6 @@ The same items are HTTP pages, from `history.Handler(file)`, or `history.Options
 - `after=V` gives the items after version V, the answer's `version` or a host event's; `wait=S` waits up to 60 s for one. At most `Options.Waiters` requests (64 by default) wait at once; past that a request that would wait gets 503 with `Retry-After`. A waiter reads its page again only when one of its session's lists it asked for grew.
 - An error is `{"error": ...}`, as web's: 400, 404, 405, 503 or 500.
 - `q=TEXT` keeps items whose text or output holds TEXT, in any case, with `offset` and `limit`. It reads every item of those lists; an offset below 0 holds at most `limit` rows, or reads the lists twice.
-- `after=V` gives the items after version V, the answer's `version` or a host event's; `wait=S` waits up to 60 s for one.
-- `q=TEXT` keeps items whose text or output holds TEXT, in any case, with `offset` and `limit`. It reads every item of those lists.
 - `text=KIND` answers instead with the command's own lines, as plain text, streamed: `last=`, `range=`, `grep=` and `full=1` are its flags. Nothing found is an empty answer. The cli's `show` reads it.
 
 The chat widget reads these endpoints directly, so history has no JavaScript of its own. It is judged by these targets, on a 10,000-turn session in a large file, from a fresh process: the last 50 items in under 10 ms, any page of 100 in under 10 ms, and all of one kind, one line per item, in under a second. `history/timing_test.go` measures them, alone and among 49 other sessions, when run with `BITTLE_TIMING=1` on a quiet machine ([DECISIONS.md](DECISIONS.md)).
@@ -332,7 +333,7 @@ The chat widget reads these endpoints directly, so history has no JavaScript of 
 
 An agent uses it as `bittle tunnel open|list|check|close`, and a person through its handler and widget. The agent lists, checks and closes only tunnels it opened, holds at most 8, and opens at most 4 at once, then one every 15 s (a token bucket; a close and an open again count). A tunnel the agent asks for waits until the person says yes in the widget, unless the application allowed it: a target alone allows only ports on that far end's own loopback, and any other remote must be allowed with its target as a pair, so the far end is not a hop into its network. A pending tunnel nobody allows goes after 10 minutes. The widget shows the target and remote from the module's own data, and its approve, login and close carry the tunnel's id, new for every open, with the target and remote shown; a tunnel replaced since is refused. SSH logins go through the askpass environment that the application passes in (`Options.Askpass`, and `Options.SSHFor` for each target's own ssh options), which is how it works with `secret` without importing it.
 
-`<bittle-tunnels src="tunnel/">` (`tunnels.js`, `tunnels.css`, in `tunnel.Widgets`, served by `widgets.Handler` beside web's `client.js` and `frame.js`) lists the tunnels with Show (in a `<bittle-frame>`), Tab and Close, has the open form, and puts the agent's requests in a block of their own after the person's. The agent can change the rows at will, so a click aimed at one button must not land on another: rows keep their place (the person's first, then the agent's, each in the order they came), Allow does nothing until its row has stayed put on the screen for a second, and it opens a dialog naming who asked, the name, the target and the remote, whose own Allow waits a second too. It talks only through `client.js`, writes text only and nothing inline, works by keyboard and has labels and roles. `examples/tunnel/browser.mjs` checks the isolation and the click in Chromium, Firefox and WebKit.
+`<bittle-tunnels src="tunnel/">` (`tunnels.js`, `tunnels.css`, in `tunnel.Widgets`, served by `widgets.Handler` beside web's `client.js` and frame's `frame.js`) lists the tunnels with Show (in a `<bittle-frame>`), Tab and Close, has the open form, and puts the agent's requests in a block of their own after the person's. The agent can change the rows at will, so a click aimed at one button must not land on another: rows keep their place (the person's first, then the agent's, each in the order they came), Allow does nothing until its row has stayed put on the screen for a second, and it opens a dialog naming who asked, the name, the target and the remote, whose own Allow waits a second too. It talks only through `client.js`, writes text only and nothing inline, works by keyboard and has labels and roles. `examples/tunnel/browser.mjs` checks the isolation and the click in Chromium, Firefox and WebKit.
 
 **secret** (e). Lets a person type a password, a passphrase or a one-time code for SSH, built from the existing askpass code. ssh runs the host's own binary as its `SSH_ASKPASS`, with `SSH_ASKPASS_REQUIRE=force`. The binary asks the module over a unix socket, mode 0600 in a 0700 folder. It sends a one-time token that the module issued for that one ssh process, and the token is void after its first use. In a chain each hop's ssh has its own token, and a token answers only for the ssh at its hop's place in the chain. The module shows the question in its widget, with the target it knows (user, host, port, which hop), and marks the prompt text as written by the remote side. The answer goes back on that socket only. The value never goes to:
 
@@ -470,7 +471,7 @@ Every POST needs `X-Bittle: 1` and a body of at most 1 MiB; an error is `{"error
 
 The widgets, served by `widgets.Handler(web.Widgets, settings.Widgets)`, need nothing inline and write only text. `<bittle-settings scope="defaults|global|session" session="N">` is the editor: an input per kind (a checkbox, a select, the hops of a run context, a text input), each labelled and described by its help and its error; a value is sent when it is changed, a refused one keeps its text and is marked `aria-invalid` with the server's reason, and Reset takes the scope's own value away. `<bittle-new-session fields="model workdir">` is the form: name, folder, run context as hops (SSH with a port, container, WSL), and the settings it names, filled in from the defaults. It starts the session through `POST start`, then sets the folder through web's `POST sessions/N/move`, and fires `started`. The folder is web's `web_folder`, the sessions list's folder; settings writes no list of web's.
 
-**connections.** Named model connections, each with a state: `ready`, `needs login` or `failing`, with the last error. It also holds the login methods, which turn what a person types into the headers the HTTP adapter sends. Sophie's header, password and token methods move here (principle 3). A credential is held in memory only: it never goes to trak, a log, an error, an event, a URL or a program's environment, and after a restart a connection that needs one is `needs login`. A definition is kept in trak, in the root list `connections` (type `connections_def`; the last item of a name wins, `removed` deletes), and holds no secret: name, URL, model, method, the method's header name, variable, file or token URL and scope, and `plain_http`. A URL with a login, a query or a fragment is refused, and `Load` skips, with a log line that names no value, any item of the record that `Put` would refuse. The host has no lists of the application's own, so the module declares its list through `Module.Root` and appends to it through the host's `trak.Writer` directly: a root list has no host events, so this is the one exception to "a module appends only through `Session.Append`".
+**connections.** Named model connections, each with a state: `ready`, `needs login` or `failing`, with the last error. It also holds the login methods, which turn what a person types into the headers the HTTP adapter sends. Sophie's header, password and token methods moved here (principle 3). A credential is held in memory only: it never goes to trak, a log, an error, an event, a URL or a program's environment, and after a restart a connection that needs one is `needs login`. A definition is kept in trak, in the root list `connections` (type `connections_def`; the last item of a name wins, `removed` deletes), and holds no secret: name, URL, model, method, the method's header name, variable, file or token URL and scope, and `plain_http`. A URL with a login, a query or a fragment is refused, and `Load` skips, with a log line that names no value, any item of the record that `Put` would refuse. The host has no lists of the application's own, so the module declares its list through `Module.Root` and appends to it through the host's `trak.Writer` directly: a root list has no host events, so this is the one exception to "a module appends only through `Session.Append`".
 
 | Method | The person types | What is sent |
 |---|---|---|
@@ -547,7 +548,7 @@ Every POST needs `X-Bittle: 1` and a body of at most 64 KiB; an error is `{"erro
 
 Every POST needs `X-Bittle: 1`, a header a form can't send, and a body of at most 1 MiB; an error is `{"error": ...}`. The stream resumes after `Last-Event-ID` from the last 4096 events; a stream that can't (a restart, or the host cut web off) opens with `resumed: false` and the `version` its Last-Event-ID held (0 without one), and the client reads again what it shows, or history's items `after=` that version; client.js tells it as `{kind: "reset", version}`. A stream that falls 1024 events behind, or whose host subscription got `lost`, ends, and the client comes back. `client.js` exports `setBase`, `url`, `request`, `get`, `post`, `subscribe` and `connection`, and is every table's `BittleTable.request`. `<bittle-status session="N">` shows a session's state, the program that runs, and for how long. Web decides nothing about who may reach it: the application mounts it behind `guard`, and its pages need nothing inline.
 
-**guard.** Who may reach an application's HTTP: a token always, on loopback too, since the agent's own programs can reach loopback. The person gets in through a one-time login link the application prints, which sets the token as a cookie. The cli sends the token as a bearer token, read from a token file only this user can read, and can ask for a new login link. The token may be kept across restarts in that file. It also refuses cross-site and same-site requests, and checks the Host and the exact Origin against DNS rebinding. It sends the whole set of security headers, CSP included, with `frame-ancestors 'none'`. Its `frame-src` lists the origins of a function the application passes in, usually `tunnel`'s list, so an application never writes an origin itself and guard needs no import. Sophie's guard moves here (principle 3).
+**guard.** Who may reach an application's HTTP: a token always, on loopback too, since the agent's own programs can reach loopback. The person gets in through a one-time login link the application prints, which sets the token as a cookie. The cli sends the token as a bearer token, read from a token file only this user can read, and can ask for a new login link. The token may be kept across restarts in that file. It also refuses cross-site and same-site requests, and checks the Host and the exact Origin against DNS rebinding. It sends the whole set of security headers, CSP included, with `frame-ancestors 'none'`. Its `frame-src` lists the origins of a function the application passes in, usually `tunnel`'s list, so an application never writes an origin itself and guard needs no import. Sophie's guard moved here (principle 3).
 
 **cli.** The `bittle` command line as a client of a running `web`. Sophie uses it for its own command line. It finds the server's address and token in guard's token file (`guard.ReadTokenFile`, which refuses a file or folder others can read or change, and a link), and sends every request with `Authorization: Bearer` and `X-Bittle: 1`, through no proxy. `cli.Run(ctx, cli.Options{File, Base, Name, Client}, args, stdin, stdout, stderr) int`; `Base` is web's mount, `/api/` by default, with history's handler at `Base + "history"`. The commands:
 
@@ -609,39 +610,90 @@ The `bittle` command, in `cmd/bittle`, is an application like Sophie. `bittle te
 
 ## 5. Tests
 
-Few, quick, and aimed at real risk. The owner prefers reasoning through the code, and reviews by fresh readers, to long contrived tests. These are kept:
+Few, quick, and aimed at real risk. The owner prefers reasoning through the code, and reviews by fresh readers, to long contrived tests. `go test ./...` runs every Go test below, in about half a minute on a 32-core machine; the `browser.mjs` files need node, playwright and a browser, and run apart. What they showed on 2026-12-24 is in [STATUS.md](STATUS.md).
 
-- the kernel's exhaustive state check (`kernel/explore_test.go`);
-- crash recovery in `host`: kill the process at each point, open again, and check that nothing is lost and no program survives;
-- secret leakage: a known password goes through `secret` into a real ssh login. Then trak, the logs, the events, the environment, ssh's stderr and the disk are searched for it;
-- connection leakage: a known key goes through `connections`' login, a session runs `env` through the connection, the endpoint echoes it in errors URL-encoded, in base64 and JSON-escaped and inside replies, then refuses it and echoes its end, the person logs out. Then trak, every file of the folder, the logs, the events, every HTTP answer and the environment are searched for it and every 4 bytes of it (`examples/connections`);
-- the tunnel's isolation (`examples/tunnel/browser.mjs`): a proxied page, framed and in a tab, tries to reach the application, its cookies, another tunnel and the person's own loopback servers, another site tries to frame it, and the agent tries to move a pending request under the person's click, in Chromium, Firefox and WebKit;
-- `history` and the chat widget at 10,000 turns, timed against the targets above (`history/timing_test.go`, `examples/chat/browser.mjs`);
-- each example host builds and runs once;
-- the table widget in headless Chromium at 10,000 and 1,000,000 rows (`examples/table/browser.mjs`): a drag down the scrollbar, follow mode over a hung endpoint, retries, the keys and aria.
+| What | Where |
+|---|---|
+| The kernel's exhaustive state check, and `Machine` | `kernel/explore_test.go`, `kernel/machine_test.go` |
+| The host: the loop, watchdog turns, the gate, the guards, compaction, Reconfigure, broken sessions, subscribers, resume after a crash at every record group (`TestCrashWindows`), and the rules the minimal harness's tests proved (DECISIONS.md, term) | `host/host_test.go`, `jobs_test.go`, `rules_test.go`; `load_test.go` counts what Open reads |
+| shell: runs, kills, commands, the output and disk limits, a crash, throughput, Close, and real ssh logins of one and two hops where sshd can run | `shell/shell_test.go` |
+| backend: the HTTP adapter's streams, silence, cancel, errors and limits, the key file, the fake | `backend/http_test.go`, `fake_test.go` |
+| messaging: the parser, its problems, the messages through host, and bash as the oracle (a seeded test and `FuzzParse`) | `messaging/*_test.go` |
+| history: kinds, outputs, pages, streaming, live waits, the review's probes; the 10,000-turn timings with `BITTLE_TIMING=1` | `history/*_test.go`, `history/timing_test.go` |
+| secret leakage: a known secret through a fake ssh and a real ssh login (a user-level sshd, a passphrase, an unknown and a changed host key), then the logs, the events, the environment, ssh's stderr, sshd's log and the test's folders searched for it; tokens, hops, question kinds | `secret/secret_test.go`, `sshd_test.go` |
+| connection leakage: a known key through the page's login, echoed by the endpoint in every encoded form and inside replies, refused, logged out; the record, every file of the folder, the logs, the events, every HTTP answer and the environment searched for every 4 bytes of it; each attack of its review | `examples/connections/main_test.go`, `connections/*_test.go` |
+| tunnel: the proxy, pending requests, ids, `Allowed`, the agent's limits and rate, retries, headers and 1xx, the handler | `tunnel/tunnel_test.go` |
+| guard, approve, settings, web, cli, term, widgets, and `bittle`'s flags and page | each package's `*_test.go`; `cmd/bittle/*_test.go` |
+| Each example host with a page: nothing inline, and its model | `examples/*/main_test.go` (approve, chat, connections, messaging, settings, table, web) |
+| The table at 10,000 and 1,000,000 rows: a drag down the scrollbar, follow mode over a hung endpoint, retries, the keys and aria | `examples/table/browser.mjs` |
+| The chat at 10,000 turns, timed against the targets in section 4 | `examples/chat/browser.mjs` |
+| web, approve, settings and connections in the page | `examples/web`, `approve`, `settings`, `connections`: `browser.mjs` |
+| The tunnel's isolation: a proxied page, framed and in a tab, tries to reach the application, its cookies, another tunnel and the person's own loopback servers, another site tries to frame it, and the agent tries to move a pending request under the person's click, in Chromium, Firefox and WebKit | `examples/tunnel/browser.mjs` |
+| `bittle serve` from the login link to an answer in the chat, with the cli against it | `cmd/bittle/browser.mjs` |
 
-The scenario rig and its scenarios go (section 6). What they checked is the host's, and the host has these tests.
+The scenario rig and its scenarios were deleted with the engine (section 6). What they checked is the host's, and the host has these tests.
 
 ## 6. Deleted, and lines before and after
 
-| Before | Lines | After |
-|---|---|---|
-| kernel/kernel.go, machine.go | 417 | kernel: 417, unchanged |
-| kernel/ minimal harness: harness, session, runtime, store, model, terminal; cmd/bittle-min | 1,950 | deleted: the host, built from its design, and `term`, 264 (304 with blank and comment lines), with `bittle term`'s flags 72 more |
-| engine loop: drive, loop, execute, session, compact, prompts | 2,139 | host |
-| engine.go, schema.go, commands.go | 1,628 | host, web, cli |
-| backends.go | 423 | connections |
-| ask.go | 249 | secret |
-| settings.go | 249 | settings |
-| view.go, index.go, timeline.go, search.go | 1,079 | history and web's sessions page; the rest deleted |
-| task.go | 229 | deleted |
-| backend/ | 926 | backend 800; replay.go deleted |
-| internal/shell | 545 | shell 650 |
-| internal/store, clock | 183 | deleted: trak's structs and bool, and the host's clock |
-| web/, cli/, cmd/ | 590 | web, cli, the `bittle` command (the old ones in `legacy/web`, `legacy/cli` until the engine goes) |
-| rig/ (scenario, generate) | 572 | deleted |
-| **Go total** | **11,167** | **about 7,600**, with five new modules |
-| JS and CSS | 2,532 | about 2,600, with three new widgets |
+The old engine and the minimal harness were deleted on 2026-12-24 (`511b21f` and the commits before it). This table was the plan; the last column is what came of it.
+
+| Before | Lines | Planned | Actual, 2026-12-24 |
+|---|---|---|---|
+| kernel/kernel.go, machine.go | 417 | kernel: 417, unchanged | kernel.go unchanged; machine.go 166 (comments changed) |
+| kernel/ minimal harness: harness, session, runtime, store, model, terminal; cmd/bittle-min | 1,950 | the host, built from its design, and `term` | deleted; `term` 264, `bittle term`'s flags in `cmd/bittle` |
+| engine loop: drive, loop, execute, session, compact, prompts | 2,139 | host | deleted; `host` 1,872 |
+| engine.go, schema.go, commands.go | 1,628 | host, web, cli | deleted; `web` 710, `cli` 322 |
+| backends.go | 423 | connections | deleted; `connections` 920 |
+| ask.go | 249 | secret | deleted; `secret` 591 |
+| settings.go | 249 | settings | deleted; `settings` 571 |
+| view.go, index.go, timeline.go, search.go | 1,079 | history and web's sessions page; the rest deleted | deleted; `history` 1,012 |
+| task.go | 229 | deleted | deleted |
+| backend/ | 926 | backend 800; replay.go deleted | `backend` 507 |
+| internal/shell | 545 | shell 650 | deleted; `shell` 724 |
+| internal/store, clock | 183 | deleted: trak's structs and bool, and the host's clock | deleted |
+| web/, cli/, cmd/ | 590 | web, cli, the `bittle` command | deleted (`legacy/web`, `legacy/cli` with them); `cmd/bittle` 314 |
+| rig/ (scenario, generate) | 572 | deleted | deleted |
+| new: messaging, tunnel, guard, approve, frame, widgets | | | 555, 881, 296, 196, 3, 28 |
+| **Go total** | **11,167** | **about 7,600**, with five new modules | **10,122** (12,210 with blank and comment lines); 9,766 without the kernel |
+| JS and CSS | 2,532 | about 2,600, with three new widgets | **2,731** (3,276 with blank and comment lines) |
+
+The Go total is a third over the plan. Every module past its budget says why in [DECISIONS.md](DECISIONS.md); most of the overrun came from the hostile reviews' fixes. Tests (9,388 lines) and the example hosts (1,047) are not counted.
+
+The counts, Go lines without tests, blank lines and `//` lines, and JavaScript and CSS lines without blank and comment lines (all lines second), come from this, run at the repository's root:
+
+```sh
+golines() { awk '!/^[[:space:]]*$/ && !/^[[:space:]]*\/\//' "$@" /dev/null | wc -l; }
+jslines() { awk '!/^[[:space:]]*$/ && !/^[[:space:]]*(\/\/|\/\*|\*)/' "$@" /dev/null | wc -l; }
+lines() { cat "$@" /dev/null | wc -l; }
+for m in kernel host shell backend messaging history tunnel secret frame approve settings connections web guard cli term widgets cmd/bittle; do
+  g=$(ls $m/*.go | grep -v _test.go); w=$(ls $m/*.js $m/*.css $m/page/*.js $m/page/*.css 2>/dev/null)
+  echo "$m $(golines $g) $(lines $g) $(jslines $w) $(lines $w)"
+done | awk '{print; for (i = 2; i <= 5; i++) t[i] += $i} END {print "total", t[2], t[3], t[4], t[5]}' | column -t
+```
+
+| Module | Go | with blank and comment lines | JS and CSS | with blank and comment lines |
+|---|---:|---:|---:|---:|
+| kernel | 356 | 419 | | |
+| host | 1,872 | 2,283 | | |
+| shell | 724 | 863 | | |
+| backend | 507 | 621 | | |
+| messaging | 555 | 654 | | |
+| history | 1,012 | 1,191 | | |
+| tunnel | 881 | 1,080 | 278 | 329 |
+| secret | 591 | 733 | 97 | 114 |
+| frame | 3 | 10 | 52 | 74 |
+| approve | 196 | 253 | 126 | 145 |
+| settings | 571 | 679 | 285 | 337 |
+| connections | 920 | 1,118 | 160 | 188 |
+| web | 710 | 853 | 226 | 297 |
+| guard | 296 | 373 | | |
+| cli | 322 | 370 | | |
+| term | 264 | 304 | | |
+| widgets (table, chat, compose, bittle.css) | 28 | 41 | 1,428 | 1,706 |
+| cmd/bittle (serve, term's flags, the cli's entry, the page) | 314 | 365 | 79 | 86 |
+| **total** | **10,122** | **12,210** | **2,731** | **3,276** |
+
+shell's `runner.sh` is 256 lines without blank and comment lines (315 in all), against 330. Some figures in DECISIONS.md were counted other ways (with comment lines, or before later fixes); this table is the one to compare.
 
 **Deleted, and why:**
 
@@ -658,6 +710,7 @@ The scenario rig and its scenarios go (section 6). What they checked is the host
 - **Remembered SSH passwords.**
 - **`internal/store` and `clock`.**
 - **`cmd/bittle-min`.** It is `bittle term` now.
+- **The engine's packages:** the top-level library, `legacy/web` and `legacy/cli` (where the old `web` and `cli` had moved), `rig`, `scenarios`, `clock`, `internal`, and backend's engine kinds. Sophie uses the modules instead.
 
 A feature brought back needs a module here first.
 
@@ -666,7 +719,7 @@ A feature brought back needs a module here first.
 - Everything listens on loopback. The person's door always needs `guard`'s token.
 - Each tunnel has its own host name, port and token, and forwards over a private unix socket.
 - A secret goes from the person's keyboard to the waiting ssh process and nowhere else.
-- `secret`, `frame` and `tunnel` each get a hostile review by a fresh reader.
+- `secret`, `frame` and `tunnel` each get a hostile review by a fresh reader. Done, with guard, host, shell, backend, table, web, messaging, history and connections as well; [STATUS.md](STATUS.md) lists what each found.
 
 [SECURITY.md](SECURITY.md) says what they do not protect against, at least:
 
@@ -680,9 +733,11 @@ A feature brought back needs a module here first.
 
 ## 8. Order of work
 
+All done by 2026-12-24, except the fix of secret's second review:
+
 1. This document, attacked by two independent readers, then pushed.
-2. trak at plateau-1, 4aef3e3 or later. Done in `66fe32d`.
-3. `host`, built from the minimal harness on `kernel.Machine`, with `shell` and `backend` adapted to it, then `term`. The old engine stays until step 5.
+2. trak at plateau-1, 4aef3e3 or later. Done in `66fe32d`; now at `341c3cd`.
+3. `host`, built from the minimal harness on `kernel.Machine`, with `shell` and `backend` adapted to it, then `term`.
 4. In parallel, one worktree each: `messaging`, `history`, `tunnel`, `secret` with `frame`, `table`, `chat`, then `approve`, `settings`, `connections`, `web`, `guard` and `cli`.
-5. The old engine deleted. Sophie is told the commit as each module lands.
-6. The security reviews, the line counts, and STATUS.md.
+5. The old engine deleted, in `511b21f`. Sophie uses the modules.
+6. The security reviews, the line counts (section 6), and [STATUS.md](STATUS.md).
