@@ -95,3 +95,9 @@ Where the plan was silent, the simplest thing that fits. Each can be changed.
 * README.md names other tools because the task asks for that table. Rule 7 of the plan holds everywhere else.
 * The watchdog prompt ends with one example, `echo "It goes on."; bittle-ok`. Without it the 4B test model called `bittle-done` in watchdog turns (STATUS.md).
 * The system prompt's text on ending a task stays short. A longer one, when there was one command for both meanings, made the 14B test model kill jobs it should have left alone (STATUS.md).
+
+## guard
+
+* `guard` is 172 lines with comments (144 of code), past its 120: about 35 are the token file for the cli, which the cli reads itself as two lines, address and token, since it imports nothing.
+* `Sec-Fetch-Site: same-site` is refused like `cross-site`: a tunnel's page on `a.localhost` is same-site with `localhost` and would carry the Strict cookie. So the login link works when typed, pasted or opened by the application, not from a link on a web page.
+* The cookie is named after the port (`bittle_7717`), since browsers send a cookie to every port of a host.
