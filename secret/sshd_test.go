@@ -26,8 +26,9 @@ func TestRealLogin(t *testing.T) {
 	dir := r.dir
 	secret := randomSecret()
 	me, _ := user.Current()
+	keyType := "ed25519"
 	keygen := func(args ...string) {
-		if out, err := exec.Command("ssh-keygen", append([]string{"-q", "-t", "ed25519"}, args...)...).CombinedOutput(); err != nil {
+		if out, err := exec.Command("ssh-keygen", append([]string{"-q", "-t", keyType}, args...)...).CombinedOutput(); err != nil {
 			t.Fatal(err, string(out))
 		}
 	}
@@ -72,7 +73,7 @@ func TestRealLogin(t *testing.T) {
 	var stderrs []string
 	login := func() bool {
 		env, done := r.Env(target)
-		args := append(SSHOptions(known), "-F", "/dev/null", "-i", filepath.Join(dir, "user"), "-o", "IdentitiesOnly=yes",
+		args := append(SSHOptions(known, target), "-F", "/dev/null", "-i", filepath.Join(dir, "user"), "-o", "IdentitiesOnly=yes",
 			"-o", "IdentityAgent=none", "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no",
 			"-o", "ConnectTimeout=5", "-p", fmt.Sprint(port), me.Username+"@127.0.0.1", "true")
 		cmd := exec.Command("ssh", args...)
@@ -86,13 +87,21 @@ func TestRealLogin(t *testing.T) {
 	}
 	// The person: accepts any host key, types the passphrase.
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	var kinds []string // of the questions, in order
+	seen := map[string]bool{}
+	person := make(chan struct{})
 	go func() {
+		defer close(person)
 		for ctx.Err() == nil {
 			for _, q := range r.Pending() {
 				if q.Target != target {
 					t.Errorf("question for %+v", q.Target)
 				}
+				r.mu.Lock()
+				if !seen[q.ID] {
+					seen[q.ID], kinds = true, append(kinds, q.Kind)
+				}
+				r.mu.Unlock()
 				if q.Kind == KindSecret {
 					r.post("/answer", q.ID, secret)
 				} else {
@@ -102,6 +111,7 @@ func TestRealLogin(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}()
+	defer func() { cancel(); <-person }()
 
 	if !login() {
 		t.Fatalf("first login failed: %s", stderrs)
@@ -120,7 +130,24 @@ func TestRealLogin(t *testing.T) {
 	if !login() {
 		t.Fatalf("login after replacing the key failed: %s", stderrs[2])
 	}
-	cancel()
+	// A key of a type the file doesn't have is never a plain unknown key:
+	// OpenSSH 9.6 fails as for a changed key; older ones ask, and that
+	// question is a newkeytype one (TestClassify).
+	stop()
+	keyType = "ecdsa"
+	start()
+	if login() {
+		t.Fatal("a key of a new type was let through")
+	}
+	if _, ok := ChangedKey(stderrs[3]); !ok && !strings.Contains(stderrs[3], "different type") {
+		t.Fatalf("new key type not seen: %s", stderrs[3])
+	}
+	r.mu.Lock()
+	got := strings.Join(kinds, " ")
+	r.mu.Unlock()
+	if want := "hostkey secret changedkey secret"; !strings.HasPrefix(got, want) {
+		t.Errorf("questions %q, want %q", got, want)
+	}
 	log, _ := os.ReadFile(filepath.Join(dir, "sshd.log"))
 	r.noLeak(secret, map[string]string{"ssh's stderr": strings.Join(stderrs, "\n"), "sshd's log": string(log)})
 	if !strings.Contains(r.logText(), "worked") {

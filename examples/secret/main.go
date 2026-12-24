@@ -64,7 +64,7 @@ func main() {
 
 	login := func() (bool, string) {
 		env, done := s.Env(target)
-		args := append(secret.SSHOptions(*known), "-p", strconv.Itoa(*port), "--", user+"@"+host, "true")
+		args := append(secret.SSHOptions(*known, target), "-p", strconv.Itoa(*port), "--", user+"@"+host, "true")
 		cmd := exec.Command("ssh", args...)
 		cmd.Env = append(os.Environ(), env...)
 		var stderr bytes.Buffer

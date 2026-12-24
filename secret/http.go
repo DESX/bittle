@@ -15,8 +15,8 @@ var widget []byte
 //
 //	GET  /            the waiting questions, as JSON
 //	GET  /secret.js   the widget
-//	POST /answer?id=  the body, as it is, is the answer
-//	POST /accept?id=  trust the host key
+//	POST /answer?id=  the body, as it is, is the answer (a secret question only)
+//	POST /accept?id=  trust the host key (a host-key question only)
 //	POST /cancel?id=  refuse, or cancel
 //
 // A POST needs the header X-Bittle: 1, which no form can send.
@@ -42,6 +42,7 @@ func (s *Server) Handler() http.Handler {
 		}
 		id := r.URL.Query().Get("id")
 		var v []byte
+		var kinds []string
 		switch r.URL.Path {
 		case "/answer":
 			// Read into one buffer that the question zeroes after use.
@@ -57,15 +58,16 @@ func (s *Server) Handler() http.Handler {
 				http.Error(w, "the answer must be 1 to 4096 bytes on one line", http.StatusBadRequest)
 				return
 			}
-			v = buf[:n]
+			v, kinds = buf[:n], []string{KindSecret}
 		case "/accept":
-			v = []byte("yes")
+			v, kinds = []byte("yes"), []string{KindHostKey, KindNewKeyType, KindChangedKey}
 		case "/cancel":
+			kinds = []string{KindSecret, KindHostKey, KindNewKeyType, KindChangedKey}
 		default:
 			http.NotFound(w, r)
 			return
 		}
-		if !s.reply(id, v) {
+		if !s.reply(id, v, kinds...) {
 			clear(v)
 			http.Error(w, "no such question is waiting", http.StatusNotFound)
 			return
