@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="bittle-base" content="/api/">
+  <title>Bittle approve</title>
+  <link rel="stylesheet" href="/widgets/bittle.css">
+  <link rel="stylesheet" href="/widgets/approve.css">
+  <link rel="stylesheet" href="/page.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <main>
+    <h1>Approval mode</h1>
+    <bittle-status id="status" session="1"></bittle-status>
+    <bittle-approve id="approve" session="1"></bittle-approve>
+    <form id="send">
+      <textarea name="text" rows="2" placeholder="A message" aria-label="Message"></textarea>
+      <button>Send</button>
+    </form>
+    <p id="error" class="bittle-error" role="alert"></p>
+  </main>
+</body>
+</html>

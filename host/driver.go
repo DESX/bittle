@@ -167,10 +167,19 @@ func (d driver) RunOperational(text string) {
 		s.job = s.start("job", text)
 		return
 	}
-	// The gate waits off the loop; a stop cancels it (ARCHITECTURE.md, 3.3).
+	s.hold(text)
+}
+
+// hold gives a job to the gate, which waits off the loop; a stop cancels it
+// (ARCHITECTURE.md, 3.3). Open holds again a job that waited when the host
+// stopped.
+func (s *Session) hold(text string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	s.gate = cancel
 	s.job = &program{n: 0, kind: "job", began: s.h.now()}
+	s.mu.Lock()
+	s.held = [2]int{s.prompts, s.programs + 1}
+	s.mu.Unlock()
 	waiting := s.job
 	go func() {
 		run, ok, err := s.h.o.Gate(ctx, s, text)
@@ -190,9 +199,12 @@ func (d driver) RunOperational(text string) {
 				s.tell("Your last program was not run: the user said no. " + run)
 				s.deliver("OPERATIONAL_DONE", s.m.OperationalDone)
 			default:
+				if run != text {
+					s.tell("The user edited your last program before it ran. This ran instead:\n" + indent(run))
+				}
 				s.job = s.start("job", run)
 				s.setState()
-				if !d.InboxEmpty() {
+				if !(driver{s}).InboxEmpty() {
 					// InboxEmpty said yes while the gate waited; now the
 					// kernel hears of the message.
 					s.deliver("INBOX", s.m.Inbox)
@@ -200,6 +212,15 @@ func (d driver) RunOperational(text string) {
 			}
 		})
 	}()
+}
+
+// Held is the job that waits at the gate, from the gate's call until its
+// end: the prompt its reply answers and the number it gets if it runs, both
+// from 1. Elsewhere it may be a job that waited before.
+func (s *Session) Held() (prompt, program int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.held[0], s.held[1]
 }
 
 func (d driver) RunWatchdog(text string) {

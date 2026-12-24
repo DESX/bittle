@@ -50,8 +50,10 @@ type Session struct {
 	programs int
 	job, dog *program
 	gate     context.CancelFunc // a program waits at the gate
+	waited   string             // at load: the reply that waited at the gate, if one may have
 
-	mu   sync.Mutex       // guards live, and err for Err
+	mu   sync.Mutex       // guards live, held, and err for Err
+	held [2]int           // Held
 	live map[int]*program // programs that have a Job, for Output
 
 	fails, same int // failed requests, the same program, in a row

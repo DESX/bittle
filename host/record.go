@@ -290,10 +290,14 @@ func (s *Session) load(v *trak.View) error {
 		if r.Prompt < first || r.Prompt >= s.prompts {
 			continue
 		}
+		s.waited = ""
 		switch r.Use {
 		case "run", "not_run", "refused":
 			s.history = append(s.history, Message{"user", prompt(r.Prompt).Text}, Message{"assistant", r.Text})
 			answered, s.asked = r.Prompt, ""
+			if r.Use == "run" && r.Prompt == s.prompts-1 {
+				s.waited = r.Text // it may wait at the gate still: resume knows
+			}
 		case "notes":
 			answered, s.asked = r.Prompt, opening(r.Text, prompt(r.Prompt).Text)
 			s.history, s.tokens = nil, 0
@@ -423,7 +427,10 @@ func (s *Session) resume() {
 		}
 		return
 	}
-	s.tell("The host was stopped and has started again. Programs that ran were ended.")
+	again := k.OperationalRunning && s.job == nil && s.waited != "" && s.h.o.Gate != nil
+	if !again || k.WatchdogRunning || k.Inference != kernel.None {
+		s.tell("The host was stopped and has started again. Programs that ran were ended.")
+	}
 	go func(pl *place) { // a new runner ends what is left of the old one's programs
 		if _, err := pl.get(); err != nil {
 			s.h.logf("session %d: %v", s.n, err)
@@ -431,7 +438,11 @@ func (s *Session) resume() {
 	}(s.place)
 	lost := Result{Why: "lost: the host stopped while it ran"}
 	if k.OperationalRunning {
-		if s.job == nil {
+		if again {
+			// It waited at the gate, never recorded as a program: it waits again.
+			s.hold(s.waited)
+			s.setState()
+		} else if s.job == nil {
 			// It waited at the gate, or was being started: never recorded.
 			s.job = &program{kind: "job"}
 			s.h.post(func() {
