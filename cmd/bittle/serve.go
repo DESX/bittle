@@ -19,6 +19,7 @@ import (
 
 	"github.com/desx/bittle/approve"
 	"github.com/desx/bittle/connections"
+	"github.com/desx/bittle/frame"
 	"github.com/desx/bittle/guard"
 	"github.com/desx/bittle/history"
 	"github.com/desx/bittle/host"
@@ -26,6 +27,7 @@ import (
 	"github.com/desx/bittle/secret"
 	"github.com/desx/bittle/settings"
 	"github.com/desx/bittle/shell"
+	"github.com/desx/bittle/tunnel"
 	"github.com/desx/bittle/web"
 	"github.com/desx/bittle/widgets"
 	trak "github.com/desx/trak/go"
@@ -35,8 +37,8 @@ import (
 var pageFiles embed.FS
 
 // serve runs the application: the host with messaging, history, settings,
-// connections and approve, secret for ssh's questions, and the page and its
-// API behind guard.
+// connections, approve and tunnel, secret for ssh's questions, and the page
+// and its API behind guard.
 func serve(args []string) int {
 	fl := flag.NewFlagSet("serve", flag.ContinueOnError)
 	data := fl.String("data", defaultData(), "the record; the token file is next to it, as FILE.token")
@@ -65,11 +67,22 @@ func open(data, addr, token string) error {
 	if err := os.MkdirAll(filepath.Dir(data), 0o700); err != nil {
 		return err
 	}
+	l, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	defer l.Close()
 	sec, err := secret.New(secret.Options{Logf: log.Printf})
 	if err != nil {
 		return err
 	}
 	defer sec.Close()
+	known := filepath.Join(filepath.Dir(data), "known_hosts")
+	ts, err := tunnels(sec, known, l.Addr().(*net.TCPAddr))
+	if err != nil {
+		return err
+	}
+	defer ts.CloseAll()
 	conns := connections.New(connections.Options{})
 	var set *settings.Settings
 	opened := make(chan struct{}) // set is known; the gate may be asked while the host opens
@@ -83,9 +96,9 @@ func open(data, addr, token string) error {
 	defs = append(defs, settings.Setting{Name: "approve", Label: "Approve each job", Kind: settings.Bool, Default: "false",
 		Help: "Each program the agent starts waits for your approval"})
 	var h *host.Host
-	set, h, err = settings.Open(settings.Options{Settings: defs, Model: conns.Model, Runner: runner(sec, filepath.Join(filepath.Dir(data), "known_hosts"))},
+	set, h, err = settings.Open(settings.Options{Settings: defs, Model: conns.Model, Runner: runner(sec, known)},
 		host.Options{File: data, Gate: gate.Gate, Logf: log.Printf, Modules: []host.Module{
-			web.Module(), messaging.Module(), conns.Module(), gate.Module(),
+			web.Module(), messaging.Module(), conns.Module(), gate.Module(), tunnel.Module(ts),
 			history.Module(history.Options{File: func() *trak.File { return h.File().File }}),
 		}})
 	close(opened)
@@ -104,13 +117,8 @@ func open(data, addr, token string) error {
 	}})
 	defer w.Close()
 
-	l, err := net.Listen("tcp", addr)
+	g, err := guard.New(guard.Options{Addr: l.Addr().String(), Token: token, File: data + ".token", Frames: ts.Origins})
 	if err != nil {
-		return err
-	}
-	g, err := guard.New(guard.Options{Addr: l.Addr().String(), Token: token, File: data + ".token"})
-	if err != nil {
-		l.Close()
 		return err
 	}
 	page, _ := fs.Sub(pageFiles, "page")
@@ -122,7 +130,9 @@ func open(data, addr, token string) error {
 	mux.Handle("/api/connections/", http.StripPrefix("/api", conns.Handler()))
 	mux.Handle("/api/approve/", http.StripPrefix("/api/approve/", gate.Handler(h)))
 	mux.Handle("/api/secret/", http.StripPrefix("/api/secret", sec.Handler()))
-	mux.Handle("/widgets/", http.StripPrefix("/widgets", widgets.Handler(web.Widgets, settings.Widgets, connections.Widgets, approve.Widgets)))
+	mux.Handle("/api/tunnel/", http.StripPrefix("/api/tunnel", ts.Handler()))
+	mux.Handle("/widgets/", http.StripPrefix("/widgets", widgets.Handler(web.Widgets, settings.Widgets, connections.Widgets,
+		approve.Widgets, frame.Widgets, tunnel.Widgets)))
 	mux.Handle("/", http.FileServerFS(page))
 
 	// Event streams never end by themselves: no write timeout, and a stop
@@ -143,6 +153,28 @@ func open(data, addr, token string) error {
 		return err
 	}
 	return nil
+}
+
+// tunnels are the person's and the agent's SSH tunnels, whose logins ask the
+// person through secret, with host keys kept in known. Only the page, at
+// addr, may frame one.
+func tunnels(sec *secret.Server, known string, addr *net.TCPAddr) (*tunnel.Tunnels, error) {
+	target := func(t string) secret.Target {
+		user, name, ok := strings.Cut(t, "@")
+		if !ok {
+			user, name = "", user
+		}
+		return secret.Target{User: user, Host: name, Port: 22, Hop: 1, Purpose: "a tunnel"}
+	}
+	ancestors := []string{"http://" + addr.String()}
+	if addr.IP.IsLoopback() { // guard takes every loopback name with the port
+		ancestors = append(ancestors, fmt.Sprintf("http://localhost:%d", addr.Port))
+	}
+	return tunnel.New(tunnel.Options{KnownHosts: known, Logf: log.Printf, Ancestors: ancestors,
+		// A token is void after its secret, or unused after secret's TokenLife.
+		Askpass: func(t string) []string { env, _ := sec.Env(target(t)); return env },
+		SSHFor:  func(t string) []string { return secret.SSHOptions(known, target(t)) },
+	})
 }
 
 // runner is shell's runner, whose ssh hops ask the person through secret,
