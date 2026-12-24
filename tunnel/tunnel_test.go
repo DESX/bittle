@@ -77,6 +77,7 @@ func setup(t *testing.T) (*Tunnels, Tunnel, *http.Client) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ts.burst, ts.tokens = 100, 100 // the rate is TestAgentRate's
 	t.Cleanup(ts.CloseAll)
 	if ts.Command([]string{"open", "me@box", "8080", "--name", "ui"}, io.Discard) != 0 {
 		t.Fatal("open failed: ", ts.List())
@@ -560,6 +561,29 @@ func TestHandler(t *testing.T) {
 	}
 	if code, body := post("/login", string(now)); code != 200 || !strings.Contains(body, loginPath+"?code=") {
 		t.Errorf("login: %d %s", code, body)
+	}
+}
+
+// The agent's opens are a token bucket; closing and opening again counts.
+func TestAgentRate(t *testing.T) {
+	ts, _, _ := setup(t)
+	ts.burst, ts.tokens, ts.refill = 3, 3, 300*time.Millisecond
+	for i := 0; i < 3; i++ {
+		if ts.Command([]string{"open", "x@far", "10.0.0.5:2375", "--name", "f"}, io.Discard) != 0 {
+			t.Fatalf("open %d refused", i)
+		}
+		ts.Command([]string{"close", "f"}, io.Discard)
+	}
+	var out bytes.Buffer
+	if ts.Command([]string{"open", "x@far", "10.0.0.5:2375", "--name", "f"}, &out) == 0 || !strings.Contains(out.String(), "at once") {
+		t.Fatalf("a fourth open at once: %q", out.String())
+	}
+	if _, err := ts.Open("me@box", "81", "person", false); err != nil {
+		t.Fatalf("the person was limited too: %v", err)
+	}
+	time.Sleep(350 * time.Millisecond)
+	if ts.Command([]string{"open", "x@far", "10.0.0.5:2375", "--name", "f"}, io.Discard) != 0 {
+		t.Fatal("no open after the refill")
 	}
 }
 

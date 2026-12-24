@@ -88,6 +88,12 @@ type Tunnels struct {
 	retry       time.Duration // the first wait before a forward is tried again
 
 	csp string // what every answer of a tunnel carries
+
+	// The agent's opens, a token bucket: it holds at most burst, and one
+	// more comes every refill. A close and an open again count as an open.
+	burst, tokens float64
+	refill        time.Duration
+	filled        time.Time
 }
 
 const (
@@ -95,6 +101,8 @@ const (
 	maxTunnels = 32
 	maxAgent   = 8 // of them asked for by the agent, pending or not
 	maxLen     = 255
+	agentBurst = 4                // opens the agent may make at once
+	agentEvery = 15 * time.Second // and then one more each
 )
 
 var (
@@ -155,7 +163,8 @@ func New(o Options) (*Tunnels, error) {
 		return nil, err
 	}
 	ts := &Tunnels{o: o, allowed: map[string]bool{}, all: map[string]*Tunnel{}, pendingLife: 10 * time.Minute,
-		retry: time.Second, tmp: tmp, csp: csp(o.Ancestors)}
+		retry: time.Second, tmp: tmp, burst: agentBurst, tokens: agentBurst, refill: agentEvery, filled: time.Now(),
+		csp: csp(o.Ancestors)}
 	for _, a := range o.Allowed {
 		target, remote, pair := strings.Cut(strings.TrimSpace(a), " ")
 		if !validTarget(target) {
@@ -260,6 +269,8 @@ func (ts *Tunnels) Open(target, remote, name string, byAgent bool) (Tunnel, erro
 		err = fmt.Errorf("%d tunnels are open, the most there can be", maxTunnels)
 	case byAgent && agents >= maxAgent:
 		err = fmt.Errorf("the agent has %d tunnels open, the most it may; close one first", maxAgent)
+	case byAgent && !ts.take():
+		err = fmt.Errorf("the agent opens at most %.0f tunnels at once, then one every %v; try again later", ts.burst, ts.refill)
 	}
 	if err != nil {
 		ln.Close()
@@ -280,6 +291,18 @@ func (ts *Tunnels) Open(target, remote, name string, byAgent bool) (Tunnel, erro
 		time.AfterFunc(ts.pendingLife, func() { ts.expire(t) })
 	}
 	return t.view(), nil
+}
+
+// take spends one of the agent's opens, if it has one. ts.mu is held.
+func (ts *Tunnels) take() bool {
+	now := time.Now()
+	ts.tokens = min(ts.burst, ts.tokens+float64(now.Sub(ts.filled))/float64(ts.refill))
+	ts.filled = now
+	if ts.tokens < 1 {
+		return false
+	}
+	ts.tokens--
+	return true
 }
 
 // allows is true for a pair that Allowed names, or for the far end's own
