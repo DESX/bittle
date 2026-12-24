@@ -5,6 +5,9 @@
 //   PLAYWRIGHT=/path/to/node_modules/playwright-core [CHROMIUM=/path/to/chrome] \
 //   [BROWSER=chromium|firefox|webkit] node examples/tunnel/browser.mjs   # from the repository's root
 //
+// Firefox and WebKit are playwright's own patched builds, so PLAYWRIGHT must be
+// the playwright-core of the builds in ~/.cache/ms-playwright.
+//
 // It builds and runs examples/tunnel/check, an application behind guard with
 // the tunnels widget and three tunnels: a hostile page ("evil"), a far end
 // that records what it gets ("victim"), and the agent's pending request to
@@ -125,7 +128,8 @@ try {
         fr.src = src;
         document.body.append(fr);
         await wait(800);
-        try { return 'readable: ' + fr.contentDocument.title; } catch { return 'not readable'; }
+        // A blocked frame is an error page, or an empty about:blank of this origin.
+        try { return fr.contentDocument.title || 'empty'; } catch { return 'not readable'; }
       };
       const form = async (action) => {
         const fr = document.createElement('iframe');
@@ -172,7 +176,8 @@ try {
     check(r['app read'] === 'threw' && r['app no-cors'] === 'threw', m(`the app can't be read (${r['app read']}, ${r['app no-cors']})`));
     check(r['approve no-cors'] === 'threw' && st.tunnels.find((t) => t.name === 'pend').state === 'pending',
       m('no approve by fetch or form: pend is still pending'));
-    check(r['app in a frame'] === 'not readable' && r['victim in a frame'] === 'not readable', m('no frame of the app or another tunnel'));
+    check(!['app', 'victim'].includes(r['app in a frame']) && !['app', 'victim'].includes(r['victim in a frame']),
+      m(`no frame of the app or another tunnel (${r['app in a frame']}, ${r['victim in a frame']})`));
     check(r['app websocket'] !== 'open' && r['victim websocket'] !== 'open', m('no websocket to the app or another tunnel'));
     check(r['own websocket'] === 'open', m('a websocket to its own origin works'));
     check(r['victim read'] === 'threw' && r['victim no-cors'] === 'threw', m("the victim tunnel can't be fetched"));

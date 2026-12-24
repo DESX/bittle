@@ -48,7 +48,7 @@ func accept(key string) string {
 var (
 	mu   sync.Mutex
 	hits = map[string]int{} // what reached the application's own handlers
-	seen []string           // what the victim's far end got
+	seen = []string{}       // what the victim's far end got
 )
 
 // far stands in for ssh: it serves a far end on the socket.
