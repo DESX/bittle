@@ -2,6 +2,7 @@
 //
 //	bittle serve [-data FILE] [-addr HOST:PORT] [-token T]   the page and its API
 //	bittle [-data FILE] list|start|send|show|follow|stop|link ...  the command line, a client of serve
+//	bittle term [flags]   the terminal harness (package term), for trying models
 //	bittle askpass   what ssh runs to ask the person (secret's helper)
 //
 // -data is the record; the token file is next to it, FILE.token.
@@ -23,6 +24,7 @@ import (
 const usage = `usage:
   bittle serve [-data FILE] [-addr HOST:PORT] [-token T]   serve the page; prints a login link
   bittle [-data FILE] COMMAND ...                           talk to a running serve
+  bittle term [-url U -model M ...]                         the terminal harness, for trying models
   bittle askpass                                            secret's helper: ssh runs it, not a person
 `
 
@@ -44,7 +46,8 @@ func run(args []string) int {
 	switch cmd := args[0]; {
 	case cmd == "serve":
 		return serve(args[1:])
-	// "term" goes here: the terminal harness.
+	case cmd == "term":
+		return termMain(args[1:], os.Stdin, os.Stdout, os.Stderr)
 	case cmd == "askpass":
 		// secret.Main has returned, so ssh did not start this.
 		fmt.Fprintln(os.Stderr, "bittle askpass: ssh runs this to ask the person through bittle serve's page; it does nothing on its own")

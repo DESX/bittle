@@ -1,6 +1,6 @@
 # Bittle
 
-Bittle is a small kernel for agent harnesses: one step function that decides, for one session, what runs next. Around it, this repository has two hosts of the kernel: a minimal terminal harness, and a larger engine with a web interface, which other programs embed.
+Bittle is a small kernel for agent harnesses: one step function that decides, for one session, what runs next. Around it, this repository has its one host, `host`, with modules and applications on it, among them `bittle term`, a minimal terminal harness; and an older engine with a web interface, which other programs embed until the modules replace it.
 
 The model has no tools to pick from. Every reply is run as one bash program, and the model gets its output.
 
@@ -10,31 +10,22 @@ You need Linux, bash and Go 1.22 or newer.
 
     git clone https://github.com/DESX/bittle
     cd bittle
-    go build ./cmd/bittle-min
+    go build ./cmd/bittle
 
 ## Quick start
 
-This needs no model and no key. The fake model answers with the script you give it:
+`bittle term` is the minimal terminal harness. It needs a model behind an OpenAI-compatible API, such as a local server:
 
-    ./bittle-min -fake
+    ./bittle term -url http://127.0.0.1:11434/v1 -model NAME -reasoning none   # none: no minutes of thinking first
+    ./bittle term -url https://openrouter.ai/api/v1 -model NAME -key-env OPENROUTER_API_KEY
 
-Type these two lines, the second while the first is still running:
+A key comes from a variable (`-key-env`) or a file (`-key-file`), never from the command line. Each line you type goes to the current session as a message; you see the reply as it streams, the program's output, the agent's messages and the session's state. `:new NAME`, `:ls`, `:go N`, `:stop` and `:quit` are the commands, `:help` lists them, and `bittle term -h` lists the flags. Ctrl-C leaves, as does the end of the input once every session is idle, so `echo TASK | ./bittle term` works in a pipe.
 
-    <bash>echo working; sleep 8; echo done; bittle-done</bash>
-    are you there?
-
-The first starts a program of 8 seconds. After 5 seconds, the grace period, the model gets a short look at it because you wrote something, and answers `fake: are you there?`. The program goes on and prints `done`. Leave with `/quit`.
-
-With a real model, give the name of one your server has:
-
-    ./bittle-min -base-url http://127.0.0.1:11434/v1 -model NAME    # a local server with an OpenAI-compatible API
-    ./bittle-min -model NAME                                        # OpenRouter; set OPENROUTER_API_KEY first
-
-A program is killed if its output passes 100 GB or the disk has less than 10 GB free (`-max-output`, `-min-free`).
+A program is killed if its output passes 100 GB or the disk has less than 10 GB free.
 
 **The programs run as you, with your rights, without asking.** Use a container or an account of its own for a model you don't trust.
 
-Several sessions can run at once: `/new`, `/sessions`, `/switch`. `/help` lists all commands, `-h` all flags. Ctrl-C stops what runs, a second one leaves. Everything is kept in `.bittle/` in the working directory, and the next start goes on from there.
+Everything is kept in `.bittle/term.trak` (`-file`), and the next start goes on from there.
 
 ## The kernel
 
@@ -76,9 +67,9 @@ On Linux:
 * the minimal harness with six models from 1.5B to 35B, in short conversations. From 4B up they mostly wrote runnable bash and handled watchdog turns, but all of them, also at 30B, often stopped before a task of several steps was finished. Only qwen3.5 35B-A3B finished such tasks alone, two of six. The smallest mostly wrote prose;
 * the engine: 13 of its 14 scenarios and a new one, with the fake backend, also on the kernel and with the race detector; its widgets in a headless Chromium.
 
-Not run: OpenRouter with a real key, models larger than 35B, long real sessions, compaction by a real model, macOS, the engine over a real SSH connection or on Windows. The minimal harness does not support Windows.
+Not run: OpenRouter with a real key, models larger than 35B, long real sessions, compaction by a real model, macOS, the engine over a real SSH connection or on Windows. The minimal harness did not support Windows.
 
-`go test ./kernel` repeats the first two in about 10 seconds. Details are in [docs/STATUS.md](docs/STATUS.md) for the kernel and the minimal harness, and in [docs/STATUS-engine.md](docs/STATUS-engine.md) for the older engine.
+`go test ./kernel` repeats the first in a few seconds; the minimal harness's tests are the host's now (`go test ./host ./term`). Details are in [docs/STATUS.md](docs/STATUS.md) for the kernel and the minimal harness, and in [docs/STATUS-engine.md](docs/STATUS-engine.md) for the older engine.
 
 ## Licence
 

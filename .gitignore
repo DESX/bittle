@@ -1,7 +1,6 @@
 /bin/
 /bittle
 /bittle.exe
-/bittle-min
 *.trak
 *.trak.addr
 .bittle/
