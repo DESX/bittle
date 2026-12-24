@@ -5,3 +5,4 @@
 *.trak
 *.trak.addr
 .bittle/
+/.claude/worktrees/
