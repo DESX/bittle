@@ -57,7 +57,7 @@ const promptWatchdog = `[automated] Your script has been running for {{ran}}; it
 Check on it. Reply with a short script: it runs beside the first one and is killed after {{check}}. If the first script is stuck, end it with: {{cmd}} kill
 If all is well, only look; you will be asked again later. Its full result comes when it ends.`
 
-const promptMessageWhileBusy = `[automated] A message came while your script is running (for {{ran}} so far, {{bytes}} bytes written to {{file}}). Answer it with a short script: it runs beside the first one and is killed after {{check}}. Use {{cmd}} chat to reply, and {{cmd}} kill to end the first script if the message calls for it.`
+const promptMessageWhileBusy = `[automated] A message came while your script is running (for {{ran}} so far, {{bytes}} bytes written to {{file}}). Answer it with a short script: it runs beside the first one and is killed after {{check}}. Use {{cmd}} chat to reply. Leave the first script running; end it with {{cmd}} kill only if the message asks you to stop it.`
 
 const promptTimeout = `[automated] Your check script was killed: it ran longer than {{check}}. Its output until then is above. Reply with a shorter check. The main script is still running, for {{ran}} now.`
 

@@ -208,7 +208,7 @@ func (s *session) think(ctx context.Context, t *turn) (*reply, error) {
 		v["limit"] = rep.Limit
 	}
 	var ok bool
-	if r.level, r.summary, ok = parseStart(r.script, s.e.cfg.Prefix); !ok {
+	if r.level, r.summary, ok = startOf(r.script, s.e.cfg.Prefix, t.kind); !ok {
 		v["check"] = "no_start"
 		r.problem = refusal("no_start", "", s.e.cfg.Prefix)
 	} else {
@@ -256,6 +256,15 @@ func unfence(text string) string {
 		text = m[1]
 	}
 	return strings.ReplaceAll(text, "\r\n", "\n")
+}
+
+// startOf is parseStart, except that a check script needs no start call: its
+// limit is the check limit whatever level it names.
+func startOf(script, cmd, kind string) (level int, summary string, ok bool) {
+	if level, summary, ok = parseStart(script, cmd); ok || (kind != "watchdog" && kind != "timeout") {
+		return level, summary, ok
+	}
+	return 1, "check", true
 }
 
 // parseStart reads the start call, which must be the first command. A reply

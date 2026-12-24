@@ -192,7 +192,7 @@ In a terminal: `sophie <command>` (through `cli.Main`), sent to the running engi
 
 | Command | Does |
 |---|---|
-| `start LEVEL SUMMARY` | Must be the first command of every script, except one that is only a `done` or `blocked` call (then level 1). LEVEL 1 to 4 picks the watchdog limit |
+| `start LEVEL SUMMARY` | Must be the first command of every script, except one that is only a `done` or `blocked` call (then level 1), and a check script in a watchdog or timeout turn. LEVEL 1 to 4 picks the watchdog limit |
 | `chat TEXT` | A line in the chat window |
 | `done TEXT`, `blocked TEXT` | Ends the run when the script ends |
 | `kill` | From a check script: kills the main script |
@@ -374,3 +374,4 @@ st := m.State(); m.Restore(st)        // to keep it and take it up again after a
 * For Sophie's NEEDS.md items 2 to 4 (2026-12-24): the http kind's option `silence` (seconds without a piece of the answer before it is given up, default 120); the backend state `failing`; a script that is only `done` or `blocked` needs no start call.
 * `kernel.Machine`, `kernel.Driver`, `kernel.Settings`, `kernel.State`: the kernel for other packages (2026-12-24).
 * The engine's loop on the kernel; the colour of the backend state `failing` (2026-12-24). No change to this interface.
+* A check script needs no start call; the prompt for a message to a busy session says to leave the script running unless the message asks to stop it (Sophie's NEEDS.md item 1, 2026-12-24).

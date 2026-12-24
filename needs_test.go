@@ -62,3 +62,16 @@ func TestBackendFailing(t *testing.T) {
 		}
 	}
 }
+
+// A check script needs no start call; a main script still does.
+func TestCheckNeedsNoStart(t *testing.T) {
+	script := "sophie chat \"42\""
+	for kind, want := range map[string]bool{"watchdog": true, "timeout": true, "user": false, "auto": false} {
+		if _, _, ok := startOf(script, "sophie", kind); ok != want {
+			t.Errorf("%s: %v", kind, ok)
+		}
+	}
+	if level, summary, ok := startOf("sophie start 3 \"look\"\nls", "sophie", "watchdog"); !ok || level != 3 || summary != "look" {
+		t.Error(level, summary, ok)
+	}
+}
