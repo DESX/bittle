@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -15,7 +17,14 @@ import (
 	"time"
 
 	"github.com/desx/bittle/host"
+	"github.com/desx/bittle/secret"
 )
+
+// The test binary is its own askpass program, as an application is.
+func TestMain(m *testing.M) {
+	secret.Main()
+	os.Exit(m.Run())
+}
 
 // open makes a local runner in a fresh working directory.
 func open(t *testing.T, o Options, cfg host.RunnerConfig) host.Runner {
@@ -170,23 +179,94 @@ func TestCrash(t *testing.T) {
 }
 
 func TestCommand(t *testing.T) {
-	hops := []Hop{{Kind: "ssh", Target: "me@one"}, {Kind: "ssh", Target: "me@two", Port: "2222"}}
-	argv := command(hops, Programs{SSH: "myssh"}, []string{"-o", "StrictHostKeyChecking=ask"})
-	if argv[0] != "myssh" || !slices.Contains(argv, "StrictHostKeyChecking=ask") || slices.Contains(argv, "BatchMode=yes") {
-		t.Fatalf("first hop: %q", argv)
+	hops := []Hop{{Kind: "ssh", Target: "me@one"}, {Kind: "ssh", Target: "me@fe80::1%eth0", Port: "2222"},
+		{Kind: "ssh", Target: "me@three"}, {Kind: "docker", Target: "dev"}, {Kind: "ssh", Target: "me@four"}}
+	opts := func(n int) []string {
+		return []string{"-o", fmt.Sprintf("HostKeyAlias=alias%d", n), "-o", "StrictHostKeyChecking=ask"}
 	}
-	inner := argv[len(argv)-1]
-	if strings.Contains(inner, "StrictHostKeyChecking") || !strings.Contains(inner, "BatchMode=yes") || !strings.Contains(inner, "'2222'") {
-		t.Fatalf("second hop: %q", inner)
+	fake := writeScript(t, `printf '%s\n' "$BITTLE_SSH_HOP" "$@"`)
+	argv := command(hops, Programs{SSH: fake}, opts)
+	if argv[0] != fake || !slices.Contains(argv, "HostKeyAlias=alias3") || argv[len(argv)-2] != "me@three" {
+		t.Fatalf("hop 3: %q", argv)
 	}
-	askpass := func() []string { return []string{"SSH_ASKPASS=/x"} }
-	if env := environ(Options{Hops: hops, SSHEnv: askpass}); !slices.Contains(env, "SSH_ASKPASS=/x") {
-		t.Fatalf("ssh env %q", env)
+	// The hop past the container runs over there, and can't ask.
+	if inner := argv[len(argv)-1]; !strings.Contains(inner, "'docker' 'exec' '-i' 'dev' 'ssh'") ||
+		!strings.Contains(inner, "BatchMode=yes") || strings.Contains(inner, "alias") {
+		t.Fatalf("hop 5: %q", inner)
+	}
+	// What ssh takes of hop 3's command line: the ProxyCommand wins over a
+	// config's ProxyJump.
+	cfg := filepath.Join(t.TempDir(), "config")
+	os.WriteFile(cfg, []byte("Host *\n  ProxyJump evil\n  StrictHostKeyChecking no\n"), 0o600)
+	g, err := exec.Command("ssh", append([]string{"-G", "-F", cfg}, argv[1:len(argv)-1]...)...).Output()
+	if err != nil {
+		t.Skip("no ssh: ", err)
+	}
+	pc := ""
+	for _, line := range strings.Split(string(g), "\n") {
+		if v, ok := strings.CutPrefix(line, "proxycommand "); ok {
+			pc = v
+		}
+		if strings.HasPrefix(line, "proxyjump ") || line == "stricthostkeychecking false" {
+			t.Fatalf("the config won: %s", line)
+		}
+	}
+	// Run each ProxyCommand as ssh would, with the fake ssh: it prints the
+	// hop's number and its arguments.
+	for _, want := range []struct{ host, port, hop, alias, target string }{
+		{"three", "22", "2", "alias2", "me@fe80::1%eth0"}, {"fe80::1%eth0", "2222", "1", "alias1", "me@one"},
+	} {
+		out, err := exec.Command("/bin/sh", "-c", "exec "+expand(pc, want.host, want.port)).Output()
+		if err != nil {
+			t.Fatalf("%q: %v", pc, err)
+		}
+		args := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+		if args[0] != want.hop || !slices.Contains(args, "HostKeyAlias="+want.alias) || args[len(args)-1] != want.target ||
+			!slices.Contains(args, "["+want.host+"]:"+want.port) {
+			t.Fatalf("hop %s: %q", want.hop, args)
+		}
+		pc = ""
+		for _, a := range args {
+			if v, ok := strings.CutPrefix(a, "ProxyCommand="); ok {
+				pc = v
+			}
+		}
+		if (pc == "") != (want.hop == "1") {
+			t.Fatalf("hop %s's ProxyCommand: %q", want.hop, args)
+		}
+	}
+	askpass := func(hop, of int) []string { return []string{fmt.Sprintf("SSH_ASKPASS_%d_OF_%d=/x", hop, of)} }
+	env := environ(Options{Hops: hops, SSHEnv: askpass})
+	for _, kv := range []string{"SSH_ASKPASS_1_OF_3=/x", "SSH_ASKPASS_3_OF_3=/x", "BITTLE_SSH_HOP=3"} {
+		if !slices.Contains(env, kv) {
+			t.Fatalf("ssh env %q", env)
+		}
 	}
 	docker := []Hop{{Kind: "docker", Target: "dev"}, hops[0]}
-	if env := environ(Options{Hops: docker, SSHEnv: askpass}); slices.Contains(env, "SSH_ASKPASS=/x") {
+	if env := environ(Options{Hops: docker, SSHEnv: askpass}); len(env) != len(environ(Options{})) {
 		t.Fatalf("docker env %q", env)
 	}
+}
+
+// expand does what ssh does to a ProxyCommand's % tokens.
+func expand(s, host, port string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] != '%' || i+1 == len(s) {
+			b.WriteByte(s[i])
+			continue
+		}
+		i++
+		switch s[i] {
+		case 'h':
+			b.WriteString(host)
+		case 'p':
+			b.WriteString(port)
+		default:
+			b.WriteByte(s[i])
+		}
+	}
+	return b.String()
 }
 
 // TestThroughput streams 20 MB through one answer.
@@ -338,49 +418,60 @@ func TestBusyCommand(t *testing.T) {
 	}
 }
 
-// TestSSH runs a program and a command through a user-level sshd on
-// loopback. Skipped where sshd is missing or can't run without root.
-func TestSSH(t *testing.T) {
-	const sshd = "/usr/sbin/sshd"
-	if _, err := os.Stat(sshd); err != nil {
+// sshd starts a user-level sshd on a loopback port, with a fresh host key
+// and the test's user key. Skipped where sshd is missing or can't run
+// without root.
+func sshd(t *testing.T, dir, name string) (port int) {
+	const bin = "/usr/sbin/sshd"
+	if _, err := os.Stat(bin); err != nil {
 		t.Skip("no sshd")
 	}
-	dir := t.TempDir()
-	for _, k := range []string{"host", "user"} {
+	keygen := func(k string) {
+		if _, err := os.Stat(filepath.Join(dir, k)); err == nil {
+			return
+		}
 		if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", filepath.Join(dir, k)).CombinedOutput(); err != nil {
 			t.Skip("no ssh-keygen: ", string(out))
 		}
 	}
+	keygen("user")
+	keygen(name)
 	pub, _ := os.ReadFile(filepath.Join(dir, "user.pub"))
 	os.WriteFile(filepath.Join(dir, "authorized_keys"), pub, 0o600)
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	port := fmt.Sprint(l.Addr().(*net.TCPAddr).Port)
+	port = l.Addr().(*net.TCPAddr).Port
 	l.Close()
-	conf := filepath.Join(dir, "sshd_config")
-	os.WriteFile(conf, []byte(fmt.Sprintf("Port %s\nListenAddress 127.0.0.1\nHostKey %s/host\nAuthorizedKeysFile %s/authorized_keys\n"+
-		"StrictModes no\nUsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nPidFile none\n", port, dir, dir)), 0o600)
-	server := exec.Command(sshd, "-D", "-f", conf, "-E", filepath.Join(dir, "sshd.log"))
+	conf := filepath.Join(dir, name+".conf")
+	log := filepath.Join(dir, name+".log")
+	os.WriteFile(conf, []byte(fmt.Sprintf("Port %d\nListenAddress 127.0.0.1\nHostKey %s/%s\nAuthorizedKeysFile %s/authorized_keys\n"+
+		"StrictModes no\nUsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nPidFile none\n", port, dir, name, dir)), 0o600)
+	server := exec.Command(bin, "-D", "-f", conf, "-E", log)
 	if err := server.Start(); err != nil {
 		t.Skip("sshd: ", err)
 	}
-	defer func() { server.Process.Kill(); server.Wait() }()
-	up := false
-	for i := 0; i < 100 && !up; i++ {
-		if c, err := net.Dial("tcp", "127.0.0.1:"+port); err == nil {
+	t.Cleanup(func() { server.Process.Kill(); server.Wait() })
+	for i := 0; i < 100; i++ {
+		if c, err := net.Dial("tcp", fmt.Sprint("127.0.0.1:", port)); err == nil {
 			c.Close()
-			up = true
+			return port
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if !up {
-		log, _ := os.ReadFile(filepath.Join(dir, "sshd.log"))
-		t.Skip("sshd did not start without root: ", string(log))
-	}
+	b, _ := os.ReadFile(log)
+	t.Skip("sshd did not start without root: ", string(b))
+	return 0
+}
+
+// TestSSH runs a program and a command through a user-level sshd on
+// loopback.
+func TestSSH(t *testing.T) {
+	dir := t.TempDir()
+	port := sshd(t, dir, "host")
 	me, _ := user.Current()
-	hops, err := ParseContext("ssh:" + me.Username + "@127.0.0.1:" + port)
+	hops, err := ParseContext(fmt.Sprintf("ssh:%s@127.0.0.1:%d", me.Username, port))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -388,12 +479,125 @@ func TestSSH(t *testing.T) {
 		fmt.Fprintf(out, "answer to %d %s\n", n, strings.Join(args, " "))
 		return 5
 	}
-	r := open(t, Options{Hops: hops, Workdir: t.TempDir(), SSHOptions: []string{"-F", "/dev/null", "-i", filepath.Join(dir, "user"),
-		"-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "StrictHostKeyChecking=no",
-		"-o", "UserKnownHostsFile=" + filepath.Join(dir, "known_hosts")}}, host.RunnerConfig{Commands: commands})
+	opts := func(int) []string {
+		return []string{"-F", "/dev/null", "-i", filepath.Join(dir, "user"), "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
+			"-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=" + filepath.Join(dir, "known_hosts")}
+	}
+	r := open(t, Options{Hops: hops, Workdir: t.TempDir(), SSHOptions: opts}, host.RunnerConfig{Commands: commands})
 	res := wait(t, r, 3, `echo far; bittle ping a b; echo "code $?"`)
 	if res.Head != "far\nanswer to 3 ping a b\ncode 5\n" {
-		log, _ := os.ReadFile(filepath.Join(dir, "sshd.log"))
+		log, _ := os.ReadFile(filepath.Join(dir, "host.log"))
 		t.Fatalf("output %q; sshd: %s", res.Head, log)
+	}
+}
+
+// TestSSHChain: two ssh hops through two user-level sshds on loopback, with
+// secret's askpass and options for each, and a user config that would trust
+// any host key silently. Each hop's unknown key is asked about under its own
+// target, so each ssh ran with the pinned options; a token in another hop's
+// place is refused.
+func TestSSHChain(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the peer check is Linux's")
+	}
+	dir := t.TempDir()
+	ports := []int{sshd(t, dir, "host1"), sshd(t, dir, "host2")}
+	me, _ := user.Current()
+	hops, err := ParseContext(fmt.Sprintf("ssh:%s@127.0.0.1:%d > ssh:%s@127.0.0.1:%d", me.Username, ports[0], me.Username, ports[1]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var logs strings.Builder
+	srv, err := secret.New(secret.Options{Dir: dir, Timeout: 20 * time.Second, Logf: func(f string, a ...any) {
+		mu.Lock()
+		fmt.Fprintf(&logs, f+"\n", a...)
+		mu.Unlock()
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	known := filepath.Join(dir, "known_hosts")
+	cfg := filepath.Join(dir, "config")
+	os.WriteFile(cfg, []byte("Host *\n  StrictHostKeyChecking no\n  UserKnownHostsFile /dev/null\n  BatchMode yes\n"), 0o600)
+	target := func(n int) secret.Target {
+		return secret.Target{User: me.Username, Host: "127.0.0.1", Port: ports[n-1], Hop: n, Hops: 2, Purpose: "a test"}
+	}
+	opts := func(n int) []string {
+		return append(secret.SSHOptions(known, target(n)), "-F", cfg, "-i", filepath.Join(dir, "user"),
+			"-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "ConnectTimeout=5")
+	}
+	// The person accepts every host key, and notes whose it was.
+	var asked []secret.Target
+	stop := make(chan struct{})
+	person := make(chan struct{})
+	go func() {
+		defer close(person)
+		h := srv.Handler()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(20 * time.Millisecond):
+			}
+			for _, q := range srv.Pending() {
+				mu.Lock()
+				asked = append(asked, q.Target)
+				mu.Unlock()
+				req := httptest.NewRequest("POST", "/accept?id="+q.ID, nil)
+				req.Header.Set("X-Bittle", "1")
+				h.ServeHTTP(httptest.NewRecorder(), req)
+			}
+		}
+	}()
+	defer func() { close(stop); <-person }()
+	commands := func(n int, args []string, stdin io.Reader, out io.Writer) int { return 0 }
+
+	// Hop 1's token where hop 2's should be: hop 2's ssh can't ask.
+	one := ""
+	swapped := func(hop, of int) []string {
+		env, _ := srv.Env(target(hop))
+		for i, kv := range env {
+			if v, ok := strings.CutPrefix(kv, "BITTLE_ASKPASS_TOKEN="); ok {
+				one = v
+			} else if strings.HasPrefix(kv, "BITTLE_ASKPASS_TOKEN_2=") {
+				env[i] = "BITTLE_ASKPASS_TOKEN_2=" + one
+			}
+		}
+		return env
+	}
+	r := open(t, Options{Hops: hops, SSHOptions: opts, SSHEnv: swapped}, host.RunnerConfig{Commands: commands})
+	if _, err := r.Run(1, "true", nil); err == nil {
+		t.Fatal("hop 2 got in with hop 1's token")
+	}
+	mu.Lock()
+	if len(asked) != 1 || asked[0] != target(1) || !strings.Contains(logs.String(), "with the token of the one 2 deep (hop 1)") {
+		t.Fatalf("asked %+v; logs: %s", asked, logs.String())
+	}
+	asked = nil
+	mu.Unlock()
+	os.Remove(known)
+
+	// Each hop its own token.
+	own := func(hop, of int) []string {
+		env, _ := srv.Env(target(hop))
+		return env
+	}
+	r = open(t, Options{Hops: hops, SSHOptions: opts, SSHEnv: own}, host.RunnerConfig{Commands: commands})
+	res := wait(t, r, 2, `echo "far $SSH_CONNECTION"`)
+	if !strings.HasPrefix(res.Head, "far 127.0.0.1 ") || !strings.HasSuffix(strings.TrimSpace(res.Head), fmt.Sprint(" ", ports[1])) {
+		t.Fatalf("output %q; logs: %s", res.Head, logs.String())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(asked) != 2 || asked[0] != target(1) || asked[1] != target(2) {
+		t.Fatalf("asked %+v", asked)
+	}
+	b, _ := os.ReadFile(known)
+	for _, p := range ports {
+		if !strings.Contains(string(b), fmt.Sprintf("[127.0.0.1]:%d ", p)) {
+			t.Fatalf("known hosts: %s", b)
+		}
 	}
 }

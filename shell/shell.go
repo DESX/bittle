@@ -33,11 +33,17 @@ type Options struct {
 	Folder   string // the session's folder below it, with forward slashes
 	// Env is all the environment that programs get, besides the basic
 	// variables of the far end and the runner's own BITTLE_*.
-	Env        []string
-	SSHEnv     func() []string // for the first ssh hop: its askpass
-	SSHOptions []string        // for the first ssh hop, such as its known hosts
-	MaxOutput  int64           // a program is killed past this; default 100 GB
-	MinFree    int64           // or when the disk has less free; default 10 GB
+	Env []string
+	// The ssh hops at the start of a chain each run here, as their own ssh
+	// (see command). SSHEnv(n, of) gives hop n of those of what its ssh
+	// needs, such as its askpass; every hop's goes into the outermost ssh's
+	// environment, so names must not clash (secret.Env's don't). Hop n's ssh
+	// also gets BITTLE_SSH_HOP=n. SSHOptions(n) are hop n's options, such as
+	// its known hosts.
+	SSHEnv     func(hop, of int) []string
+	SSHOptions func(hop int) []string
+	MaxOutput  int64 // a program is killed past this; default 100 GB
+	MinFree    int64 // or when the disk has less free; default 10 GB
 }
 
 const (
@@ -171,13 +177,14 @@ func environ(o Options) []string {
 			env = append(env, kv)
 		}
 	}
-	if len(o.Hops) > 0 && o.Hops[0].Kind == "ssh" {
+	if n := LocalSSH(o.Hops); n > 0 {
 		if v, ok := os.LookupEnv("SSH_AUTH_SOCK"); ok {
 			env = append(env, "SSH_AUTH_SOCK="+v)
 		}
-		if o.SSHEnv != nil {
-			env = append(env, o.SSHEnv()...)
+		for hop := 1; hop <= n && o.SSHEnv != nil; hop++ {
+			env = append(env, o.SSHEnv(hop, n)...)
 		}
+		env = append(env, fmt.Sprintf("%s=%d", hopEnv, n))
 	}
 	return env
 }

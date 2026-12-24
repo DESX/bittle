@@ -77,32 +77,31 @@ func localBash(p Programs) string {
 // byte and becomes it, with the rest of stdin left for the runner's commands.
 const boot = `IFS= read -r -d "" s; eval "$s"`
 
-// command builds the argument list that reaches a bash through the hops. The
-// first hop alone gets sshOpts: only it can ask a person anything.
-func command(hops []Hop, p Programs, sshOpts []string) []string {
+// command builds the argument list that reaches a bash through the hops.
+// The ssh hops at the start each run here, as their own ssh with their own
+// options: hop n+1's reaches its host through a ProxyCommand that is hop n's
+// ssh, with -W. So each hop checks its host key as the application says and
+// can ask through its own askpass, which ssh does not give a ProxyJump hop.
+// A hop after a container or WSL runs over there, and can't ask.
+func command(hops []Hop, p Programs, sshOpts func(int) []string) []string {
 	argv := []string{"bash", "-c", boot}
 	if len(hops) == 0 {
 		argv[0] = localBash(p)
 		return argv
 	}
-	for i := len(hops) - 1; i >= 0; i-- {
+	local := LocalSSH(hops)
+	for i := len(hops) - 1; i >= local; i-- {
 		h := hops[i]
-		first := i == 0
 		name := func(own, plain string) string {
-			if first && own != "" {
+			if i == 0 && own != "" {
 				return own
 			}
 			return plain
 		}
 		switch h.Kind {
 		case "ssh":
-			a := []string{name(p.SSH, "ssh"), "-T", "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=15"}
-			if first {
-				a = append(a, sshOpts...)
-			} else {
-				// Nobody can answer a question asked over there.
-				a = append(a, "-o", "BatchMode=yes")
-			}
+			// Nobody can answer a question asked over there.
+			a := []string{"ssh", "-T", "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=15", "-o", "BatchMode=yes"}
 			if h.Port != "" {
 				a = append(a, "-p", h.Port)
 			}
@@ -113,7 +112,53 @@ func command(hops []Hop, p Programs, sshOpts []string) []string {
 			argv = append([]string{name(p.WSL, "wsl.exe"), "-d", h.Target, "--exec"}, argv...)
 		}
 	}
+	if local > 0 {
+		argv = append(sshArgs(local, hops, p, sshOpts), "--", hops[local-1].Target, quoteAll(argv))
+	}
 	return argv
+}
+
+// hopEnv tells each ssh of a chain its hop (secret.HopEnv).
+const hopEnv = "BITTLE_SSH_HOP"
+
+// LocalSSH counts the ssh hops at the start of a chain: those that run here.
+func LocalSSH(hops []Hop) int {
+	n := 0
+	for n < len(hops) && hops[n].Kind == "ssh" {
+		n++
+	}
+	return n
+}
+
+// sshArgs is hop n's ssh (1 is the first) up to its target: its options and,
+// past the first, the ProxyCommand that reaches it through the hops before.
+func sshArgs(n int, hops []Hop, p Programs, opts func(int) []string) []string {
+	a := []string{cmp.Or(p.SSH, "ssh"), "-T", "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=15"}
+	if opts != nil {
+		a = append(a, opts(n)...)
+	}
+	if n > 1 {
+		a = append(a, "-o", "ProxyCommand="+proxy(n-1, hops, p, opts))
+	}
+	if h := hops[n-1]; h.Port != "" {
+		a = append(a, "-p", h.Port)
+	}
+	return a
+}
+
+// proxy is the ProxyCommand through hop n: its ssh, forwarding to the host
+// and port of the ssh that runs it. That ssh expands % in it, then hands it
+// to /bin/sh with exec in front: every word is quoted and its % doubled,
+// but for -W's own '[%h]:%p', which is what ssh's ProxyJump writes. env
+// gives the hop its number without a shell between the ssh processes.
+func proxy(n int, hops []Hop, p Programs, opts func(int) []string) string {
+	words := append([]string{"env", fmt.Sprintf("%s=%d", hopEnv, n)}, sshArgs(n, hops, p, opts)...)
+	var b strings.Builder
+	for _, w := range words {
+		b.WriteString(strings.ReplaceAll(Quote(w), "%", "%%") + " ")
+	}
+	b.WriteString("-W '[%h]:%p' -- " + strings.ReplaceAll(Quote(hops[n-1].Target), "%", "%%"))
+	return b.String()
 }
 
 // quoteAll joins arguments for the remote shell that ssh hands them to.
