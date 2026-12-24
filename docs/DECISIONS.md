@@ -44,6 +44,20 @@ Where the plan was silent, the simplest thing that fits. Each can be changed.
 * Credentials are in the engine's memory only. `key_env` names an environment variable instead.
 * The fake backend is an ordinary kind with a pretend login. A message replaces whatever loop was under way. Broken replies come before anything else that was asked for.
 
+## backend (the host-facing models)
+
+* `HTTP` speaks OpenAI-style chat completions and asks for a stream of server-sent events; a whole JSON answer is read too. `host.Request.System` goes first as a `system` message, `MaxTokens` as `max_tokens`, and `stream_options.include_usage` asks for the usage. `Tokens` is `total_tokens`, or prompt plus completion tokens when there is no total.
+* The silence limit (120 s by default) counts from the request, and starts again with every byte that arrives, keep-alive comments included. An endpoint that sends only keep-alives is therefore not given up; the host's own fallback covers that.
+* A cancel ends the request through net/http's context, which closes the connection: Chat returns within milliseconds. A dead connection ends at the silence limit.
+* A reply that is not whole is an error, never a reply: one cut at the length limit, one that ends without `[DONE]` or a finish reason, an empty one, an unreadable piece, an error inside the stream. Half a program can be valid bash.
+* The reply size limit (4 MiB by default) bounds memory: the text, one line of the stream, and a whole JSON answer are each cut there, and the connection is left.
+* Logins come from outside: `Headers`, a func asked before every request, which the `connections` module fills. A key can instead be named by an environment variable or a file, read again at each request; the key itself is never an option. A failing `Headers`, an empty variable or an unreadable file is a `LoginError` before any request.
+* 401 and 403 are a `LoginError`, 429 a `QuotaError` with `Retry-After`, anything else not 200 an error naming the status and the body's error message, at most 500 characters. Every value of every header sent, and each word of it, is taken out of any error text, since an endpoint may echo them.
+* Redirects are not followed: they would carry the login's headers to wherever they point. A `Client` option can change that.
+* `Fake` takes its steps in order, one per request, whatever the request's kind; `More` answers when they are used up, and without it the fake waits for ctx, like a model that never answers. A deaf step ignores ctx, and its stall ends only with `Close`, so tests leave nothing running.
+* host's tests that use `Fake` must be in package `host_test`: backend imports host, so an internal test of host can't import backend.
+* The old engine's kinds stay in `engine*.go` until the engine goes. Its `http` kind runs on `HTTP`, made for each request. The replay kind went: nothing used it.
+
 ## Widgets
 
 * Light DOM, so the page's fonts and buttons apply. The widgets' own class names begin with `b-`.
