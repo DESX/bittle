@@ -193,6 +193,7 @@ Where the plan was silent, the simplest thing that fits. Each can be changed.
 * Open reads only what resume needs: the last kernel state and event, the replies back to the last notes and the prompts they answer, what came after the last prompt (`List.After`), and the programs back to the last job before the last prompt. A watchdog program never runs across a prompt, since the kernel asks the model only while none runs. On 10 sessions of 2,000 turns Open takes 14 ms, against 820 ms to read every item.
 * A `Spec` without a `Model` or a `Runner` is refused, at start and at load.
 * With `Limits.Same` at 3 or less the stop comes first; the warning is for the third program only when the stop is later.
+* The system prompt says nothing about how the user sees the work: its example is `ls | wc -l`, not an `echo` to the user. The host knows a person only as the source of messages, and a messaging module's fragment is then the one rule; with the old `echo` example a 4B model answered with `echo` despite messaging's fragment. What the earlier tuning learned stays: the watchdog example, and the short text on ending a task (minimal harness, above).
 
 ## web
 

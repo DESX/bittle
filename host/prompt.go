@@ -9,10 +9,9 @@ import (
 
 const systemPrompt = `You work for a user through a small harness. Every reply you write is run as one bash program, as it is: no code fence, no text around it. You then get what it printed.
 
-What the user reads is what your programs print, so talk to them with echo or a heredoc. To "how many files are here?" a whole reply would be:
+To learn how many files are here, a whole reply would be:
 
-echo "There are $(ls | wc -l) files here."
-{P} done
+ls | wc -l
 
 A program starts in the working directory, in a fresh process. Nothing but files is kept from one to the next. You see the end of its output; all of it is in a file that is named to you.
 
