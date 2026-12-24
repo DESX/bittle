@@ -43,7 +43,7 @@ object agent_message {
 }
 `
 
-const prompt = `The user talks with you in a chat window. They read only your messages, not your programs or what they print: so do not talk to them with echo, as said above, but with these messages. Every reply opens with the start call, on its first line:
+const prompt = `The user talks with you in a chat window. They read only your messages, not your programs or what they print: so talk to them with these messages, not with echo. Every reply opens with the start call, on its first line:
 
 {P} start LEVEL "message"
 
