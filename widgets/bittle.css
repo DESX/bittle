@@ -65,7 +65,7 @@
 [data-state="waiting to retry"], [data-state=stopping] { --state: var(--bittle-approval); }
 :is([data-state=trouble], [data-state=timeout], [data-state=killed], [data-state=lost], [data-state=blocked], [data-state=refused],
   [data-state=rejected], [data-state=broken], [data-state=expired], [data-state=failing]) { --state: var(--bittle-trouble); }
-:is([data-state=login], [data-state=quota], [data-state=stopped]) { --state: var(--bittle-approval); }
+:is([data-state=login], [data-state="needs login"], [data-state=quota], [data-state=stopped]) { --state: var(--bittle-approval); }
 
 /* Tables. A row is var(--bittle-row) high, whatever it holds. */
 bittle-table { display: flex; flex-direction: column; min-height: 0; height: 100%; position: relative;
@@ -120,3 +120,21 @@ bittle-status { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 
   font: var(--bittle-mono); color: var(--bittle-dim); }
 .bittle-status .b-doing:empty { display: none; }
 .bittle-status .bittle-error { flex-basis: 100%; padding: 0; }
+
+/* The connections widget (connections.js): a list with states, and one form at a time. */
+.bittle-connections { display: flex; flex-direction: column; gap: 8px; color: var(--bittle-fg); font: var(--bittle-font); }
+.bittle-connections .b-list { border-collapse: collapse; width: 100%; }
+.bittle-connections .b-list caption { text-align: left; font-weight: 600; padding: 4px 0; }
+.bittle-connections .b-list :is(th, td) { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--bittle-line); vertical-align: top;
+  overflow-wrap: anywhere; }
+.bittle-connections .b-state .b-what { color: var(--state, var(--bittle-dim)); white-space: nowrap; }
+.bittle-connections .b-state .b-why, .bittle-connections .b-dim { color: var(--bittle-dim); }
+.bittle-connections .b-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.bittle-connections .b-panel { border: 1px solid var(--bittle-line); border-radius: 4px; padding: 8px 12px; max-width: 36em; }
+.bittle-connections .b-panel h3 { margin: 0 0 8px; font-size: 14px; }
+.bittle-connections form, .bittle-connections .b-more { display: grid; grid-template-columns: max-content 1fr; gap: 6px 10px; align-items: center; }
+.bittle-connections .b-more:empty { display: none; }
+.bittle-connections form > .b-more, .bittle-connections form > .b-actions { grid-column: 1 / -1; }
+.bittle-connections :is(input, select) { font: inherit; color: inherit; background: var(--bittle-bg); border: 1px solid var(--bittle-line);
+  border-radius: 4px; padding: 4px 6px; min-width: 0; }
+.bittle-connections :is(input, select, button):focus-visible { outline: 2px solid var(--bittle-accent); outline-offset: 1px; }

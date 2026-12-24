@@ -352,7 +352,56 @@ Nothing is accepted silently. [SECURITY.md](SECURITY.md) says what this does not
 
 It supplies `host.Options.Spec`, built from those values with the `shell` and `backend` constructors that the application hands it: model, run context, limits and the rest. A change calls `Reconfigure`. Its widgets are the settings editor and the new-session form: name, folder and run context (its SSH, container and WSL hops), with the defaults filled in.
 
-**connections.** Named model connections, each with a state: ready, needs login, failing. It also holds login methods, which turn what a person types into the headers the HTTP adapter sends. Sophie's header, password and token methods move here (principle 3). A credential is held in memory only.
+**connections.** Named model connections, each with a state: `ready`, `needs login` or `failing`, with the last error. It also holds the login methods, which turn what a person types into the headers the HTTP adapter sends. Sophie's header, password and token methods move here (principle 3). A credential is held in memory only: it never goes to trak, a log, an error, an event, a URL or a program's environment, and after a restart a connection that needs one is `needs login`. A definition is kept in trak, in the root list `connections` (type `connections_def`; the last item of a name wins, `removed` deletes), and holds no secret: name, URL, model, method, and the method's header name, variable, file or token URL and scope. A URL with a login, a query or a fragment is refused. The host has no lists of the application's own, so the module declares its list through `Module.Root` and appends to it through the host's `trak.Writer` directly: a root list has no host events, so this is the one exception to "a module appends only through `Session.Append`".
+
+| Method | The person types | What is sent |
+|---|---|---|
+| `none` | nothing | nothing |
+| `bearer` | `key` | `Authorization: Bearer KEY` |
+| `header` | `key` | the definition's header, with KEY |
+| `basic` | `user`, `password` | `Authorization: Basic` |
+| `token` | `id`, `secret`, and `user`, `password` if the endpoint wants them | a standard OAuth 2.0 token request to the definition's token URL (client credentials, or the password grant), then `Authorization: Bearer TOKEN` until it expires |
+| `env`, `file` | nothing | `HTTPOptions.KeyEnv` or `KeyFile`: backend reads the key at each request |
+
+```go
+func New(o Options) *Connections // Options{Client *http.Client; Changed func(Connection)}
+func (c *Connections) Module() host.Module      // for host.Options.Modules; no commands
+func (c *Connections) Load(w *trak.Writer) error // after host.Open: c.Load(h.File())
+func (c *Connections) Model(name string) (host.Model, error)
+func (c *Connections) List() []Connection
+func (c *Connections) Get(name string) (Connection, error)
+func (c *Connections) Put(old string, d Def) (Connection, error) // old "": add; else edit, a rename too
+func (c *Connections) Delete(name string) error
+func (c *Connections) Login(ctx context.Context, name string, typed map[string]string) (Connection, error)
+func (c *Connections) Logout(name string) (Connection, error)
+func (c *Connections) Check(ctx context.Context, name string) (Connection, error) // a tiny request
+func (c *Connections) Handler() http.Handler
+func Fields(method string) []Field // what a method's login asks for
+var Methods []string
+var Widgets embed.FS // connections.js
+type Def struct{ Name, URL, Model, Method, Header, Env, File, Token, Scope string }
+type Connection struct {
+	Def
+	State   string // Ready, NeedsLogin, Failing
+	Error   string // the last error, with no piece of a credential
+	Expires int64  // ms since 1970: when a held token ends; 0: not known
+}
+```
+
+`Model(name)` is what `settings` or the application puts in a `Spec`. It reads the connection again at each request, so an edit or a login counts at once, and builds `backend.NewHTTP` with `Headers` from the held login. Before `Load` it takes any name, since the host asks `Spec` for the sessions it resumes while it opens; after it, an unknown name is an error. State follows each request: a `LoginError` turns the connection to `needs login` and forgets the login it used; a `QuotaError`, a network failure or any other error to `failing`; a success to `ready`. Every error it returns, which the host records, has each piece of 4 bytes or more of every secret it knows taken out, since an endpoint may echo a key or its end. An edit that changes the URL, the method, the header or the token URL forgets the login, so a key never goes to a new endpoint. Its endpoints, under the mount, behind `guard`:
+
+| Endpoint | Answer |
+|---|---|
+| `GET connections?offset=&limit=&q=` | a table page `{total, columns, rows: [{id, cells}], methods}`, by name; `cells` is a `Connection`; `methods` the typed fields of each method |
+| `GET connections/NAME` | the `Connection` |
+| `POST connections` `{name, url, model, method, header?, env?, file?, token?, scope?}` | 201 and the `Connection` |
+| `POST connections/NAME` (a definition) | the `Connection`; a new name renames |
+| `POST connections/NAME/delete` | `{deleted: true}` |
+| `POST connections/NAME/login` `{key}`, `{user, password}` or `{id, secret, user?, password?}` | the `Connection`; nothing typed is answered back |
+| `POST connections/NAME/logout` | the `Connection` |
+| `POST connections/NAME/check` | the `Connection` after a tiny request |
+
+Every POST needs `X-Bittle: 1` and a body of at most 64 KiB; an error is `{"error": ...}`. A login comes only in a POST body. `<bittle-connections path="connections">`, served by `widgets.Handler(web.Widgets, connections.Widgets)`, lists the connections with their states and last errors, and has the add and edit form and each method's login form: password boxes, `autocomplete=off`, cleared at the send, all by keyboard, with labels, `textContent` only and nothing inline. It reads the list every 3 s while the page is seen.
 
 **web.** The HTTP face of a host:
 
@@ -417,6 +466,7 @@ Few, quick, and aimed at real risk. The owner prefers reasoning through the code
 - the kernel's exhaustive state check (`kernel/explore_test.go`);
 - crash recovery in `host`: kill the process at each point, open again, and check that nothing is lost and no program survives;
 - secret leakage: a known password goes through `secret` into a real ssh login. Then trak, the logs, the events, the environment, ssh's stderr and the disk are searched for it;
+- connection leakage: a known key goes through `connections`' login, a session runs `env` through the connection, the endpoint refuses it and echoes its end, the person logs out. Then trak, every file of the folder, the logs, the events, every HTTP answer and the environment are searched for it and every 4 bytes of it (`examples/connections`);
 - the tunnel's isolation: a proxied page tries to reach the application, its cookies and another tunnel, in headless Chromium;
 - `history` and the chat widget at 10,000 turns, timed against the targets above (`history/timing_test.go`, `examples/chat/browser.mjs`);
 - each example host builds and runs once;
