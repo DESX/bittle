@@ -184,10 +184,18 @@ func TestMessageDuringApproval(t *testing.T) {
 		t.Errorf("the model was asked %d times", r.model.count())
 	}
 	close(release)
-	waitFor(t, "second request", func() bool { return r.model.count() == 2 })
-	if p := lastText(r.model.last()); !strings.Contains(p, "user: while you wait") || !strings.Contains(p, "ran") {
-		t.Errorf("prompt: %q", p)
-	}
+	// A watchdog turn may come first, while the job starts; it carries the
+	// message, and its end leads to the operational turn that has both.
+	waitFor(t, "the turn after the job", func() bool {
+		r.model.mu.Lock()
+		defer r.model.mu.Unlock()
+		for _, req := range r.model.asked[1:] {
+			if p := lastText(req); req.Kind == "operational" && strings.Contains(p, "Program 1 ended") {
+				return strings.Contains(p, "user: while you wait") && strings.Contains(p, "ran")
+			}
+		}
+		return false
+	})
 }
 
 // Rule 4: a full context is replaced by the model's notes, once.
