@@ -1,6 +1,7 @@
 package history
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -83,6 +84,8 @@ func Handler(f *trak.File) http.Handler {
 //	                     waits up to S seconds (60 at most) for one
 //	q=TEXT               only items whose text or output holds TEXT, in
 //	                     any case, with offset and limit: it reads them all
+//	text=KIND            plain text instead, as `history KIND` prints it,
+//	                     with last=N, range=A:B, grep=TEXT and full=1
 //
 // An error is {"error": ...}. Past Options.Waiters requests that wait at
 // once, one that would wait gets 503, with Retry-After.
@@ -104,6 +107,10 @@ func (o Options) Handler() http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Method != http.MethodGet {
 			fail(w, http.StatusMethodNotAllowed, errors.New("GET only"))
+			return
+		}
+		if r.URL.Query().Has("text") {
+			text(w, o.File(), r.URL.Query().Get)
 			return
 		}
 		p, err := serve(r.Context(), o.File(), r.URL.Query().Get, gate)
@@ -133,6 +140,44 @@ var (
 	errAsk  = errors.New("bad request")
 	errBusy = errors.New("too many requests wait for the record; try again")
 )
+
+// text answers text=KIND with the command's lines, as they are read. Nothing
+// found is an empty answer.
+func text(w http.ResponseWriter, f *trak.File, get func(string) string) {
+	args := []string{get("text")}
+	for _, flag := range []string{"last", "range", "grep"} {
+		if v := get(flag); v != "" {
+			args = append(args, "--"+flag+"="+v)
+		}
+	}
+	if get("full") == "1" {
+		args = append(args, "--full")
+	}
+	q, _, err := parse(args)
+	n, nerr := strconv.Atoi(get("session"))
+	if err == nil && nerr != nil {
+		err = errors.New("session is not a number")
+	}
+	if err != nil {
+		fail(w, http.StatusBadRequest, err)
+		return
+	}
+	if _, err := open(f, n); err != nil {
+		code := http.StatusInternalServerError
+		if errors.Is(err, errNoSession) {
+			code = http.StatusNotFound
+		}
+		fail(w, code, err)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	b := bufio.NewWriterSize(w, 16<<10)
+	if _, err := write(f, n, q, b); err != nil {
+		fmt.Fprintf(b, "history: %v\n", err)
+	}
+	b.Flush()
+}
 
 // ask is a request's numbers.
 type ask struct {

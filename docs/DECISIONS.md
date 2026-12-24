@@ -343,3 +343,27 @@ Where the plan was silent, the simplest thing that fits. Each can be changed.
 * The settings endpoints are mounted under web's base (`/api/settings/` beside `/api/`), so the widgets use `client.js` with no base of their own; `api=` names another mount.
 * An editor reads again when another editor or the form on the page changes something (a `bittle-settings-changed` event on the document); a change from another tab shows on the next read, since the root list has no host events.
 * Tests: `TestSpecQuick` checks that 20,000 `Spec`s write nothing and take about 36 µs each with -race. The browser test (`examples/settings/browser.mjs`, about 5.5 s) counts the browser's logged 400s, the answers to the three values it has refused, and allows those only.
+
+## cli
+
+* Over budget: 322 Go lines without comments and blank lines, against 300 (and the 200 first planned). 13 are the usage text; the rest are the seven commands, the argument reader, the token file and the refusals in the server's own words.
+* It imports guard, against "nothing" first planned, for `ReadTokenFile` and `LinkPath` only: the token file's checks (this user's own private regular file, not a link, in a folder only this user may change) are guard's, and one copy of them is safer than two.
+* The old engine's package moved to `legacy/cli` (`github.com/desx/bittle/legacy/cli`), as web's did to `legacy/web`; Sophie, which imports it, changes that import.
+* `show` reads history's new `text=KIND` answer, the command's own lines, so the person sees exactly what the agent's `history KIND` prints and the format lives in one place. Its default kind is `all`.
+* `follow` reads history's JSON pages, `after=` the last row's version with `wait=50`, of `inbox` and `agent` only, and prints them in history's one-line form itself (that much of `oneLine` is repeated): the messages are what a person follows, and a program's row has no output yet when it is new. It starts at the session's latest version, so it prints only what comes after it began; interrupted, it exits 0.
+* Its HTTP client uses no proxy, so the token never goes to one an environment names. Requests have no timeout of their own; the context ends them, and `follow`'s waits are the server's.
+* Exit 1 for anything refused or not found, and when there is no server or its token file is refused; 2 for usage only. A message that is empty is a usage mistake, not a refusal.
+* Arguments: flags may come anywhere, as `--flag value` or `--flag=value`; `send` and `start` join their words with spaces, so quoting is optional.
+* Tests (`cli/cli_test.go`), against an httptest server running the real web, history and guard over a host with `backend.Fake` and shell's runner: every command, `-` on standard input, the kinds and flags of `show`, nothing found, a link that logs in, not-found and usage exit codes, the token file rules (missing, readable by others, a link, a wrong token, a short file) and `follow` until cancelled.
+
+## bittle serve
+
+* 153 Go lines for `serve.go` and 59 for `main.go`, without comments and blank lines; the page is 56 lines of HTML, 38 of JS and 38 of CSS.
+* The default record is in the user's config folder, `bittle/bittle.trak`; the token file is next to it as `bittle.trak.token`, as Sophie's is, and the cli finds it from the same `-data`.
+* The model setting defaults to the connection `main`, so the first connection a person adds under that name is used at once. Before `connections.Load` any name is taken, so the default is valid at `settings.Open`; a session started with a name that has no connection is refused with the reason.
+* Approval mode is a setting of the application's own, `approve`, rather than a flag: it can differ per session and is changed in the page. The gate is asked off the loop, also while the host opens, so it waits until settings are open.
+* secret's tokens are issued per ssh by the runner's `SSHEnv` and never voided by a `done`: the runner does not say when a login is over. A token is void after its secret, and an unused one after `TokenLife`; what stays in memory is a few bytes per connection.
+* web's output endpoint refuses a session whose run context is remote: its file names a path at the far end, and the same path here would be another file.
+* `bittle askpass` is no word ssh says: `secret.Main`, first in `main`, answers when ssh runs the binary as `SSH_ASKPASS` with secret's variables set. Typed by a person, `askpass` explains that and exits 2.
+* `tunnel` and `frame` are not wired: `tunnels.js` imports `make`, `button` and `setText` from the old engine's client.js, which web's client.js does not export. Wiring them needs `tunnels.js` moved to web's client.js first.
+* The browser test (`cmd/bittle/browser.mjs`) serves a fake OpenAI-style endpoint from node, runs the built binary with a temporary HOME and `-data`, logs in by the printed link, adds a connection (method none), starts a session from the form, sends from the compose box, sees one answer whose program ran in the chat, and checks `bittle list`, `show` and `link` against the same server; no CSP violation and no console error, in about 5 s.
