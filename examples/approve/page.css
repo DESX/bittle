@@ -1,0 +1,5 @@
+body { margin: 0; color: var(--bittle-fg); background: var(--bittle-bg); font: var(--bittle-font); }
+main { max-width: 900px; margin: 0 auto; padding: 12px; display: flex; flex-direction: column; gap: 12px; }
+h1 { font-size: 16px; margin: 0; }
+form { display: flex; gap: 6px; }
+textarea { flex: 1; font: inherit; color: inherit; background: var(--bittle-bg); border: 1px solid var(--bittle-line); border-radius: 4px; padding: 4px 6px; }
