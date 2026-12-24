@@ -36,6 +36,11 @@ type Options struct {
 	// SSH_ASKPASS_REQUIRE and a one-time token. Nil: ssh runs in batch mode
 	// and can ask nothing.
 	Askpass func(target string) []string
+	// Started, if set, is told the pid of each ssh started with Askpass's
+	// environment, so the application can tie its tokens to that process
+	// (secret's Bind, which on Linux refuses an askpass of an unbound token).
+	// The function it returns is called once, when that ssh has ended.
+	Started func(pid int, env []string) (done func(ok bool))
 	// Allowed is what the agent may open without asking the person. An entry
 	// "user@host" allows only ports on that far end's own loopback; an entry
 	// "user@host HOST:PORT" allows that one remote too. Anything else the far
@@ -488,7 +493,18 @@ func (ts *Tunnels) ssh(ctx context.Context, socket string, args, env []string, s
 	cmd.Env = env
 	cmd.Stderr = stderr // ssh's own messages; a secret never passes here
 	cmd.WaitDelay = 2 * time.Second
-	return cmd.Run()
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	done := func(bool) {}
+	if ts.o.Started != nil && ts.o.Askpass != nil {
+		if d := ts.o.Started(cmd.Process.Pid, env); d != nil {
+			done = d
+		}
+	}
+	err := cmd.Wait()
+	done(err == nil)
+	return err
 }
 
 func (ts *Tunnels) set(t *Tunnel, state, why string) {

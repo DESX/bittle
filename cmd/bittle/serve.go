@@ -174,6 +174,7 @@ func tunnels(sec *secret.Server, known string, addr *net.TCPAddr) (*tunnel.Tunne
 	return tunnel.New(tunnel.Options{KnownHosts: known, Logf: log.Printf, Ancestors: ancestors,
 		// A token is void after its secret, or unused after secret's TokenLife.
 		Askpass: func(t string) []string { env, _ := sec.Env(target(t)); return env },
+		Started: bind(sec),
 		SSHFor:  func(t string) []string { return secret.SSHOptions(known, target(t)) },
 	})
 }
@@ -201,6 +202,19 @@ func runner(sec *secret.Server, known string) func(settings.RunContext) func(hos
 			// TokenLife; the runner does not say when a login is done.
 			SSHEnv:     func(hop, _ int) []string { env, _ := sec.Env(target(hop)); return env },
 			SSHOptions: func(hop int) []string { return secret.SSHOptions(known, target(hop)) },
+			SSHStarted: bind(sec),
 		})
+	}
+}
+
+// bind ties the askpass tokens an ssh was started with to that process, so
+// a program that read them from /proc can't ask with them (secret's Bind).
+func bind(sec *secret.Server) func(pid int, env []string) func(bool) {
+	return func(pid int, env []string) func(bool) {
+		done, err := sec.Bind(env, pid)
+		if err != nil {
+			log.Printf("secret: %v", err)
+		}
+		return done
 	}
 }

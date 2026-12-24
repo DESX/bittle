@@ -66,7 +66,7 @@ On other systems none of that holds: only the folder's mode and the token keep o
 - **Prompt text from the remote side.** A hostile sshd can ask for a secret in any words; it can't make a host-key question, but its text can claim anything. The person decides.
 - **A key fetched for a changed host.** `ssh-keyscan` makes a new, unauthenticated connection. If someone is in the middle, the new fingerprint is theirs. Only comparing it with one learned another way helps.
 - **Every token of a chain in every ssh's environment.** The outermost ssh, and each hop under it, inherits the tokens of all hops. The binding's depth stops one hop's askpass from using another's token on Linux; outside Linux it does not exist, so there only `BITTLE_SSH_HOP` picks the token, and an ssh that a hop starts on its own (a user's `ProxyJump`) asks under that hop's target.
-- **tunnel's ssh** has no hook to report its pid yet, so on Linux its askpass is refused until tunnel calls `Bind`.
+- **tunnel's ssh** reports its pid through `tunnel.Options.Started`, which `bittle serve` gives to `Bind`; an application that leaves it unset gets its tunnels' askpass refused on Linux.
 - **A ProxyJump or ProxyCommand of the user's config for the first hop** still applies (the config is read for proxies). Such a jump checks its host key by the user's own files, and can't ask.
 - **An SSH hop after a container or WSL hop** runs over there, with that side's config and files, in batch mode.
 - **Copies Go and the browser keep.** net/http's read buffers, the kernel's socket buffers, ssh's memory and the browser's JavaScript string can't be zeroed from here. Memory is not locked, so any of it can reach **swap**, and a **core dump** of this process or of ssh can hold it.
