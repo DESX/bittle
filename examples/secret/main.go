@@ -36,7 +36,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "usage: secret [-p PORT] [-known-hosts FILE] user@host")
 		os.Exit(2)
 	}
-	target := secret.Target{User: user, Host: host, Port: *port, Hop: 1, Purpose: "the example's login"}
+	target := secret.Target{User: user, Host: host, Port: *port, Hop: 1, Purpose: "the example's login", KnownHosts: *known}
 
 	s, err := secret.New(secret.Options{})
 	if err != nil {
@@ -69,7 +69,13 @@ func main() {
 		cmd.Env = append(os.Environ(), env...)
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
-		err := cmd.Run()
+		if err := cmd.Start(); err != nil {
+			done(false)
+			return false, err.Error()
+		}
+		// The token answers only this ssh's askpass (on Linux, only once bound).
+		s.Bind(env, cmd.Process.Pid)
+		err := cmd.Wait()
 		done(err == nil)
 		return err == nil, stderr.String()
 	}

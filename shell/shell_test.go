@@ -236,14 +236,15 @@ func TestCommand(t *testing.T) {
 		}
 	}
 	askpass := func(hop, of int) []string { return []string{fmt.Sprintf("SSH_ASKPASS_%d_OF_%d=/x", hop, of)} }
-	env := environ(Options{Hops: hops, SSHEnv: askpass})
+	env, _ := environ(Options{Hops: hops, SSHEnv: askpass})
 	for _, kv := range []string{"SSH_ASKPASS_1_OF_3=/x", "SSH_ASKPASS_3_OF_3=/x", "BITTLE_SSH_HOP=3"} {
 		if !slices.Contains(env, kv) {
 			t.Fatalf("ssh env %q", env)
 		}
 	}
 	docker := []Hop{{Kind: "docker", Target: "dev"}, hops[0]}
-	if env := environ(Options{Hops: docker, SSHEnv: askpass}); len(env) != len(environ(Options{})) {
+	plain, _ := environ(Options{})
+	if env, ask := environ(Options{Hops: docker, SSHEnv: askpass}); len(ask) != 0 || len(env) != len(plain) {
 		t.Fatalf("docker env %q", env)
 	}
 }
@@ -495,7 +496,10 @@ func TestSSH(t *testing.T) {
 // secret's askpass and options for each, and a user config that would trust
 // any host key silently. Each hop's unknown key is asked about under its own
 // target, so each ssh ran with the pinned options; a token in another hop's
-// place is refused.
+// place is refused. While the first question waits, a program like the
+// agent's, a descendant of this process, reads every token from the ssh's
+// environment in /proc and asks with them, directly and under two shells
+// named ssh: it is refused, and the person sees nothing of it.
 func TestSSHChain(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the peer check is Linux's")
@@ -528,8 +532,29 @@ func TestSSHChain(t *testing.T) {
 		return append(secret.SSHOptions(known, target(n)), "-F", cfg, "-i", filepath.Join(dir, "user"),
 			"-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "ConnectTimeout=5")
 	}
-	// The person accepts every host key, and notes whose it was.
+	// The person accepts every host key, and notes whose it was. Once, at the
+	// first question, the program steals the tokens first.
 	var asked []secret.Target
+	attack, stolen, sshPid := false, "", 0
+	steal := func() {
+		mu.Lock()
+		pid := sshPid
+		mu.Unlock()
+		self, _ := os.Executable()
+		fake := filepath.Join(dir, "ssh") // a shell named like ssh
+		exec.Command("cp", "/bin/bash", fake).Run()
+		script := `eval "$(tr '\0' '\n' < /proc/$1/environ | grep -E '^BITTLE_ASKPASS_(SOCKET|TOKEN)' | sed 's/^/export /')"
+echo "stole $(env | grep -c '^BITTLE_ASKPASS')"
+out=$(BITTLE_SSH_HOP=2 "$2" "Enter your sudo password for laptop:"); echo "hop 2: $? $out"
+out=$("$3" -c "\"$3\" -c 'BITTLE_SSH_HOP=1 \"$2\" \"Enter your sudo password for laptop:\"; exit \$?'; exit \$?"); echo "hop 1 under two ssh: $? $out"
+`
+		cmd := exec.Command("bash", "-c", script, "attack", fmt.Sprint(pid), self, fake)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+		out, _ := cmd.CombinedOutput()
+		mu.Lock()
+		stolen = string(out)
+		mu.Unlock()
+	}
 	stop := make(chan struct{})
 	person := make(chan struct{})
 	go func() {
@@ -544,15 +569,32 @@ func TestSSHChain(t *testing.T) {
 			for _, q := range srv.Pending() {
 				mu.Lock()
 				asked = append(asked, q.Target)
+				now := attack
+				attack = false
 				mu.Unlock()
+				if now {
+					steal()
+				}
 				req := httptest.NewRequest("POST", "/accept?id="+q.ID, nil)
 				req.Header.Set("X-Bittle", "1")
 				h.ServeHTTP(httptest.NewRecorder(), req)
 			}
 		}
 	}()
-	defer func() { close(stop); <-person }()
+	var quit sync.Once
+	end := func() { quit.Do(func() { close(stop); <-person }) }
+	defer end()
 	commands := func(n int, args []string, stdin io.Reader, out io.Writer) int { return 0 }
+	started := func(pid int, env []string) func(bool) {
+		done, err := srv.Bind(env, pid)
+		if err != nil {
+			t.Error(err)
+		}
+		mu.Lock()
+		sshPid = pid
+		mu.Unlock()
+		return done
+	}
 
 	// Hop 1's token where hop 2's should be: hop 2's ssh can't ask.
 	one := ""
@@ -567,16 +609,17 @@ func TestSSHChain(t *testing.T) {
 		}
 		return env
 	}
-	r := open(t, Options{Hops: hops, SSHOptions: opts, SSHEnv: swapped}, host.RunnerConfig{Commands: commands})
+	r := open(t, Options{Hops: hops, SSHOptions: opts, SSHEnv: swapped, SSHStarted: started}, host.RunnerConfig{Commands: commands})
 	if _, err := r.Run(1, "true", nil); err == nil {
 		t.Fatal("hop 2 got in with hop 1's token")
 	}
 	mu.Lock()
-	if len(asked) != 1 || asked[0] != target(1) || !strings.Contains(logs.String(), "with the token of the one 2 deep (hop 1)") {
-		t.Fatalf("asked %+v; logs: %s", asked, logs.String())
-	}
+	first, firstLogs := asked, logs.String()
 	asked = nil
 	mu.Unlock()
+	if len(first) != 1 || first[0] != target(1) || !strings.Contains(firstLogs, "with the token of the one 2 deep (hop 1)") {
+		t.Fatalf("asked %+v; logs: %s", first, firstLogs)
+	}
 	os.Remove(known)
 
 	// Each hop its own token.
@@ -584,20 +627,83 @@ func TestSSHChain(t *testing.T) {
 		env, _ := srv.Env(target(hop))
 		return env
 	}
-	r = open(t, Options{Hops: hops, SSHOptions: opts, SSHEnv: own}, host.RunnerConfig{Commands: commands})
+	mu.Lock()
+	attack = true
+	mu.Unlock()
+	r = open(t, Options{Hops: hops, SSHOptions: opts, SSHEnv: own, SSHStarted: started}, host.RunnerConfig{Commands: commands})
 	res := wait(t, r, 2, `echo "far $SSH_CONNECTION"`)
 	if !strings.HasPrefix(res.Head, "far 127.0.0.1 ") || !strings.HasSuffix(strings.TrimSpace(res.Head), fmt.Sprint(" ", ports[1])) {
 		t.Fatalf("output %q; logs: %s", res.Head, logs.String())
 	}
+	end() // the person is gone: asked and stolen are the test's alone
 	mu.Lock()
-	defer mu.Unlock()
+	all := logs.String()
+	mu.Unlock()
 	if len(asked) != 2 || asked[0] != target(1) || asked[1] != target(2) {
 		t.Fatalf("asked %+v", asked)
+	}
+	if !strings.Contains(stolen, "stole 3\n") { // an ssh that hides its environment would make this moot
+		t.Logf("the program could not read ssh's environment: %s", stolen)
+	}
+	if !strings.Contains(stolen, "hop 2: 1 \n") || !strings.Contains(stolen, "hop 1 under two ssh: 1 \n") ||
+		!strings.Contains(all, "is not the program of the ssh its token is bound to") {
+		t.Fatalf("the program's askpass: %s; logs: %s", stolen, all)
 	}
 	b, _ := os.ReadFile(known)
 	for _, p := range ports {
 		if !strings.Contains(string(b), fmt.Sprintf("[127.0.0.1]:%d ", p)) {
 			t.Fatalf("known hosts: %s", b)
 		}
+	}
+}
+
+// A run context whose ssh can ask the person is not redialled in a loop:
+// a dial after a failed one waits, and after maxFails failed logins in a
+// row none is tried. SSHStarted is told the ssh's pid and the askpass
+// variables, and that the dial failed.
+func TestRedials(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a shell script as ssh")
+	}
+	fake := filepath.Join(t.TempDir(), "ssh")
+	os.WriteFile(fake, []byte("#!/bin/sh\necho 'me@far: Permission denied (password).' >&2\nexit 255\n"), 0o700)
+	hops, _ := ParseContext("ssh:me@far")
+	var mu sync.Mutex
+	var told []string
+	o := Options{Hops: hops, Programs: Programs{SSH: fake},
+		SSHEnv: func(hop, of int) []string { return []string{fmt.Sprintf("ASK_%d_OF_%d=x", hop, of)} },
+		SSHStarted: func(pid int, env []string) func(bool) {
+			return func(ok bool) {
+				mu.Lock()
+				told = append(told, fmt.Sprint(pid > 0, env, ok))
+				mu.Unlock()
+			}
+		}}
+	run, err := Runner(o)(host.RunnerConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer run.Close()
+	r := run.(*runner)
+	if _, err := r.Run(1, "true", nil); err == nil || !strings.Contains(err.Error(), "Permission denied") {
+		t.Fatalf("first dial: %v", err)
+	}
+	if _, err := r.Run(2, "true", nil); err == nil || !strings.Contains(err.Error(), "next try is allowed in") {
+		t.Fatalf("second dial at once: %v", err)
+	}
+	for i := 1; i < maxFails; i++ {
+		r.next = time.Time{} // as if the wait had passed
+		if _, err := r.Run(3, "true", nil); err == nil || !strings.Contains(err.Error(), "Permission denied") {
+			t.Fatalf("dial %d: %v", i+1, err)
+		}
+	}
+	r.next = time.Time{}
+	if _, err := r.Run(4, "true", nil); err == nil || !strings.Contains(err.Error(), "not tried again") {
+		t.Fatalf("after %d failed logins: %v", maxFails, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(told) != maxFails || told[0] != "true [ASK_1_OF_1=x] false" {
+		t.Fatalf("SSHStarted: %q", told)
 	}
 }

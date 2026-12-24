@@ -68,8 +68,8 @@ func TestRealLogin(t *testing.T) {
 	start()
 	defer func() { stop() }()
 
-	target := Target{User: me.Username, Host: "127.0.0.1", Port: port, Hop: 1, Purpose: "a test"}
 	known := filepath.Join(dir, "known_hosts")
+	target := Target{User: me.Username, Host: "127.0.0.1", Port: port, Hop: 1, Purpose: "a test", KnownHosts: known}
 	var stderrs []string
 	login := func() bool {
 		env, done := r.Env(target)
@@ -80,7 +80,13 @@ func TestRealLogin(t *testing.T) {
 		cmd.Env = append(os.Environ(), env...)
 		var errs bytes.Buffer
 		cmd.Stderr = &errs
-		err := cmd.Run()
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.Bind(env, cmd.Process.Pid); err != nil {
+			t.Fatal(err)
+		}
+		err := cmd.Wait()
 		done(err == nil)
 		stderrs = append(stderrs, errs.String())
 		return err == nil

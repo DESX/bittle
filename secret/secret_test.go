@@ -2,6 +2,7 @@ package secret
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -76,7 +77,8 @@ func (r *rig) waiting() Question {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	r.t.Fatal("no question came")
+	r.t.Helper()
+	r.t.Fatalf("no question came; logs: %s", r.logText())
 	return Question{}
 }
 
@@ -94,27 +96,47 @@ func (r *rig) post(path, id, body string) int {
 	return w.Code
 }
 
-// fakeSSH runs a shell script that calls askpass as ssh would, with the
-// prompt as its argument. It returns what ssh would read, and its stderr.
-func fakeSSH(t *testing.T, env []string, prompt string) (*exec.Cmd, *bytes.Buffer, *bytes.Buffer) {
-	return fakeChain(t, env, prompt, 1)
+// fakeSSH runs a shell script that, as ssh would, calls askpass with each
+// prompt in turn, all in one process, and binds env to that process. A
+// prompt "@sleep N" sleeps instead. It returns what ssh would read, and its
+// stderr; it exits with the last askpass's code.
+func (r *rig) fakeSSH(env []string, prompts ...string) (*exec.Cmd, *bytes.Buffer, *bytes.Buffer) {
+	return r.fakeChain(env, 1, true, prompts...)
 }
 
-// fakeChain is fakeSSH in hops shells, each started by the one before, as
-// ssh starts a ProxyJump hop.
-func fakeChain(t *testing.T, env []string, prompt string, hops int) (*exec.Cmd, *bytes.Buffer, *bytes.Buffer) {
-	script := filepath.Join(t.TempDir(), "ssh")
-	os.WriteFile(script, []byte("#!/bin/sh\n\"$SSH_ASKPASS\" \"$1\"\ncode=$?\necho \"askpass ended: $code\" >&2\nexit $code\n"), 0o700)
-	args := []string{script, prompt}
+// fakeChain is fakeSSH under hops-1 more shells, each started by the one
+// before, as the ssh processes of a chain are, bound to the outermost if
+// bind. A Bind that fails is only logged, as for a used token.
+func (r *rig) fakeChain(env []string, hops int, bind bool, prompts ...string) (*exec.Cmd, *bytes.Buffer, *bytes.Buffer) {
+	args := append([]string{r.script()}, prompts...)
 	for i := 1; i < hops; i++ {
 		args = append([]string{"-c", `"$0" "$@"; exit $?`, "/bin/sh"}, args...)
 	}
-	cmd := exec.Command("/bin/sh", args...)
+	return r.start(env, bind, "/bin/sh", args...)
+}
+
+// script writes fakeSSH's script.
+func (r *rig) script() string {
+	script := filepath.Join(r.t.TempDir(), "ssh")
+	os.WriteFile(script, []byte("#!/bin/sh\ncode=0\nfor p in \"$@\"; do\n"+
+		"  case $p in \"@sleep \"*) sleep \"${p#@sleep }\"; continue;; esac\n"+
+		"  \"$SSH_ASKPASS\" \"$p\"; code=$?; echo \"askpass ended: $code\" >&2\ndone\nexit $code\n"), 0o700)
+	return script
+}
+
+// start starts a fake ssh with env, and binds env to it if bind.
+func (r *rig) start(env []string, bind bool, name string, args ...string) (*exec.Cmd, *bytes.Buffer, *bytes.Buffer) {
+	cmd := exec.Command(name, args...)
 	cmd.Env = append(os.Environ(), env...)
 	var out, errs bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errs
 	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
+		r.t.Fatal(err)
+	}
+	if bind {
+		if _, err := r.Bind(env, cmd.Process.Pid); err != nil {
+			r.t.Log(err)
+		}
 	}
 	return cmd, &out, &errs
 }
@@ -185,7 +207,7 @@ func TestSecretGoesOnlyToSSH(t *testing.T) {
 	secret := randomSecret()
 	target := Target{User: "alice", Host: "127.0.0.1", Port: 2222, Hop: 1, Purpose: "a test"}
 	env, done := r.Env(target)
-	cmd, out, errs := fakeSSH(t, env, "alice@127.0.0.1's password: ")
+	cmd, out, errs := r.fakeSSH(env, "alice@127.0.0.1's password: ")
 	q := r.waiting()
 	if q.Kind != KindSecret || q.Target != target || !q.Remote {
 		t.Fatalf("question %+v", q)
@@ -204,7 +226,7 @@ func TestSecretGoesOnlyToSSH(t *testing.T) {
 	done(true)
 
 	// The same environment again: the token is used up.
-	again, out2, _ := fakeSSH(t, env, "password: ")
+	again, out2, _ := r.fakeSSH(env, "password: ")
 	if again.Wait() == nil || out2.Len() > 0 || len(r.Pending()) > 0 {
 		t.Fatal("a used token was let in")
 	}
@@ -219,48 +241,46 @@ func TestTokens(t *testing.T) {
 
 	// A wrong token, and none at all.
 	for _, bad := range []string{tokenEnv + "=" + strings.Repeat("0", 64), tokenEnv + "="} {
-		cmd, out, _ := fakeSSH(t, append(append([]string{}, env...), bad), "password: ")
+		cmd, out, _ := r.fakeChain(append(append([]string{}, env...), bad), 1, false, "password: ")
 		if cmd.Wait() == nil || out.Len() > 0 || len(r.Pending()) > 0 {
 			t.Fatalf("%s was let in", bad)
 		}
 	}
 	// A process that ssh did not start: here, the test itself.
-	if askpass(r.path, envValue(env, tokenEnv), "password: ", &bytes.Buffer{}) || len(r.Pending()) > 0 {
+	if askpass(r.path, envValue(env, tokenEnv), "password: ", &bytes.Buffer{}, nil) || len(r.Pending()) > 0 {
 		t.Fatal("a process this one did not start was let in")
 	}
 	if !strings.Contains(r.logText(), "was not started by this process") {
 		t.Fatalf("logs: %s", r.logText())
 	}
+	if bindNeeded { // a token no Bind tied to its ssh
+		cmd, out, _ := r.fakeChain(env, 1, false, "password: ")
+		if cmd.Wait() == nil || out.Len() > 0 || !strings.Contains(r.logText(), "not bound") {
+			t.Fatalf("an unbound token was let in: %s", r.logText())
+		}
+	}
 
-	// One host-key question, then one secret; nothing more.
-	cmd, out, _ := fakeSSH(t, env, unknownKey)
+	// One host-key question, then one secret; nothing more. A second
+	// host-key question voids the token.
+	cmd, out, _ := r.fakeSSH(env, unknownKey, unknownKey, "Password: ")
 	q := r.waiting()
 	if q.Kind != KindHostKey || q.Fingerprint != "SHA256:abc+/=" {
 		t.Fatalf("question %+v", q)
 	}
 	r.post("/accept", q.ID, "")
-	if cmd.Wait() != nil || out.String() != "yes\n" {
+	if cmd.Wait() == nil || out.String() != "yes\n" || len(r.Pending()) > 0 {
 		t.Fatalf("host key: %q", out)
 	}
-	cmd, _, _ = fakeSSH(t, env, unknownKey)
-	if cmd.Wait() == nil {
-		t.Fatal("a second host-key question was let in")
+	if _, err := r.Bind(env, os.Getpid()); err == nil {
+		t.Fatal("a used token was bound again")
 	}
-	// That voided the token.
-	cmd, _, _ = fakeSSH(t, env, "Password: ")
-	if cmd.Wait() == nil {
-		t.Fatal("a token was let in after a false host-key question")
-	}
+	// A cancel voids it too.
 	env, done2 := r.Env(Target{User: "bob", Host: "127.0.0.1"})
 	defer done2(false)
-	cmd, _, _ = fakeSSH(t, env, "Password: ")
+	cmd, out, _ = r.fakeSSH(env, "Password: ", "Password: ")
 	r.post("/cancel", r.waiting().ID, "")
-	if cmd.Wait() == nil {
-		t.Fatal("a cancel gave an answer")
-	}
-	cmd, _, _ = fakeSSH(t, env, "Password: ")
-	if cmd.Wait() == nil {
-		t.Fatal("a token was let in after its secret question")
+	if cmd.Wait() == nil || out.Len() > 0 {
+		t.Fatal("a cancel gave an answer, or the token served again")
 	}
 }
 
@@ -302,29 +322,46 @@ func TestClassify(t *testing.T) {
 }
 
 func TestTokenLife(t *testing.T) {
-	r := newRig(t, func(o *Options) { o.TokenLife = 300 * time.Millisecond })
+	r := newRig(t, func(o *Options) { o.TokenLife = 2 * time.Second }) // the askpass may take a second to start on a busy machine
 	env, done := r.Env(Target{User: "dave", Host: "127.0.0.1"})
 	defer done(false)
-	time.Sleep(400 * time.Millisecond)
-	if cmd, _, _ := fakeSSH(t, env, "Password: "); cmd.Wait() == nil || len(r.Pending()) > 0 {
-		t.Fatal("an expired token was let in")
+	time.Sleep(2200 * time.Millisecond)
+	if cmd, _, _ := r.fakeSSH(env, "Password: "); cmd.Wait() == nil || len(r.Pending()) > 0 {
+		t.Fatal("a token was let in long after Env, with no Bind")
 	}
-	// The life starts again when a question ends.
+	// The life starts again at Bind, and when a question ends: this one
+	// asks after Env's life, within Bind's.
 	env, done = r.Env(Target{User: "dave", Host: "127.0.0.1"})
 	defer done(false)
-	cmd, _, _ := fakeSSH(t, env, unknownKey)
+	time.Sleep(1400 * time.Millisecond)
+	cmd, out, _ := r.fakeSSH(env, "@sleep 1", unknownKey, "@sleep 3", "Password: ")
 	q := r.waiting()
-	time.Sleep(400 * time.Millisecond) // the person takes their time
+	time.Sleep(2400 * time.Millisecond) // the person takes their time
 	r.post("/accept", q.ID, "")
-	if cmd.Wait() != nil {
-		t.Fatal("a slow answer was refused")
+	if cmd.Wait() == nil || out.String() != "yes\n" || len(r.Pending()) > 0 {
+		t.Fatalf("ssh read %q: a token was let in long after its host-key question, or a slow answer refused", out)
 	}
-	time.Sleep(400 * time.Millisecond)
-	if cmd, _, _ := fakeSSH(t, env, "Password: "); cmd.Wait() == nil {
-		t.Fatal("a token was let in long after its host-key question")
+	// Tokens bound together live while one of them asks: hop 2 asks
+	// only once hop 1 has logged in.
+	two := func(n int) Target { return Target{User: "dave", Host: "127.0.0.1", Port: 2200 + n, Hop: n, Hops: 2} }
+	env1, _ := r.Env(two(1))
+	env2, _ := r.Env(two(2))
+	both := append(append([]string{}, env1...), env2...)
+	cmd, out, _ = r.start(both, true, "/bin/sh", "-c",
+		`BITTLE_SSH_HOP=1 /bin/sh "$0" "$1"; BITTLE_SSH_HOP=2 "$SSH_ASKPASS" "$1"; exit $?`, r.script(), "Password: ")
+	for _, want := range []Target{two(1), two(2)} {
+		q = r.waiting()
+		if q.Target != want {
+			t.Fatalf("asked for %+v", q.Target)
+		}
+		time.Sleep(2400 * time.Millisecond)
+		r.post("/answer", q.ID, fmt.Sprint("pw", want.Hop))
+		for i := 0; i < 100 && len(r.Pending()) > 0 && r.Pending()[0].ID == q.ID; i++ {
+			time.Sleep(10 * time.Millisecond)
+		}
 	}
-	if !strings.Contains(r.logText(), "expired") {
-		t.Fatalf("logs: %s", r.logText())
+	if cmd.Wait() != nil || out.String() != "pw1\npw2\n" {
+		t.Fatalf("the chain read %q; logs: %s", out, r.logText())
 	}
 }
 
@@ -333,20 +370,21 @@ func TestReplyKinds(t *testing.T) {
 	r := newRig(t)
 	env, done := r.Env(Target{User: "erin", Host: "127.0.0.1"})
 	defer done(false)
-	cmd, out, _ := fakeSSH(t, env, unknownKey)
+	cmd, out, _ := r.fakeSSH(env, unknownKey, "Password: ")
 	q := r.waiting()
 	if r.post("/answer", q.ID, "yes") != http.StatusNotFound {
 		t.Fatal("a host-key question took an answer")
 	}
 	r.post("/accept", q.ID, "")
-	cmd.Wait()
-	cmd, out, _ = fakeSSH(t, env, "Password: ")
+	for i := 0; i < 500 && (len(r.Pending()) == 0 || r.Pending()[0].ID == q.ID); i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
 	q = r.waiting()
-	if r.post("/accept", q.ID, "") != http.StatusNotFound {
+	if q.Kind != KindSecret || r.post("/accept", q.ID, "") != http.StatusNotFound {
 		t.Fatal("a secret question took an accept")
 	}
 	r.post("/answer", q.ID, "pw")
-	if cmd.Wait() != nil || out.String() != "pw\n" {
+	if cmd.Wait() != nil || out.String() != "yes\npw\n" {
 		t.Fatalf("ssh read %q", out)
 	}
 }
@@ -359,7 +397,7 @@ func TestPromptLengths(t *testing.T) {
 	for _, base := range []int{424, 1448, 3496, 7592, 15784} {
 		for n := base - 1; n <= base+1; n++ {
 			env, done := r.Env(Target{User: "fay", Host: "127.0.0.1"})
-			cmd, out, _ := fakeSSH(t, env, strings.Repeat("a", n))
+			cmd, out, _ := r.fakeSSH(env, strings.Repeat("a", n))
 			q := r.waiting()
 			time.Sleep(20 * time.Millisecond)
 			if code := r.post("/answer", q.ID, "pw"); code != http.StatusNoContent {
@@ -382,14 +420,16 @@ func TestInnerHop(t *testing.T) {
 	r := newRig(t)
 	env, done := r.Env(Target{User: "gus", Host: "127.0.0.1", Hop: 1})
 	defer done(false)
-	cmd, out, _ := fakeChain(t, env, "Password: ", 2)
+	cmd, out, _ := r.fakeChain(env, 2, true, "Password: ", "Password: ")
 	if cmd.Wait() == nil || out.Len() > 0 || len(r.Pending()) > 0 {
 		t.Fatal("an inner hop was let in")
 	}
 	if !strings.Contains(r.logText(), "2 deep, with the token of the one 1 deep") {
 		t.Fatalf("logs: %s", r.logText())
 	}
-	cmd, out, _ = fakeSSH(t, env, "Password: ")
+	env, done = r.Env(Target{User: "gus", Host: "127.0.0.1", Hop: 1})
+	defer done(false)
+	cmd, out, _ = r.fakeSSH(env, "Password: ")
 	r.post("/answer", r.waiting().ID, "pw")
 	if cmd.Wait() != nil || out.String() != "pw\n" {
 		t.Fatal("the first hop was refused")
@@ -406,17 +446,17 @@ func TestHopTokens(t *testing.T) {
 	r := newRig(t)
 	one := Target{User: "hal", Host: "127.0.0.1", Port: 2201, Hop: 1, Hops: 2}
 	two := Target{User: "hal", Host: "127.0.0.1", Port: 2202, Hop: 2, Hops: 2}
-	env1, done1 := r.Env(one)
-	defer done1(false)
-	env2, done2 := r.Env(two)
-	defer done2(false)
-	if envValue(env2, tokenEnv+"_2") == "" || envValue(env2, tokenEnv) != "" {
-		t.Fatalf("hop 2's variables: %q", env2)
-	}
-	both := append(append([]string{}, env1...), env2...)
 	try := func(hop string, depth int, want *Target) {
 		t.Helper()
-		cmd, out, _ := fakeChain(t, append(append([]string{}, both...), HopEnv+"="+hop), "Password: ", depth)
+		env1, done1 := r.Env(one)
+		defer done1(false)
+		env2, done2 := r.Env(two)
+		defer done2(false)
+		if envValue(env2, tokenEnv+"_2") == "" || envValue(env2, tokenEnv) != "" {
+			t.Fatalf("hop 2's variables: %q", env2)
+		}
+		both := append(append([]string{}, env1...), env2...)
+		cmd, out, _ := r.fakeChain(append(both, HopEnv+"="+hop), depth, true, "Password: ")
 		if want == nil {
 			if cmd.Wait() == nil || out.Len() > 0 || len(r.Pending()) > 0 {
 				t.Fatalf("hop %s at depth %d was let in", hop, depth)
@@ -438,10 +478,129 @@ func TestHopTokens(t *testing.T) {
 	try("1", 2, &one)
 }
 
+// A token bound to one ssh answers no other process: not another child of
+// this one that runs the same program, not one that runs another copy of
+// the askpass, and Bind takes only a child of this process.
+func TestBind(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the peer check is Linux's")
+	}
+	r := newRig(t)
+	env, done := r.Env(Target{User: "ida", Host: "127.0.0.1"})
+	defer done(false)
+	if _, err := r.Bind(env, os.Getpid()); err == nil || !strings.Contains(err.Error(), "not a child") {
+		t.Fatalf("bound to this process itself: %v", err)
+	}
+	env, done = r.Env(Target{User: "ida", Host: "127.0.0.1"})
+	defer done(false)
+	owner, ownOut, _ := r.fakeSSH(env, "@sleep 1", "Password: ")
+	other, out, _ := r.fakeChain(env, 1, false, "Password: ")
+	if other.Wait() == nil || out.Len() > 0 || !strings.Contains(r.logText(), "is not the program of the ssh its token is bound to") {
+		t.Fatalf("another process was let in: %s", r.logText())
+	}
+	r.post("/answer", r.waiting().ID, "pw")
+	if owner.Wait() != nil || ownOut.String() != "pw\n" {
+		t.Fatalf("the bound ssh was refused: %q", ownOut)
+	}
+
+	// A copy of this program, as if the file had been replaced: SSH_ASKPASS
+	// is /proc/PID/exe, so only a changed environment could run it.
+	self, _ := os.Executable()
+	copied := filepath.Join(r.dir, "copy")
+	if b, err := exec.Command("cp", self, copied).CombinedOutput(); err != nil {
+		t.Fatal(err, string(b))
+	}
+	env, done = r.Env(Target{User: "ida", Host: "127.0.0.1"})
+	defer done(false)
+	if envValue(env, "SSH_ASKPASS") != fmt.Sprintf("/proc/%d/exe", os.Getpid()) {
+		t.Fatalf("SSH_ASKPASS: %q", env)
+	}
+	cmd, out, _ := r.fakeSSH(append(env, "SSH_ASKPASS="+copied), "Password: ")
+	if cmd.Wait() == nil || out.Len() > 0 || !strings.Contains(r.logText(), "does not run this program") {
+		t.Fatalf("another askpass program was let in: %s", r.logText())
+	}
+}
+
+// With an OpenSSH before 8.4 a host-key question must agree with the
+// known-hosts file, since a server's prompt could have its text.
+func TestOldSSH(t *testing.T) {
+	if _, err := exec.LookPath("ssh-keygen"); err != nil {
+		t.Skip("no ssh-keygen")
+	}
+	for v, want := range map[string]bool{"OpenSSH_9.6p1 Ubuntu-3ubuntu13.20, OpenSSL 3.0.13": true, "OpenSSH_8.4p1": true,
+		"OpenSSH_8.3p1": false, "OpenSSH_7.4p1, OpenSSL": false, "OpenSSH_for_Windows_9.5p1": true, "": false, "Sun_SSH_1.1": false} {
+		if newSSH(v) != want {
+			t.Errorf("%q: %v", v, !want)
+		}
+	}
+	dir := t.TempDir()
+	old := filepath.Join(dir, "ssh")
+	os.WriteFile(old, []byte("#!/bin/sh\necho 'OpenSSH_8.2p1 Ubuntu-4ubuntu0.5, OpenSSL 1.1.1f' >&2\n"), 0o700)
+	r := newRig(t, func(o *Options) { o.SSH = old })
+	if !r.oldSSH() {
+		t.Fatal("8.2 is old")
+	}
+	known := filepath.Join(dir, "known_hosts")
+	target := Target{User: "jo", Host: "127.0.0.1", Port: 2222, KnownHosts: known}
+	newType := strings.Replace(unknownKey, "established.", "established\nbut keys of different type are already known for this host.", 1)
+	check := func(kind, prompt string, t2 Target, ok bool) {
+		t.Helper()
+		if why := r.confirmHostKey(kind, prompt, t2); (why == "") != ok {
+			t.Errorf("%s with %q: %q", kind, t2.KnownHosts, why)
+		}
+	}
+	check(KindHostKey, unknownKey, target, true) // no file yet
+	check(KindHostKey, unknownKey, Target{User: "jo", Host: "127.0.0.1", Port: 2222}, false)
+	if b, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", filepath.Join(dir, "host")).CombinedOutput(); err != nil {
+		t.Fatal(err, string(b))
+	}
+	pub, _ := os.ReadFile(filepath.Join(dir, "host.pub"))
+	os.WriteFile(known, append([]byte("[127.0.0.1]:2222 "), pub...), 0o600)
+	check(KindHostKey, unknownKey, target, false)                                                // the host's key is known: a server's prompt
+	check(KindNewKeyType, newType, target, false)                                                // ED25519 is known
+	check(KindNewKeyType, strings.Replace(newType, "ED25519 key", "ECDSA key", 1), target, true) // a new type indeed
+	check(KindNewKeyType, newType, Target{User: "jo", Host: "127.0.0.1", Port: 2223, KnownHosts: known}, false)
+	check(KindHostKey, unknownKey, Target{User: "jo", Host: "127.0.0.1", Port: 2223, KnownHosts: known}, true)
+}
+
+// A changed key of a hop past the first is not fetched from here: the
+// person is told, and can only dismiss it.
+func TestReplaceInnerHop(t *testing.T) {
+	r := newRig(t)
+	target := Target{User: "kim", Host: "10.0.0.2", Hop: 2, Hops: 2}
+	if ok, err := r.AskReplaceKey(context.Background(), target, filepath.Join(r.dir, "known_hosts")); ok || err == nil {
+		t.Fatal("an inner hop's key was replaced")
+	}
+	q := r.waiting()
+	if q.Kind != KindNotice || q.Target != target || q.Remote {
+		t.Fatalf("question %+v", q)
+	}
+	if r.post("/accept", q.ID, "") != http.StatusNotFound || r.post("/cancel", q.ID, "") != http.StatusNoContent {
+		t.Fatal("a notice takes only a dismissal")
+	}
+}
+
+// A question for a target that was asked about before says how often.
+func TestAgain(t *testing.T) {
+	r := newRig(t)
+	target := Target{User: "lee", Host: "127.0.0.1"}
+	for i := 0; i < 3; i++ {
+		env, done := r.Env(target)
+		cmd, _, _ := r.fakeSSH(env, "Password: ")
+		q := r.waiting()
+		if q.Again != i {
+			t.Fatalf("question %d says again %d", i, q.Again)
+		}
+		r.post("/cancel", q.ID, "")
+		cmd.Wait()
+		done(false)
+	}
+}
+
 func TestDoneEndsQuestion(t *testing.T) {
 	r := newRig(t)
 	env, done := r.Env(Target{User: "carol", Host: "127.0.0.1"})
-	cmd, _, _ := fakeSSH(t, env, "Password: ")
+	cmd, _, _ := r.fakeSSH(env, "Password: ")
 	q := r.waiting()
 	done(false)
 	if cmd.Wait() == nil || len(r.Pending()) > 0 {
