@@ -1,0 +1,38 @@
+html, body { height: 100%; margin: 0; }
+body { display: flex; flex-direction: column; color: var(--bittle-fg); background: var(--bittle-bg); font: var(--bittle-font); }
+header { display: flex; align-items: center; gap: 16px; padding: 8px 12px; border-bottom: 1px solid var(--bittle-line); }
+header h1 { font-size: 16px; margin: 0; }
+#connection { margin-left: auto; color: var(--bittle-dim); }
+#connection[data-state=down] { color: var(--bittle-trouble); }
+main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(200px, 1fr) 2.5fr minmax(380px, 1.5fr); }
+aside { min-height: 0; overflow: auto; }
+#list { display: flex; flex-direction: column; border-right: 1px solid var(--bittle-line); }
+#sessions { flex: 1; min-height: 200px; }
+#more { border-left: 1px solid var(--bittle-line); padding: 0 8px; }
+details { border-bottom: 1px solid var(--bittle-line); padding: 6px 4px; }
+summary { cursor: pointer; font-weight: 600; }
+#detail { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+#detail[data-none] > :not(#none) { display: none; }
+#detail:not([data-none]) > #none { display: none; }
+#none { padding: 12px; color: var(--bittle-dim); }
+#status { padding: 6px 12px; border-bottom: 1px solid var(--bittle-line); }
+#approve { margin: 6px 12px; }
+#chat { flex: 1; height: auto; }
+#compose { border-top: 1px solid var(--bittle-line); }
+input, select, textarea, button { font: inherit; color: inherit; background: var(--bittle-bg); border: 1px solid var(--bittle-line); border-radius: 4px; padding: 3px 6px; }
+button:disabled { opacity: 0.5; }
+:focus-visible { outline: 2px solid var(--bittle-accent); outline-offset: 1px; }
+.b-setting { display: grid; grid-template-columns: 9em 1fr auto; gap: 2px 8px; align-items: center; margin-bottom: 8px; }
+.b-setting > .b-help, .b-setting > .bittle-error, .b-setting > fieldset { grid-column: 1 / -1; }
+.b-setting.b-own > label { font-weight: 600; }
+.b-help { color: var(--bittle-dim); }
+[aria-invalid=true] { border-color: var(--bittle-trouble); }
+fieldset.b-hops { border: 1px solid var(--bittle-line); border-radius: 4px; margin: 0 0 8px; }
+.b-hops ol { margin: 0; padding-left: 1.5em; }
+.b-hops li { display: flex; gap: 4px; margin: 2px 0; }
+.b-hops .b-port { width: 5em; }
+@media (max-width: 900px) {
+  main { display: flex; flex-direction: column; overflow: auto; }
+  #detail { min-height: 80vh; }
+  #list, #more { border: 0; overflow: visible; }
+}

@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="bittle-base" content="/api/">
+  <title>Bittle</title>
+  <link rel="stylesheet" href="/widgets/bittle.css">
+  <link rel="stylesheet" href="/widgets/chat.css">
+  <link rel="stylesheet" href="/widgets/approve.css">
+  <link rel="stylesheet" href="/page.css">
+  <script type="module" src="/api/secret/secret.js"></script>
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header>
+    <h1>Bittle</h1>
+    <span id="connection" role="status"></span>
+  </header>
+  <main>
+    <aside id="list" aria-label="Sessions">
+      <details id="new-box">
+        <summary>New session</summary>
+        <bittle-new-session id="new" fields="model workdir approve"></bittle-new-session>
+      </details>
+      <bittle-table id="sessions" src="/api/sessions" label="Sessions" follow></bittle-table>
+    </aside>
+    <section id="detail" aria-label="The session" data-none>
+      <p id="none">Start a session, or pick one from the list.</p>
+      <bittle-status id="status"></bittle-status>
+      <bittle-secret src="/api/secret/"></bittle-secret>
+      <bittle-approve id="approve"></bittle-approve>
+      <bittle-chat id="chat"></bittle-chat>
+      <bittle-compose id="compose"></bittle-compose>
+    </section>
+    <aside id="more" aria-label="Settings">
+      <details open>
+        <summary>Model connections</summary>
+        <bittle-connections></bittle-connections>
+      </details>
+      <details id="own-box" hidden>
+        <summary id="own-title">This session's settings</summary>
+        <bittle-settings id="own" scope="session"></bittle-settings>
+      </details>
+      <details>
+        <summary>Defaults for new sessions</summary>
+        <bittle-settings scope="defaults"></bittle-settings>
+      </details>
+      <details>
+        <summary>Global settings</summary>
+        <bittle-settings scope="global"></bittle-settings>
+      </details>
+    </aside>
+  </main>
+</body>
+</html>
