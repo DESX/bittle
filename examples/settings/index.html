@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="bittle-base" content="/api/">
+  <title>Bittle settings</title>
+  <link rel="stylesheet" href="/widgets/bittle.css">
+  <link rel="stylesheet" href="/page.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header>
+    <h1>Settings</h1>
+    <span id="connection" role="status"></span>
+  </header>
+  <main>
+    <section aria-labelledby="new-title">
+      <h2 id="new-title">New session</h2>
+      <bittle-new-session id="new" fields="model workdir"></bittle-new-session>
+    </section>
+    <section aria-labelledby="defaults-title">
+      <h2 id="defaults-title">Defaults for new sessions</h2>
+      <bittle-settings id="defaults" scope="defaults"></bittle-settings>
+      <h2>Global</h2>
+      <bittle-settings id="global" scope="global"></bittle-settings>
+    </section>
+    <section id="detail" aria-labelledby="session-title" data-none>
+      <h2 id="session-title">The session</h2>
+      <bittle-status id="status"></bittle-status>
+      <form id="send">
+        <textarea name="text" rows="2" placeholder="A message" aria-label="Message"></textarea>
+        <button>Send</button>
+      </form>
+      <p id="error" class="bittle-error" role="alert"></p>
+      <h3>Its own settings</h3>
+      <bittle-settings id="own" scope="session"></bittle-settings>
+    </section>
+  </main>
+</body>
+</html>
