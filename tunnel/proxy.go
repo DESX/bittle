@@ -153,13 +153,14 @@ func (ts *Tunnels) inbound(t *Tunnel, r *http.Response) {
 	h.Set("Referrer-Policy", "no-referrer")
 }
 
-// framed lets a cookie of the far end work in the application's frame, which
-// is another site: SameSite=None, which needs Secure (allowed on localhost).
+// framed makes a cookie of the far end host-only, so no Domain spreads it to
+// other tunnels, and lets it work in the application's frame, which is another
+// site: SameSite=None, which needs Secure (allowed on localhost).
 func framed(line string) string {
 	var parts []string
 	for i, p := range strings.Split(line, ";") {
 		a := strings.ToLower(strings.TrimSpace(p))
-		if i == 0 || !strings.HasPrefix(a, "samesite") && a != "secure" {
+		if i == 0 || !strings.HasPrefix(a, "samesite") && !strings.HasPrefix(a, "domain") && a != "secure" {
 			parts = append(parts, p)
 		}
 	}

@@ -23,7 +23,7 @@ func farEnd(w http.ResponseWriter, r *http.Request) {
 		io.Copy(c, rw)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: "far", Value: "1", SameSite: http.SameSiteLaxMode})
+	http.SetCookie(w, &http.Cookie{Name: "far", Value: "1", Domain: "localhost", SameSite: http.SameSiteLaxMode})
 	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: "forged"})
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	io.WriteString(w, "cookies=["+r.Header.Get("Cookie")+"] auth=["+r.Header.Get("Authorization")+"] origin=["+r.Header.Get("Origin")+"]")
@@ -99,7 +99,7 @@ func TestProxy(t *testing.T) {
 		t.Fatalf("page: %d %v", got.StatusCode, got.Header)
 	}
 	for _, set := range got.Header.Values("Set-Cookie") {
-		if strings.HasPrefix(set, cookieName) || !strings.Contains(set, "SameSite=None; Secure") {
+		if strings.HasPrefix(set, cookieName) || strings.Contains(set, "Domain") || !strings.Contains(set, "SameSite=None; Secure") {
 			t.Fatalf("far end's cookie passed as: %s", set)
 		}
 	}

@@ -95,3 +95,10 @@ Where the plan was silent, the simplest thing that fits. Each can be changed.
 * README.md names other tools because the task asks for that table. Rule 7 of the plan holds everywhere else.
 * The watchdog prompt ends with one example, `echo "It goes on."; bittle-ok`. Without it the 4B test model called `bittle-done` in watchdog turns (STATUS.md).
 * The system prompt's text on ending a task stays short. A longer one, when there was one command for both meanings, made the 14B test model kill jobs it should have left alone (STATUS.md).
+
+## tunnel
+
+* Over its budget: about 610 lines of Go without comments or blank lines, 720 with them, against 500. The rest of the contract made it so: one-time login codes, the far end's own cookies tracked by name, the `Sec-Fetch-Site` check, and the cookie rewrite that frames need. Trimming further would cut a check or readability.
+* Cookies are `SameSite=None; Secure`, not Strict: in Chromium a Strict or Lax cookie is neither set nor sent in the application's frame, which is another site (SECURITY.md).
+* It does not import `guard` yet: its Host and Origin checks are its own, a few lines, until guard exists.
+* `module.go`, the host adapter, is behind the build tag `bittle_host` until `host` is in the tree.
