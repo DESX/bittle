@@ -157,6 +157,69 @@ func TestStopDuringApproval(t *testing.T) {
 	}
 }
 
+// Rule 2: a program the gate edits runs as edited, and the model is told
+// what ran.
+func TestGateEdited(t *testing.T) {
+	r := newRig(t, "echo proposed")
+	r.gate = func(_ context.Context, s *Session, _ string) (string, bool, error) {
+		if p, n := s.Held(); p != 1 || n != 1 {
+			t.Errorf("Held: prompt %d, program %d", p, n)
+		}
+		return "echo edited", true, nil
+	}
+	h := r.open()
+	defer h.Close()
+	s, _ := h.Start("one")
+	s.Send("user", "go")
+	waitFor(t, "second request", func() bool { return r.model.count() == 2 })
+	p := lastText(r.model.last())
+	if !strings.Contains(p, "edited your last program") || !strings.Contains(p, "  echo edited") || !strings.Contains(p, "edited\n") {
+		t.Errorf("not told: %q", p)
+	}
+	if text, _ := h.File().Latest().Text("sessions.0.programs.0.text"); text != "echo edited" {
+		t.Errorf("the record's program: %q", text)
+	}
+}
+
+// A job that waited at the gate when the host stopped waits again when it
+// opens, with the same prompt; the model hears nothing of the restart.
+func TestGateAfterRestart(t *testing.T) {
+	r := newRig(t, "echo once")
+	r.gate = func(ctx context.Context, _ *Session, _ string) (string, bool, error) {
+		<-ctx.Done()
+		return "", false, ctx.Err()
+	}
+	h := r.open()
+	s, _ := h.Start("one")
+	s.Send("user", "go")
+	r.until(s, "approval")
+	h.Close()
+
+	got := make(chan [2]int, 1)
+	r.gate = func(_ context.Context, s *Session, program string) (string, bool, error) {
+		p, n := s.Held()
+		if program != "echo once" {
+			t.Errorf("held again: %q", program)
+		}
+		got <- [2]int{p, n}
+		return program, true, nil
+	}
+	h = r.open()
+	defer h.Close()
+	select {
+	case held := <-got:
+		if held != [2]int{1, 1} {
+			t.Errorf("Held: %v", held)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the gate was not asked again")
+	}
+	waitFor(t, "second request", func() bool { return r.model.count() == 2 })
+	if p := lastText(r.model.last()); !strings.Contains(p, "Program 1 ended") || strings.Contains(p, "not run") || strings.Contains(p, "started again") {
+		t.Errorf("told: %q", p)
+	}
+}
+
 // A message while the gate waits does not make the host answer looks for
 // ever; the model gets it once the program has run.
 func TestMessageDuringApproval(t *testing.T) {
