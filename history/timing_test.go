@@ -30,7 +30,7 @@ func get(t testing.TB, f *trak.File, query string) *Page {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := serve(context.Background(), f, q.Get)
+	p, err := serve(context.Background(), f, q.Get, func() (func(), bool) { return func() {}, true })
 	if err != nil {
 		t.Fatalf("%s: %v", query, err)
 	}
@@ -102,11 +102,11 @@ func TestTiming(t *testing.T) {
 			get(t, f, "session=1&turn=5000")
 		})
 		timed(t, path, c.name+": scripts --last 50", ms, func(f *trak.File) {
-			Write(f, 1, Query{Kind: "scripts", Last: 50}, io.Discard)
+			write(f, 1, query{Kind: "scripts", Last: 50}, io.Discard)
 		})
 		for _, kind := range []string{"user", "agent", "scripts", "outputs", "watchdog", "compactions"} {
 			timed(t, path, c.name+": all of "+kind, time.Second, func(f *trak.File) {
-				if n, err := Write(f, 1, Query{Kind: kind}, io.Discard); err != nil || n == 0 {
+				if n, err := write(f, 1, query{Kind: kind}, io.Discard); err != nil || n == 0 {
 					t.Errorf("%s: %d, %v", kind, n, err)
 				}
 			})

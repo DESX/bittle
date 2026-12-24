@@ -38,7 +38,7 @@ func everything(t *testing.T, f *trak.File, names []string) []Row {
 		cs = append(cs, &cursor{s: s, t: &turner{s: s}, list: name, hi: s.lists[name].Len()})
 	}
 	var rows []Row
-	err = merge(cs, func(it Item) (bool, error) {
+	err = merge(cs, func(it item) (bool, error) {
 		turn := 0
 		for _, v := range prompts {
 			if v < it.Version {

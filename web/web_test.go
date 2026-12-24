@@ -293,17 +293,24 @@ func TestStreamResumesAndStartsOver(t *testing.T) {
 	r.post("/sessions", `{"name":"a"}`)
 	first := next(t, ch, "an event", func(e event) bool { return e.ID != "" })
 	stop()
+	parts := strings.Split(first.ID, "-")
+	if len(parts) != 3 || parts[2] == "0" || parts[2] != fmt.Sprint(first.Data["version"]) {
+		t.Fatalf("an id without the event's version: %q %v", first.ID, first.Data)
+	}
 	r.post("/sessions/1/move", `{"folder":"f"}`)
 	r.post("/sessions/1/hide", `{"hidden":true}`)
 
-	// Back with the last id: what came meanwhile, then live.
-	ch, stop = r.stream(first.ID)
-	if e := <-ch; e.Data["resumed"] != true {
-		t.Fatalf("resume: %+v", e)
+	// Back with the last id: what came meanwhile, then live. An id without
+	// a version, as before, resumes too.
+	for _, id := range []string{first.ID, parts[0] + "-" + parts[1]} {
+		ch, stop = r.stream(id)
+		if e := <-ch; e.Data["resumed"] != true {
+			t.Fatalf("resume from %s: %+v", id, e)
+		}
+		next(t, ch, "the move", func(e event) bool { return e.Data["kind"] == "web_folder" })
+		next(t, ch, "the hide", func(e event) bool { return e.Data["kind"] == "web_hidden" })
+		stop()
 	}
-	next(t, ch, "the move", func(e event) bool { return e.Data["kind"] == "web_folder" })
-	next(t, ch, "the hide", func(e event) bool { return e.Data["kind"] == "web_hidden" })
-	stop()
 
 	for _, id := range []string{"old-1", "garbage", r.w.hub.epoch + "-99999"} {
 		ch, stop = r.stream(id)
@@ -322,8 +329,8 @@ func TestStreamResumesAndStartsOver(t *testing.T) {
 	}
 	ch2, stop2 := r.stream(first.ID)
 	defer stop2()
-	if e := <-ch2; e.Data["resumed"] != false {
-		t.Fatalf("resumed across a cut: %+v", e)
+	if e := <-ch2; e.Data["resumed"] != false || fmt.Sprint(e.Data["version"]) != parts[2] {
+		t.Fatalf("resumed across a cut, or without the id's version: %+v", e)
 	}
 	r.post("/sessions/1/rename", `{"name":"b"}`)
 	next(t, ch2, "an event after the cut", func(e event) bool { return e.Data["kind"] == "web_name" })
@@ -332,7 +339,7 @@ func TestStreamResumesAndStartsOver(t *testing.T) {
 	}
 
 	// A listener that falls behind is cut off; it comes back with its id.
-	c, _, _ := r.w.hub.join("")
+	c, _, _, _ := r.w.hub.join("")
 	for i := 0; i <= queue; i++ {
 		r.w.hub.event(host.Event{Kind: "test"})
 	}
@@ -421,4 +428,75 @@ func TestOutput(t *testing.T) {
 	if _, body, _ = r.do("GET", "/sessions/1/programs/2/output", "", false); len(body) != pageOut {
 		t.Errorf("the default range is %d bytes", len(body))
 	}
+}
+
+// The output file is in the program's folder, which the program can change:
+// web serves no link, never waits on a FIFO, and takes an ended program's
+// size from its record. (A hostile review's probe.)
+func TestOutputFileTheProgramChanged(t *testing.T) {
+	r := open(t, t.TempDir(),
+		"echo original; bittle done",
+		"echo two; bittle done",
+		"echo three; bittle done",
+		`f=$(find . -path '*out/1.txt'); rm "$f"; ln -s /etc/hostname "$f"
+f=$(find . -path '*out/2.txt'); rm "$f"; mkfifo "$f"
+f=$(find . -path '*out/3.txt'); echo more >> "$f"; bittle done`)
+	ch, stop := r.stream("")
+	defer stop()
+	r.post("/sessions", `{"name":"o","text":"go"}`)
+	for i, text := range []string{"two", "three", "tamper"} {
+		next(t, ch, "idle", state("idle"))
+		r.post("/sessions/1/send", fmt.Sprintf(`{"text":%q}`, text))
+		next(t, ch, fmt.Sprint("program ", i+2), func(e event) bool { return e.Data["kind"] == fmt.Sprintf("programs.%d.end", i+1) })
+	}
+	next(t, ch, "idle", state("idle"))
+
+	if code, body, _ := r.do("GET", "/sessions/1/programs/1/output", "", false); code != 404 || strings.Contains(body, "original") {
+		t.Errorf("a link: %d %q", code, body)
+	}
+	c := &http.Client{Timeout: 2 * time.Second}
+	for i := 0; i < 5; i++ {
+		res, err := c.Get(r.srv.URL + "/sessions/1/programs/2/output")
+		if err != nil {
+			t.Fatalf("a FIFO holds the request: %v", err)
+		}
+		res.Body.Close()
+		if res.StatusCode != 404 {
+			t.Errorf("a FIFO: %d", res.StatusCode)
+		}
+	}
+	code, body, hd := r.do("GET", "/sessions/1/programs/3/output", "", false)
+	if code != 200 || body != "three\n" || hd.Get("X-Bittle-Size") != "6" {
+		t.Errorf("a file that grew after its end: %d %q %v", code, body, hd)
+	}
+}
+
+// A session's program is its job, not the watchdog program that looks at
+// it, and web finds it again after the host cut it off.
+func TestRunningIsTheJob(t *testing.T) {
+	dir := t.TempDir()
+	fake := backend.Replies("sleep 3; bittle done", "sleep 1; bittle ok", "bittle ok", "bittle ok", "bittle ok")
+	h, err := host.Open(host.Options{File: filepath.Join(dir, "record.trak"), Modules: []host.Module{Module()},
+		Spec: func(*host.Session) (host.Spec, error) {
+			return host.Spec{Model: fake, Runner: shell.Runner(shell.Options{Workdir: dir}),
+				Limits: host.Limits{Watchdog: 300 * time.Millisecond, WatchdogMin: 100 * time.Millisecond}}, nil
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := New(h, Options{Beat: 100 * time.Millisecond})
+	r := &rig{t, dir, h, w, httptest.NewServer(w), fake}
+	t.Cleanup(r.close)
+	ch, stop := r.stream("")
+	defer stop()
+	r.post("/sessions", `{"name":"w","text":"go"}`)
+	next(t, ch, "the watchdog program", func(e event) bool { return e.Data["kind"] == "programs" && e.Data["program"] == 2.0 })
+	if s := r.session(1); s.Program != 1 || s.Doing != "sleep 3; bittle done" {
+		t.Errorf("while the watchdog program runs: %+v", s)
+	}
+	r.w.hub.event(host.Event{Kind: "lost"})
+	if s := r.session(1); s.Program != 1 {
+		t.Errorf("after the host cut web off: %+v", s)
+	}
+	r.wait("the end", func() bool { return r.session(1).Program == 0 })
 }

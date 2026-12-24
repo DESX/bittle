@@ -11,17 +11,20 @@
 //   post(path, body)            Error whose message is the server's, with .status
 //   subscribe(fn)               fn(event) for each event of the stream, until
 //                               the returned function is called. An event is
-//                               {session, kind, path?, text?, program?, prompt?}
-//                               as host tells it, or {kind: "reset"} when the
-//                               stream opened without its past: read again what
-//                               is shown
+//                               {session, kind, path?, text?, program?, prompt?,
+//                               version} as host tells it, or {kind: "reset",
+//                               version} when the stream opened without its
+//                               past: read again what is shown, or the record's
+//                               items after version, the last one this page had
+//                               (0: none)
 //   connection(fn)              fn({state, error}) now and on each change; state
 //                               is "connecting", "open" or "down"
 //
 // The event stream is one fetch per page, opened by the first subscriber and
 // closed after the last. It resumes with Last-Event-ID, and comes back after
 // a drop, a server restart or a missed heartbeat, waiting longer each time it
-// fails (half a second, doubling, at most 15 s).
+// fails (half a second, doubling, at most 15 s); the wait starts over only
+// after a stream that stayed open for three beats.
 
 const meta = document.querySelector('meta[name="bittle-base"]');
 let base = new URL(meta?.content || '/', location.href);
@@ -129,6 +132,8 @@ async function stream(stop) {
     const end = () => one.abort();
     stop.addEventListener('abort', end, { once: true });
     let quiet;
+    let opened = 0; // when hello came
+    let beat = 15000;
     const alive = (ms) => { clearTimeout(quiet); quiet = setTimeout(() => one.abort(new Error('no heartbeat')), ms); };
     alive(20000);
     try {
@@ -137,7 +142,6 @@ async function stream(stop) {
       if (!res.ok) throw await problem(res);
       const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
       let buf = '';
-      let beat = 15000;
       for (;;) {
         const { value, done } = await reader.read();
         if (done) break;
@@ -150,9 +154,9 @@ async function stream(stop) {
           if (ev.event === 'hello') {
             const hello = JSON.parse(ev.data);
             beat = hello.beat || beat;
-            tries = 0;
+            opened = Date.now();
             tell('open');
-            if (!hello.resumed) deliver({ kind: 'reset' });
+            if (!hello.resumed) deliver({ kind: 'reset', version: hello.version || 0 });
           } else if (ev.event === 'message' && ev.data) {
             deliver(JSON.parse(ev.data));
           }
@@ -168,6 +172,9 @@ async function stream(stop) {
       clearTimeout(quiet);
       stop.removeEventListener('abort', end);
     }
+    // A stream that lived a few beats was fine: the next try is quick. One
+    // that ends at once after its hello still backs off.
+    if (opened && Date.now() - opened >= 3 * beat) tries = 0;
     const wait = Math.min(15000, 500 * 2 ** tries++);
     await sleep(wait * (0.75 + Math.random() / 2), stop);
   }

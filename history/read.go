@@ -8,24 +8,25 @@ import (
 	trak "github.com/desx/trak/go"
 )
 
-// Item is one item of a session's record, as history reads it.
-type Item struct {
-	ID      string // its record path, such as "sessions.0.inbox.3"
-	Version uint64 // the file's order
-	Turn    int    // the prompt it belongs to, from 1 (see turner)
-	Time    time.Time
-	List    string // inbox, messages, replies or programs
-	Source  string // inbox: who sent it
-	Kind    string // programs: job, watchdog or monitor
-	Use     string // replies: run, not_run, refused, notes, dropped, failed
-	Text    string
-	Program int    // programs: its number, from 1
-	File    string // programs: the file of its full output
-	End     *End   // programs: how it ended; nil while it runs
+// item is one item of a session's record, as history reads it.
+type item struct {
+	ID       string // its record path, such as "sessions.0.inbox.3"
+	Version  uint64 // the file's order
+	Turn     int    // the prompt it belongs to, from 1 (see turner)
+	Time     time.Time
+	List     string // inbox, messages, replies or programs
+	Source   string // inbox: who sent it
+	Kind     string // programs: job, watchdog or monitor; messages: start, chat, done or blocked
+	Use      string // replies: run, not_run, refused, notes, dropped, failed
+	Text     string
+	Program  int     // programs: its number, from 1; messages: the program it came from
+	Watchdog bool    // messages: from a watchdog program
+	File     string  // programs: the file of its full output
+	End      *ending // programs: how it ended; nil while it runs
 }
 
-// End is how a program ended, as the record keeps it.
-type End struct {
+// ending is how a program ended, as the record keeps it.
+type ending struct {
 	Created    trak.Append `trak:",created"`
 	How        string
 	Bytes      int64
@@ -198,21 +199,23 @@ func (s *session) start(list string, t int) (uint64, error) {
 
 // record is every field of the lists history reads; each has some of them.
 type record struct {
-	Created trak.Append `trak:",created"`
-	Path    string      `trak:",path"`
-	Source  string
-	Kind    string
-	Use     string
-	Text    string
-	Prompt  int
-	Output  *trak.List
-	End     *trak.List
+	Created  trak.Append `trak:",created"`
+	Path     string      `trak:",path"`
+	Source   string
+	Kind     string
+	Use      string
+	Text     string
+	Prompt   int
+	Program  int
+	Watchdog bool
+	Output   *trak.List
+	End      *trak.List
 }
 
 // read gives the items of rows lo to hi of a list, in order.
-func (s *session) read(t *turner, list string, lo, hi uint64, fn func(Item) error) error {
+func (s *session) read(t *turner, list string, lo, hi uint64, fn func(item) error) error {
 	return s.lists[list].Range(lo, hi, func(m uint64, x any) error {
-		it := Item{List: list}
+		it := item{List: list}
 		switch x := x.(type) {
 		case trak.Leaf: // a list of texts, as messaging's may be
 			a, err := x.Created()
@@ -227,6 +230,9 @@ func (s *session) read(t *turner, list string, lo, hi uint64, fn func(Item) erro
 			}
 			it.ID, it.Version, it.Time = r.Path, r.Created.Version, r.Created.Time
 			it.Source, it.Kind, it.Use, it.Text = r.Source, r.Kind, r.Use, r.Text
+			if list == "messages" {
+				it.Program, it.Watchdog = r.Program, r.Watchdog
+			}
 			if list == "replies" {
 				it.Turn = r.Prompt + 1
 			}
@@ -250,12 +256,12 @@ func (s *session) read(t *turner, list string, lo, hi uint64, fn func(Item) erro
 }
 
 // program reads a program's file and end.
-func program(it *Item, r record) error {
+func program(it *item, r record) error {
 	files, err := trak.Items[string](r.Output, 0, 1)
 	if err != nil {
 		return err
 	}
-	ends, err := trak.Items[End](r.End, max(r.End.Len(), 1)-1, r.End.Len())
+	ends, err := trak.Items[ending](r.End, max(r.End.Len(), 1)-1, r.End.Len())
 	if len(files) > 0 {
 		it.File = files[0]
 	}
@@ -271,16 +277,16 @@ type cursor struct {
 	t       *turner
 	list    string
 	row, hi uint64
-	buf     []Item
+	buf     []item
 	piece   uint64 // rows the next read takes: from 8, doubled to 64
 }
 
 // peek is the cursor's next item, or nil at its end.
-func (c *cursor) peek() (*Item, error) {
+func (c *cursor) peek() (*item, error) {
 	if len(c.buf) == 0 && c.row < c.hi {
 		c.piece = min(max(c.piece*2, 8), 64)
 		end := min(c.row+c.piece, c.hi)
-		if err := c.s.read(c.t, c.list, c.row, end, func(it Item) error {
+		if err := c.s.read(c.t, c.list, c.row, end, func(it item) error {
 			c.buf = append(c.buf, it)
 			return nil
 		}); err != nil {
@@ -296,10 +302,10 @@ func (c *cursor) peek() (*Item, error) {
 
 // merge gives the items of the cursors in the file's order, until fn says
 // stop or they end.
-func merge(cs []*cursor, fn func(Item) (more bool, err error)) error {
+func merge(cs []*cursor, fn func(item) (more bool, err error)) error {
 	for {
 		var next *cursor
-		var first *Item
+		var first *item
 		for _, c := range cs {
 			it, err := c.peek()
 			if err != nil {

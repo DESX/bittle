@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,8 +21,10 @@ const (
 
 // hub is web's one subscription to the host. It numbers the events, keeps
 // the last of them for streams that resume, and hands them to the streams.
-// Its ids are "epoch-seq"; the epoch is new for each subscription, so an id
-// from before a restart, or from before the host cut web off, can't resume.
+// Its ids are "epoch-seq-version": the epoch is new for each subscription,
+// so an id from before a restart, or from before the host cut web off, can't
+// resume; the version is the event's Event.Version, which a stream that
+// can't resume gives back in its hello, for reading the record after it.
 type hub struct {
 	w      *Web
 	mu     sync.Mutex
@@ -73,7 +76,7 @@ func (h *hub) event(e host.Event) {
 			c.stop()
 		}
 		h.w.mu.Lock()
-		clear(h.w.meta) // read again from the record
+		clear(h.w.meta) // read again from the record and the host
 		h.w.mu.Unlock()
 		h.subscribe()
 		return
@@ -93,8 +96,9 @@ func (h *hub) event(e host.Event) {
 		Text    string `json:"text,omitempty"`
 		Program int    `json:"program,omitempty"`
 		Prompt  int    `json:"prompt,omitempty"`
-	}{e.Session, e.Kind, e.Path, e.Text, e.Program, e.Prompt})
-	it := item{h.seq, e, []byte(fmt.Sprintf("id: %s-%d\ndata: %s\n\n", h.epoch, h.seq, data))}
+		Version uint64 `json:"version"`
+	}{e.Session, e.Kind, e.Path, e.Text, e.Program, e.Prompt, e.Version})
+	it := item{h.seq, e, []byte(fmt.Sprintf("id: %s-%d-%d\ndata: %s\n\n", h.epoch, h.seq, e.Version, data))}
 	if len(h.kept) == ring {
 		h.kept = h.kept[1:]
 	}
@@ -108,11 +112,17 @@ func (h *hub) event(e host.Event) {
 	}
 }
 
-// track keeps the status of a session up to date.
+// track keeps the status of a session up to date. Only a job counts as
+// running: a watchdog or monitor program is the host's look at it.
 func (w *Web) track(e host.Event) {
 	s := w.h.Session(e.Session)
 	if s == nil {
 		return
+	}
+	job := false
+	if e.Kind == "programs" {
+		kind, _ := w.h.File().Latest().Text(e.Path + ".kind")
+		job = kind == "job"
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -121,7 +131,9 @@ func (w *Web) track(e host.Event) {
 	case e.Kind == "state":
 		m.since = time.Now().UnixMilli()
 	case e.Kind == "programs":
-		m.running = append(m.running, e.Program)
+		if job && !slices.Contains(m.running, e.Program) { // get may have found it
+			m.running = append(m.running, e.Program)
+		}
 	case strings.HasPrefix(e.Kind, "programs.") && strings.HasSuffix(e.Kind, ".end"):
 		for i, p := range m.running {
 			if p == e.Program {
@@ -133,26 +145,29 @@ func (w *Web) track(e host.Event) {
 }
 
 // join adds a listener. With the id of the last event a stream had, it also
-// gives the events after it, if they are all still kept.
-func (h *hub) join(last string) (c *conn, missed []item, resumed bool) {
+// gives the events after it, if they are all still kept, and that event's
+// version, whether or not it can resume.
+func (h *hub) join(last string) (c *conn, missed []item, resumed bool, version uint64) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	c = &conn{ch: make(chan item, queue), cut: make(chan struct{})}
 	if h.closed {
 		c.stop()
-		return c, nil, false
+		return c, nil, false, 0
 	}
 	h.conns[c] = true
 	epoch, n, _ := strings.Cut(last, "-")
+	n, v, _ := strings.Cut(n, "-")
+	version, _ = strconv.ParseUint(v, 10, 64)
 	seq, err := strconv.ParseUint(n, 10, 64)
 	if err != nil || epoch != h.epoch || seq > h.seq {
-		return c, nil, false
+		return c, nil, false, version
 	}
 	first := h.seq + 1 - uint64(len(h.kept)) // the seq of kept[0]
 	if seq+1 < first {
-		return c, nil, false
+		return c, nil, false, version
 	}
-	return c, append([]item(nil), h.kept[seq+1-first:]...), true
+	return c, append([]item(nil), h.kept[seq+1-first:]...), true, version
 }
 
 func (h *hub) leave(c *conn) {
@@ -174,8 +189,9 @@ func (h *hub) close() {
 }
 
 // events is the event stream (SSE). It opens with a hello event that says
-// whether it resumed after Last-Event-ID; if not, the client reads again what
-// it shows. A beat event comes every Options.Beat, so a dead connection is
+// whether it resumed after Last-Event-ID, and the version that id holds; if
+// it did not resume, the client reads again what it shows, or the record's
+// items after that version. A beat event comes every Options.Beat, so a dead connection is
 // noticed; the stream ends when it falls behind or the host cut web off,
 // and the client comes back.
 func (w *Web) events(rw http.ResponseWriter, r *http.Request) {
@@ -184,14 +200,15 @@ func (w *Web) events(rw http.ResponseWriter, r *http.Request) {
 	hd.Set("Content-Type", "text/event-stream")
 	hd.Set("Cache-Control", "no-store")
 	hd.Set("X-Accel-Buffering", "no")
-	c, missed, resumed := w.hub.join(r.Header.Get("Last-Event-ID"))
+	c, missed, resumed, version := w.hub.join(r.Header.Get("Last-Event-ID"))
 	defer w.hub.leave(c)
 	send := func(b []byte) bool {
 		rc.SetWriteDeadline(time.Now().Add(2 * w.o.Beat)) // a dead peer ends the stream
 		_, err := rw.Write(b)
 		return err == nil
 	}
-	hello := fmt.Sprintf("event: hello\ndata: {\"resumed\":%t,\"beat\":%d}\n\n", resumed, w.o.Beat.Milliseconds())
+	hello := fmt.Sprintf("event: hello\ndata: {\"resumed\":%t,\"beat\":%d,\"version\":%d}\n\n",
+		resumed, w.o.Beat.Milliseconds(), version)
 	if !send([]byte(hello)) {
 		return
 	}

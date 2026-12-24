@@ -8,6 +8,9 @@ import (
 	"strconv"
 	"sync/atomic"
 	"time"
+
+	"github.com/desx/bittle/host"
+	trak "github.com/desx/trak/go"
 )
 
 const (
@@ -40,7 +43,7 @@ func (w *Web) output(rw http.ResponseWriter, r *http.Request) {
 		fail(http.StatusNotFound, errors.New("no such session or program"))
 		return
 	}
-	c, _, _ := w.hub.join("") // first, so the program's end can't slip by
+	c, _, _, _ := w.hub.join("") // first, so the program's end can't slip by
 	defer w.hub.leave(c)
 	parts := make(chan []byte, 256)
 	var over atomic.Bool // the stream fell behind the program
@@ -60,14 +63,10 @@ func (w *Web) output(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f, err := w.o.Open(s, file)
-	var size int64
 	if err == nil {
 		defer f.Close()
-		st, serr := f.Stat()
-		if serr != nil || !st.Mode().IsRegular() {
-			f, err = nil, errors.New("not a file")
-		} else {
-			size = st.Size()
+		if st, serr := f.Stat(); serr != nil || !st.Mode().IsRegular() {
+			f, err = nil, errors.New("not a regular file")
 		}
 	}
 	hd := rw.Header()
@@ -79,12 +78,20 @@ func (w *Web) output(rw http.ResponseWriter, r *http.Request) {
 			fail(http.StatusNotFound, fmt.Errorf("the output file can't be read here: %v", err))
 			return
 		}
+		// The size is the record's, not the file's: the program's folder is
+		// the model's, and the file may change. The answer is streamed, so
+		// a file that shrank meanwhile ends it early, and one that grew adds
+		// nothing.
+		size, ok := w.ended(s, p)
+		if !ok {
+			st, _ := f.Stat()
+			size = st.Size() // the end is not recorded yet
+		}
 		offset = min(offset, size)
 		hd.Set("X-Bittle-Offset", strconv.FormatInt(offset, 10))
 		hd.Set("X-Bittle-Size", strconv.FormatInt(size, 10))
 		hd.Set("X-Bittle-Running", "0")
-		hd.Set("Content-Length", strconv.FormatInt(min(limit, size-offset), 10))
-		io.Copy(rw, io.NewSectionReader(f, offset, limit))
+		io.Copy(rw, io.NewSectionReader(f, offset, min(limit, size-offset)))
 		return
 	}
 
@@ -123,6 +130,19 @@ func (w *Web) output(rw http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+}
+
+// ended is the size of program p's output, as its recorded end says.
+func (w *Web) ended(s *host.Session, p int) (int64, bool) {
+	l, err := w.h.File().Latest().List(fmt.Sprintf("%s.programs.%d.end", s.Path(), p-1))
+	if err != nil || l.Len() == 0 {
+		return 0, false
+	}
+	ends, err := trak.Items[struct{ Bytes int64 }](l, l.Len()-1, l.Len())
+	if err != nil || len(ends) != 1 {
+		return 0, false
+	}
+	return ends[0].Bytes, true
 }
 
 // pass writes what of part, which starts at pos, lies in [next, end).

@@ -27,9 +27,13 @@ type rig struct {
 // open runs a host with messaging, shell's local runner and the fake model,
 // and sends the person's first message.
 func open(t *testing.T, lim host.Limits, model *backend.Fake) *rig {
+	return openWith(t, messaging.Module(), lim, model)
+}
+
+func openWith(t *testing.T, m host.Module, lim host.Limits, model *backend.Fake) *rig {
 	r := &rig{t: t, dir: t.TempDir(), model: model}
 	runner := shell.Runner(shell.Options{Workdir: r.dir, Folder: ".bittle/1"})
-	h, err := host.Open(host.Options{File: filepath.Join(r.dir, "record.trak"), Modules: []host.Module{messaging.Module()},
+	h, err := host.Open(host.Options{File: filepath.Join(r.dir, "record.trak"), Modules: []host.Module{m},
 		Spec: func(*host.Session) (host.Spec, error) {
 			return host.Spec{Model: model, Runner: runner, Limits: lim}, nil
 		}})
@@ -141,6 +145,20 @@ func TestLastMessage(t *testing.T) {
 	}
 }
 
+// Each done event keeps its own kind, though blocked's flag is set before
+// the host's done event before it is told; messages lose control
+// characters. (A hostile review's findings.)
+func TestKindsInOrder(t *testing.T) {
+	r := open(t, host.Limits{}, backend.Replies("bittle start 1 \"Asking\"\nbittle chat $'\\e[2Kclean'\nbittle done first; bittle blocked second"))
+	got := r.until(4)
+	want := []string{"start Asking", "chat [2Kclean", "done first", "blocked second"}
+	for i, w := range want {
+		if i >= len(got) || got[i].Kind+" "+got[i].Text != w {
+			t.Fatalf("message %d: %+v, want %q", i, got, w)
+		}
+	}
+}
+
 // A refused reply does not run, and its problem is in the next prompt.
 func TestRefusal(t *testing.T) {
 	r := open(t, host.Limits{}, backend.Replies("touch made\nbittle start 1 \"Making\"", "bittle start 1 \"Listing\"\nls\nbittle done \"listed\""))
@@ -158,16 +176,20 @@ func TestRefusal(t *testing.T) {
 
 // LEVEL sets when the job is first looked at.
 func TestLevel(t *testing.T) {
-	old := messaging.Levels
-	messaging.Levels = [4]int{1, 30, 120, 240}
-	defer func() { messaging.Levels = old }()
+	if messaging.Levels() != [4]int{10, 30, 120, 240} || !strings.Contains(messaging.Module().Prompt, "1 up to 10 s, 2 up to 30 s") {
+		t.Error("the default levels")
+	}
+	fast := messaging.New(messaging.Options{Levels: [4]int{1, 30, 120, 240}})
+	if !strings.Contains(fast.Prompt, "1 up to 1 s") {
+		t.Errorf("the prompt does not name the levels: %q", fast.Prompt)
+	}
 	lim := host.Limits{WatchdogMin: 100 * time.Millisecond}
-	r := open(t, lim, backend.Replies("bittle start 1 \"Napping\"\nsleep 2.5\nbittle done \"Up\"", "echo fine; bittle ok"))
+	r := openWith(t, fast, lim, backend.Replies("bittle start 1 \"Napping\"\nsleep 2.5\nbittle done \"Up\"", "echo fine; bittle ok"))
 	r.until(2)
 	if a := r.model.Asked(); len(a) != 2 || a[1].Kind != "watchdog" {
 		t.Errorf("level 1 (1 s) got no watchdog turn: %d requests", len(a))
 	}
-	r = open(t, lim, backend.Replies("bittle start 2 \"Napping\"\nsleep 2.5\nbittle done \"Up\""))
+	r = openWith(t, fast, lim, backend.Replies("bittle start 2 \"Napping\"\nsleep 2.5\nbittle done \"Up\""))
 	r.until(2)
 	if a := r.model.Asked(); len(a) != 1 {
 		t.Errorf("level 2 (30 s) got a watchdog turn: %d requests", len(a))

@@ -12,16 +12,23 @@ import (
 	"github.com/desx/bittle/host"
 )
 
-// Levels are the watchdog times of the start call's LEVEL 1 to 4, in
-// seconds: when a job of that level is first looked at. They are the old
-// engine's defaults. Module takes a copy, so a change counts for the
-// modules made after it.
-var Levels = [4]int{10, 30, 120, 240}
+// Levels are the default watchdog times of the start call's LEVEL 1 to 4,
+// in seconds: when a job of that level is first looked at. They are the old
+// engine's.
+func Levels() [4]int { return [4]int{10, 30, 120, 240} }
+
+// Options set up messaging; the zero value is the defaults.
+type Options struct {
+	Levels [4]int // the watchdog time of each LEVEL, in seconds; zero: Levels()
+}
 
 // Message is one item of a session's messages list. Its time is the one trak
 // records with each append.
 type Message struct {
-	Who      string `trak:"who"`      // agent
+	// Who is always agent for now. It stays so the record says who speaks
+	// on its own, and a later speaker, such as another module, needs no
+	// new schema.
+	Who      string `trak:"who"`
 	Kind     string `trak:"kind"`     // start, chat, done or blocked; done and blocked end the task
 	Text     string `trak:"text"`     // what the person reads
 	Program  int    `trak:"program"`  // the program it came from, from 1
@@ -66,19 +73,26 @@ type state struct {
 	levels   [4]int
 	mu       sync.Mutex
 	sessions map[int]*host.Session
-	prompt   map[int]int    // a session's last reply: the prompt it answers
-	programs map[key]int    // a running program: the prompt it answers
-	starts   map[key]string // a job's start message, until its program is recorded
-	blocked  map[key]bool   // blocked was called: the done that follows is a question
+	prompt   map[int]int      // a session's last reply: the prompt it answers
+	programs map[key]int      // a running program: the prompt it answers
+	starts   map[key]string   // a job's start message, until its program is recorded
+	blocked  map[key][]string // blocked's texts whose done events have not come
 }
 
-// Module is messaging, for host.Options.Modules.
-func Module() host.Module {
-	m := &state{levels: Levels, sessions: map[int]*host.Session{}, prompt: map[int]int{},
-		programs: map[key]int{}, starts: map[key]string{}, blocked: map[key]bool{}}
+// Module is messaging with the defaults, for host.Options.Modules.
+func Module() host.Module { return New(Options{}) }
+
+// New is messaging with o, for host.Options.Modules.
+func New(o Options) host.Module {
+	if o.Levels == ([4]int{}) {
+		o.Levels = Levels()
+	}
+	lv := o.Levels
+	m := &state{levels: lv, sessions: map[int]*host.Session{}, prompt: map[int]int{},
+		programs: map[key]int{}, starts: map[key]string{}, blocked: map[key][]string{}}
 	return host.Module{
 		Name:    "messaging",
-		Prompt:  fmt.Sprintf(prompt, Levels[0], Levels[1], Levels[2], Levels[3]),
+		Prompt:  fmt.Sprintf(prompt, lv[0], lv[1], lv[2], lv[3]),
 		Session: schemaSession,
 		Types:   schemaTypes,
 		Check: func(s *host.Session, reply string) string {
@@ -131,11 +145,12 @@ func (m *state) event(e host.Event) {
 			delete(m.starts, k)
 		}
 	case e.Kind == "done":
+		// A done event of blocked's has its text; one of the host's done may
+		// come first, as in "done x; blocked y", so the text says which.
 		kind, text = "done", e.Text
-		if m.blocked[k] {
-			kind = "blocked"
+		if b := m.blocked[k]; len(b) > 0 && b[0] == e.Text {
+			kind, m.blocked[k] = "blocked", b[1:]
 		}
-		delete(m.blocked, k)
 	case end:
 		delete(m.programs, k)
 		delete(m.blocked, k)
@@ -155,7 +170,7 @@ func (m *state) add(s *host.Session, k key, kind, text string, watchdog bool) er
 	m.mu.Lock()
 	p := m.programs[k]
 	m.mu.Unlock()
-	return s.Append("messages", Message{"agent", kind, text, k.program, p, watchdog})
+	return s.Append("messages", Message{"agent", kind, clean(text), k.program, p, watchdog})
 }
 
 // text is a command's TEXT. shell gives standard input's text for an
@@ -190,11 +205,13 @@ func (m *state) block(c host.Call) int {
 	}
 	k := key{c.Session.Number(), c.Program}
 	m.mu.Lock()
-	m.blocked[k] = true
+	m.blocked[k] = append(m.blocked[k], t)
 	m.mu.Unlock()
 	if err := c.Session.Done(c.Program, t); err != nil {
 		m.mu.Lock()
-		delete(m.blocked, k)
+		if b := m.blocked[k]; len(b) > 0 {
+			m.blocked[k] = b[:len(b)-1]
+		}
 		m.mu.Unlock()
 		fmt.Fprintln(c.Out, err)
 		return 1
