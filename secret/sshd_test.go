@@ -68,8 +68,8 @@ func TestRealLogin(t *testing.T) {
 	start()
 	defer func() { stop() }()
 
-	target := Target{User: me.Username, Host: "127.0.0.1", Port: port, Hop: 1, Purpose: "a test"}
 	known := filepath.Join(dir, "known_hosts")
+	target := Target{User: me.Username, Host: "127.0.0.1", Port: port, Hop: 1, Purpose: "a test", KnownHosts: known}
 	var stderrs []string
 	login := func() bool {
 		env, done := r.Env(target)

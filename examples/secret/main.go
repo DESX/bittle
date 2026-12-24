@@ -36,7 +36,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "usage: secret [-p PORT] [-known-hosts FILE] user@host")
 		os.Exit(2)
 	}
-	target := secret.Target{User: user, Host: host, Port: *port, Hop: 1, Purpose: "the example's login"}
+	target := secret.Target{User: user, Host: host, Port: *port, Hop: 1, Purpose: "the example's login", KnownHosts: *known}
 
 	s, err := secret.New(secret.Options{})
 	if err != nil {

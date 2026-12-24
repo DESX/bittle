@@ -111,6 +111,10 @@ type Target struct {
 	Hop     int    `json:"hop"`            // which hop of a chain; 1 is the first
 	Hops    int    `json:"hops,omitempty"` // how many ssh hops of the chain run here, each under the next; 0 is 1
 	Purpose string `json:"purpose"`        // such as "run context of session 3"
+	// KnownHosts is the known-hosts file this ssh uses (SSHOptions'). With
+	// an OpenSSH before 8.4 a host-key question is believed only if this
+	// file agrees (see confirmHostKey); without it there, it is refused.
+	KnownHosts string `json:"-"`
 }
 
 func (t Target) String() string {
@@ -162,6 +166,7 @@ type Options struct {
 	TokenLife time.Duration
 	Logf      func(format string, args ...any) // never given a value
 	Events    func(Event)                      // for web's event stream; the widget polls without it
+	SSH       string                           // the ssh program, for its version (see Target.KnownHosts); "" is "ssh"
 }
 
 type ticket struct {
@@ -207,6 +212,9 @@ type Server struct {
 	next    int
 	tickets map[string]*ticket
 	pending map[string]*Question
+
+	version sync.Once
+	old     bool // ssh is OpenSSH before 8.4, or not known to be later
 }
 
 // New listens on a unix socket, mode 0600, in a fresh folder of mode 0700.
@@ -219,6 +227,9 @@ func New(o Options) (*Server, error) {
 	}
 	if o.Logf == nil {
 		o.Logf = func(string, ...any) {}
+	}
+	if o.SSH == "" {
+		o.SSH = "ssh"
 	}
 	self, err := askpassPath()
 	if err != nil {
@@ -408,7 +419,7 @@ func (s *Server) Bind(env []string, pid int) (done func(ok bool), err error) {
 // as "(user@host) ...", so it can't match from its start.
 var hostKeyQuestion = regexp.MustCompile(`\AThe authenticity of host '[^\n]*' can't be established` +
 	`(\.|\nbut keys of different type are already known for this host\.)\n` +
-	`[A-Za-z0-9-]+ key fingerprint is (SHA256:[A-Za-z0-9+/]+=*)\.\n` +
+	`([A-Za-z0-9-]+) key fingerprint is (SHA256:[A-Za-z0-9+/]+=*)\.\n` +
 	`(?:(?s:.*)\n)?Are you sure you want to continue connecting \(yes/no/\[fingerprint\]\)\? \z`)
 
 // classify says what a prompt asks. Only ssh's own host-key question, and
@@ -417,9 +428,9 @@ var hostKeyQuestion = regexp.MustCompile(`\AThe authenticity of host '[^\n]*' ca
 func classify(prompt string, first bool) (kind, fp string) {
 	if m := hostKeyQuestion.FindStringSubmatch(prompt); m != nil && first {
 		if m[1] != "." {
-			return KindNewKeyType, m[2]
+			return KindNewKeyType, m[3]
 		}
-		return KindHostKey, m[2]
+		return KindHostKey, m[3]
 	}
 	if strings.Contains(strings.ToLower(prompt), "yes/no") {
 		return "", ""
@@ -505,6 +516,13 @@ func (s *Server) serve(c net.Conn) {
 		}
 	}
 	s.mu.Unlock()
+	if kind != "" && kind != KindSecret {
+		if why = s.confirmHostKey(kind, in.Prompt, t.target); why != "" {
+			s.end(t)
+			s.void(in.Token)
+			kind = ""
+		}
+	}
 	if kind == "" {
 		s.o.Logf("secret: refused a question: %s", why)
 		return

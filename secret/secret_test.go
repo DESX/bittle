@@ -520,6 +520,48 @@ func TestBind(t *testing.T) {
 	}
 }
 
+// With an OpenSSH before 8.4 a host-key question must agree with the
+// known-hosts file, since a server's prompt could have its text.
+func TestOldSSH(t *testing.T) {
+	if _, err := exec.LookPath("ssh-keygen"); err != nil {
+		t.Skip("no ssh-keygen")
+	}
+	for v, want := range map[string]bool{"OpenSSH_9.6p1 Ubuntu-3ubuntu13.20, OpenSSL 3.0.13": true, "OpenSSH_8.4p1": true,
+		"OpenSSH_8.3p1": false, "OpenSSH_7.4p1, OpenSSL": false, "OpenSSH_for_Windows_9.5p1": true, "": false, "Sun_SSH_1.1": false} {
+		if newSSH(v) != want {
+			t.Errorf("%q: %v", v, !want)
+		}
+	}
+	dir := t.TempDir()
+	old := filepath.Join(dir, "ssh")
+	os.WriteFile(old, []byte("#!/bin/sh\necho 'OpenSSH_8.2p1 Ubuntu-4ubuntu0.5, OpenSSL 1.1.1f' >&2\n"), 0o700)
+	r := newRig(t, func(o *Options) { o.SSH = old })
+	if !r.oldSSH() {
+		t.Fatal("8.2 is old")
+	}
+	known := filepath.Join(dir, "known_hosts")
+	target := Target{User: "jo", Host: "127.0.0.1", Port: 2222, KnownHosts: known}
+	newType := strings.Replace(unknownKey, "established.", "established\nbut keys of different type are already known for this host.", 1)
+	check := func(kind, prompt string, t2 Target, ok bool) {
+		t.Helper()
+		if why := r.confirmHostKey(kind, prompt, t2); (why == "") != ok {
+			t.Errorf("%s with %q: %q", kind, t2.KnownHosts, why)
+		}
+	}
+	check(KindHostKey, unknownKey, target, true) // no file yet
+	check(KindHostKey, unknownKey, Target{User: "jo", Host: "127.0.0.1", Port: 2222}, false)
+	if b, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", filepath.Join(dir, "host")).CombinedOutput(); err != nil {
+		t.Fatal(err, string(b))
+	}
+	pub, _ := os.ReadFile(filepath.Join(dir, "host.pub"))
+	os.WriteFile(known, append([]byte("[127.0.0.1]:2222 "), pub...), 0o600)
+	check(KindHostKey, unknownKey, target, false)                                                // the host's key is known: a server's prompt
+	check(KindNewKeyType, newType, target, false)                                                // ED25519 is known
+	check(KindNewKeyType, strings.Replace(newType, "ED25519 key", "ECDSA key", 1), target, true) // a new type indeed
+	check(KindNewKeyType, newType, Target{User: "jo", Host: "127.0.0.1", Port: 2223, KnownHosts: known}, false)
+	check(KindHostKey, unknownKey, Target{User: "jo", Host: "127.0.0.1", Port: 2223, KnownHosts: known}, true)
+}
+
 func TestDoneEndsQuestion(t *testing.T) {
 	r := newRig(t)
 	env, done := r.Env(Target{User: "carol", Host: "127.0.0.1"})
