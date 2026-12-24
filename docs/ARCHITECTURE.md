@@ -241,7 +241,7 @@ A module adds its own lists through `Module.Session` and `Module.Root`. The sche
 
 ## 4. Modules
 
-Each module has a tiny example host under `examples/<module>/`. The example uses that module and nothing else besides `host`, `shell`, and `backend`'s fake model. Widgets are plain custom elements. Every widget imports `client.js` from `web` for fetch and the event stream, and `bittle.css` for the colours and the table look; that is the one shared dependency. A widget's server side is its module's `http.Handler`, which the application mounts behind `guard`.
+Each module has a tiny example host under `examples/<module>/`. The example uses that module and nothing else besides `host`, `shell`, and `backend`'s fake model. Widgets are plain custom elements. Each module embeds its own widget files; `widgets` embeds the shared `bittle.css` and the table, and `widgets.Handler` serves them all under one path. Every widget imports `client.js` from `web` for fetch and the event stream, and `bittle.css` for the colours and the table look; that is the one shared dependency. A widget's server side is its module's `http.Handler`, which the application mounts behind `guard`.
 
 | Module | Imports, and why | Budget |
 |---|---|---|

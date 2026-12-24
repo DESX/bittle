@@ -1,7 +1,7 @@
 // Command web is the web module's example host: sessions on a scripted model
 // whose programs run on this machine, a page with the sessions table, the
 // status widget and a send box, all behind guard. Run it from the
-// repository's root, since it serves widgets/ from there:
+// repository's root, since its browser test is there:
 //
 //	go run ./examples/web [-addr 127.0.0.1:7720] [-dir folder]
 //
@@ -25,6 +25,7 @@ import (
 	"github.com/desx/bittle/host"
 	"github.com/desx/bittle/shell"
 	"github.com/desx/bittle/web"
+	"github.com/desx/bittle/widgets"
 )
 
 //go:embed index.html app.js page.css
@@ -51,11 +52,7 @@ func model() host.Model {
 func main() {
 	addr := flag.String("addr", "127.0.0.1:7720", "where to listen; port 0 picks a free one")
 	dir := flag.String("dir", filepath.Join(os.TempDir(), "bittle-web-example"), "the folder of the record, the token and the programs")
-	widgets := flag.String("widgets", "widgets", "the folder of table.js and bittle.css")
 	flag.Parse()
-	if _, err := os.Stat(filepath.Join(*widgets, "table.js")); err != nil {
-		log.Fatalf("no widgets in %s: run this from the repository's root, or give -widgets", *widgets)
-	}
 	if err := os.MkdirAll(*dir, 0o700); err != nil {
 		log.Fatal(err)
 	}
@@ -85,9 +82,7 @@ func main() {
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/api/", http.StripPrefix("/api", w))
-	mux.Handle("/widgets/client.js", http.StripPrefix("/widgets/", http.FileServerFS(web.Widgets)))
-	mux.Handle("/widgets/status.js", http.StripPrefix("/widgets/", http.FileServerFS(web.Widgets)))
-	mux.Handle("/widgets/", http.StripPrefix("/widgets/", http.FileServer(http.Dir(*widgets))))
+	mux.Handle("/widgets/", http.StripPrefix("/widgets", widgets.Handler(web.Widgets)))
 	mux.Handle("/", http.FileServerFS(page))
 
 	log.Printf("http://%s/", l.Addr()) // the browser test reads this line
