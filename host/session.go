@@ -99,6 +99,22 @@ func (s *Session) SetWatchdog(seconds int) {
 	s.h.post(func() { s.deliver("SET_WATCHDOG", func(now int) { s.m.SetWatchdog(seconds*1000, false, now) }) })
 }
 
+// Prefix is the command programs call, such as "bittle".
+func (s *Session) Prefix() string { return s.h.prefix }
+
+// Done is the host's done for program n, with text for the "done" event:
+// when the program ends, the session waits for the user. It is for a
+// module's word that ends a task as done does, such as messaging's blocked.
+// It waits for the loop, so it is for Commands, not Check, Started or Events.
+func (s *Session) Done(n int, text string) error {
+	answer, code := "the host has stopped", 1
+	s.h.call(func() { answer, code = s.command(n, "done", []string{text}) })
+	if code != 0 {
+		return errors.New(answer)
+	}
+	return nil
+}
+
 // Reconfigure makes the host ask for the Spec again before the next prompt.
 // The model and the limits change from that prompt on, the runner from the
 // next job on. A session stopped for want of a Spec tries again at once.
