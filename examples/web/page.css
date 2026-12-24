@@ -1,0 +1,16 @@
+html, body { height: 100%; margin: 0; }
+body { display: flex; flex-direction: column; color: var(--bittle-fg); background: var(--bittle-bg); font: var(--bittle-font); }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 8px 12px; border-bottom: 1px solid var(--bittle-line); }
+header h1 { font-size: 16px; margin: 0; }
+#connection { margin-left: auto; color: var(--bittle-dim); }
+#connection[data-state=down] { color: var(--bittle-trouble); }
+main { flex: 1; min-height: 0; display: grid; grid-template-columns: 3fr 2fr; }
+#sessions { border-right: 1px solid var(--bittle-line); }
+#detail { display: flex; flex-direction: column; gap: 10px; padding: 12px; min-width: 0; }
+form { display: flex; gap: 6px; }
+#send { flex-direction: column; }
+textarea, input { font: inherit; color: inherit; background: var(--bittle-bg); border: 1px solid var(--bittle-line); border-radius: 4px; padding: 4px 6px; }
+.actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.actions input { width: 9em; }
+#detail[data-none] form, #detail[data-none] .actions { opacity: 0.5; pointer-events: none; }
+@media (max-width: 700px) { main { grid-template-columns: 1fr; grid-template-rows: 1fr auto; } }

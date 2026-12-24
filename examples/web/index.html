@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="bittle-base" content="/api/">
+  <title>Bittle web</title>
+  <link rel="stylesheet" href="/widgets/bittle.css">
+  <link rel="stylesheet" href="/page.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header>
+    <h1>Sessions</h1>
+    <form id="start">
+      <input name="name" placeholder="Name" aria-label="Name of a new session">
+      <input name="folder" placeholder="Folder" aria-label="Its folder">
+      <button>Start</button>
+    </form>
+    <label><input type="checkbox" id="hidden"> Show hidden</label>
+    <span id="connection" role="status"></span>
+  </header>
+  <main>
+    <bittle-table id="sessions" src="/api/sessions" label="Sessions" search follow></bittle-table>
+    <section id="detail" aria-label="The session">
+      <bittle-status id="status"></bittle-status>
+      <form id="send">
+        <textarea name="text" rows="3" placeholder="A message" aria-label="Message"></textarea>
+        <button>Send</button>
+      </form>
+      <div class="actions">
+        <button id="stop" type="button">Stop</button>
+        <form id="rename"><input name="name" aria-label="New name"><button>Rename</button></form>
+        <form id="move"><input name="folder" aria-label="New folder"><button>Move</button></form>
+        <button id="hide" type="button">Hide</button>
+      </div>
+      <p id="error" class="bittle-error" role="alert"></p>
+    </section>
+  </main>
+</body>
+</html>
