@@ -77,7 +77,7 @@ Where the plan was silent, the simplest thing that fits. Each can be changed.
 * `bittle-done` (a job: I am finished) and `bittle-ok` (a watchdog program: let the job run) replace one command that meant both. Both are the kernel's `STOP`; where they are called sets `from_watchdog`. In the wrong kind of program each prints which one to use, fails, and the kernel hears nothing. There is no alias for the old name, so a session recorded before the change can still show it to the model, which then gets "command not found".
 * The socket and the links are in a temporary folder, not in `.bittle`, because the path of a socket is limited to about 100 bytes. A harness killed by force leaves that small folder behind.
 * A command from a program that has ended is refused, except `bittle-post`. `bittle-kill` outside a watchdog turn is refused with a hint.
-* `inbox_empty` is false until a program answered the message. Why: KERNEL_NOTES.md, 1.
+* `inbox_empty` is false until a reply that answers the message has come; if the kernel drops that reply, the message counts as waiting again. Clearing it when the program starts was too late: the kernel decides on the job's first look before that, so every job started for a message got a look at the end of the grace (fixed 2026-12-24). Why: KERNEL_NOTES.md, 1.
 * A message that went into a compaction prompt is put, word for word, after the notes in the new context, together with everything else that prompt told.
 * In a prompt only the harness writes in the first column. Output, callbacks and notes are indented, so none of it can pass for a `user:` line.
 * A reply cut off by a length limit, and a stream that breaks off, count as failed: half a program can be valid bash.

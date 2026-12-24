@@ -149,7 +149,7 @@ func TestLongCommandLeftThenStopped(t *testing.T) {
 
 func TestLongCommandGoesOn(t *testing.T) {
 	r := fakeRig(t)
-	r.line(`<bash>sleep 0.8; echo finished; bittle-done</bash>`)
+	r.line(`<bash>sleep 0.7; echo finished; bittle-done</bash>`) // 14 s: not on a look (8, 16)
 	r.wait("OPERATIONAL_TIMEOUT: watchdog", "WATCHDOG_DONE: running", "finished", "OPERATIONAL_DONE: idle")
 	r.stop()
 }
@@ -314,7 +314,7 @@ func TestTwoSessions(t *testing.T) {
 	r.line(`<bash>echo one starts; sleep 0.7; echo one ends; bittle-done</bash>`)
 	r.wait("one starts")
 	r.line("/new other")
-	r.line(`<bash>echo two starts; sleep 0.8; echo which port; echo 'Which port?'; bittle-done</bash>`)
+	r.line(`<bash>echo two starts; sleep 0.7; echo which port; echo 'Which port?'; bittle-done</bash>`)
 	r.wait("two starts")
 	r.line("/sessions")
 	r.wait("1  main", "running", "* 2  other", "running")
@@ -322,7 +322,7 @@ func TestTwoSessions(t *testing.T) {
 	r.wait("-- 1 main, running", "job 1: runs since", "one starts", "--")
 	r.wait("[2 other asks: Which port?]")
 	r.line("/switch other")
-	r.wait("-- 2 other, idle", "looked: 2", "job 1: exit status 0", "Which port?")
+	r.wait("-- 2 other, idle", "Replies since you last looked: ", "job 1: exit status 0", "Which port?")
 	r.line("/switch nowhere")
 	r.wait("No session")
 	r.line("/log")
@@ -564,4 +564,14 @@ func TestNoEndlessRetries(t *testing.T) {
 	r.line(`<bash>echo ` + strings.Repeat("x", 2000) + `</bash>`)
 	r.wait("the reply passed 1 KB and was given up; trying again", "INFERENCE_TIMEOUT", "idle") // the fake's next reply is short
 	r.stop()
+}
+
+// A job started for a message gets its first look at the watchdog time, not
+// after the grace: the message has its answer.
+func TestNoEarlyLook(t *testing.T) {
+	r := fakeRig(t)
+	r.line(`<bash>sleep 0.3; echo finished; bittle-done</bash>`) // 6 harness seconds: past the grace of 4, before the look at 8
+	r.wait("finished", "OPERATIONAL_DONE: idle")
+	r.stop()
+	r.never("OPERATIONAL_TIMEOUT")
 }

@@ -25,6 +25,7 @@ type session struct {
 	fresh   []string  // what the next prompt has to tell
 	inbox   []string
 	waiting bool // asked holds a message that no program has answered yet
+	carried bool // the reply that came last answers one, unless it is not run
 	tokens  int  // context size, as the provider reported it
 	prompts int  // recorded prompts
 
@@ -171,6 +172,13 @@ func (s *session) resend() {
 			if err == nil && tokens > 0 {
 				s.tokens = tokens
 			}
+			// The reply answers the message before the kernel decides on the
+			// job's first look, or every job for a message would get one at the
+			// end of the grace. If the reply is dropped, not_run takes it back.
+			s.carried = err == nil && s.waiting && s.kind != COMPACTION
+			if s.carried {
+				s.waiting = false
+			}
 			s.deliver(Event{kind: INFERENCE_DONE, text: text, failed: err != nil})
 			if s.kernel.retry_pending {
 				s.fails++
@@ -260,7 +268,7 @@ func (s *session) run_monitor() {
 }
 
 func (s *session) not_run(string) {
-	waiting := s.waiting
+	waiting := s.waiting || s.carried
 	s.use("not_run")
 	s.waiting = waiting // the answer never ran, so the message still needs one
 	s.tell("Your last reply was not run: the program it was about had ended.")
