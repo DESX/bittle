@@ -1,0 +1,4 @@
+html, body { margin: 0; height: 100%; background: var(--bittle-bg); color: var(--bittle-fg); font: var(--bittle-font); }
+body { display: flex; flex-direction: column; }
+p { margin: 6px 8px; color: var(--bittle-dim); }
+bittle-table { flex: 1; }

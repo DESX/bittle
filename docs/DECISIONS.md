@@ -95,3 +95,7 @@ Where the plan was silent, the simplest thing that fits. Each can be changed.
 * README.md names other tools because the task asks for that table. Rule 7 of the plan holds everywhere else.
 * The watchdog prompt ends with one example, `echo "It goes on."; bittle-ok`. Without it the 4B test model called `bittle-done` in watchdog turns (STATUS.md).
 * The system prompt's text on ending a task stays short. A longer one, when there was one command for both meanings, made the 14B test model kill jobs it should have left alone (STATUS.md).
+
+## The table widget (`widgets/table.js`)
+
+* `sort` is a column's name, or `-name` for the other way round, as the old views had it. A column sorts only if the endpoint says `sortable: true`. An optional `priority` per column says which go first on a narrow screen (the default is the column's place); `time` cells are milliseconds since 1970 or a date string. Every row is one height (`--bittle-row`), so the table can place any row without measuring; past 8,000,000 px the spacer is squeezed, so a million rows still reach their end.
