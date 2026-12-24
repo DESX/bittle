@@ -13,28 +13,30 @@ import (
 )
 
 // checkPeer lets in only a process of this user that this process started,
-// such as the askpass that the ssh it started runs. Only the first hop of a
-// chain may ask: an askpass whose parent's name (such as ssh) is also the
-// name of a process between that parent and this one is an inner hop's,
-// which ssh started for ProxyJump with the same environment and token.
-func checkPeer(c net.Conn) error {
+// such as the askpass that the ssh it started runs, and tells how deep that
+// ssh is: 1 and itself when it is this process's child, and one more for
+// each process of its name (such as ssh) between it and this one. In a chain
+// of ProxyCommands, hop n of N has N-n ssh processes above it; an ssh that
+// one of them started on its own, such as for a ProxyJump of the user's
+// config, inherits a token but sits one deeper than the token's hop.
+func checkPeer(c net.Conn) (depth int, err error) {
 	uc, ok := c.(*net.UnixConn)
 	if !ok {
-		return errors.New("not a unix socket")
+		return 0, errors.New("not a unix socket")
 	}
 	raw, err := uc.SyscallConn()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	var cred *syscall.Ucred
 	var cerr error
 	if err := raw.Control(func(fd uintptr) {
 		cred, cerr = syscall.GetsockoptUcred(int(fd), syscall.SOL_SOCKET, syscall.SO_PEERCRED)
 	}); err != nil || cerr != nil {
-		return fmt.Errorf("no peer credentials: %v %v", err, cerr)
+		return 0, fmt.Errorf("no peer credentials: %v %v", err, cerr)
 	}
 	if int(cred.Uid) != os.Getuid() {
-		return fmt.Errorf("peer is user %d", cred.Uid)
+		return 0, fmt.Errorf("peer is user %d", cred.Uid)
 	}
 	self, pid := os.Getpid(), int(cred.Pid)
 	asker := "" // the name of the askpass's parent
@@ -44,15 +46,15 @@ func checkPeer(c net.Conn) error {
 			break
 		}
 		if i == 1 {
-			asker = name
+			asker, depth = name, 1
 		} else if i > 1 && name == asker {
-			return fmt.Errorf("peer %d is the askpass of an inner hop (%s under %s); only the first hop may ask", cred.Pid, asker, name)
+			depth++
 		}
 		if pid = parent; pid == self {
-			return nil
+			return max(depth, 1), nil
 		}
 	}
-	return fmt.Errorf("peer %d was not started by this process", cred.Pid)
+	return 0, fmt.Errorf("peer %d was not started by this process", cred.Pid)
 }
 
 // stat reads a process's name and its parent from /proc.

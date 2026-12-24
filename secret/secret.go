@@ -29,9 +29,21 @@ import (
 
 const (
 	socketEnv = "BITTLE_ASKPASS_SOCKET"
-	tokenEnv  = "BITTLE_ASKPASS_TOKEN"
-	maxValue  = 4096
+	tokenEnv  = "BITTLE_ASKPASS_TOKEN" // hop 1's; hop n's is BITTLE_ASKPASS_TOKEN_n
+	// HopEnv tells an ssh of a chain which hop it is, so its askpass picks
+	// that hop's token. The application sets it, as shell does, for every
+	// ssh past the first; without it the askpass takes hop 1's.
+	HopEnv   = "BITTLE_SSH_HOP"
+	maxValue = 4096
 )
+
+// tokenName is the variable that holds hop n's token.
+func tokenName(hop string) string {
+	if hop == "" || hop == "0" || hop == "1" {
+		return tokenEnv
+	}
+	return tokenEnv + "_" + hop
+}
 
 // Main must be the first thing an application's main does. If ssh started
 // this process as its askpass program, Main asks the Server, prints the
@@ -45,7 +57,7 @@ func Main() {
 	if len(os.Args) > 1 {
 		prompt = os.Args[1]
 	}
-	if !askpass(path, os.Getenv(tokenEnv), prompt, os.Stdout) {
+	if !askpass(path, os.Getenv(tokenName(os.Getenv(HopEnv))), prompt, os.Stdout) {
 		os.Exit(1)
 	}
 	os.Exit(0)
@@ -82,8 +94,9 @@ type Target struct {
 	User    string `json:"user"`
 	Host    string `json:"host"`
 	Port    int    `json:"port"`
-	Hop     int    `json:"hop"`     // which hop of a chain; 1 is the first
-	Purpose string `json:"purpose"` // such as "run context of session 3"
+	Hop     int    `json:"hop"`            // which hop of a chain; 1 is the first
+	Hops    int    `json:"hops,omitempty"` // how many ssh hops of the chain run here, each under the next; 0 is 1
+	Purpose string `json:"purpose"`        // such as "run context of session 3"
 }
 
 func (t Target) String() string {
@@ -138,6 +151,7 @@ type Options struct {
 
 type ticket struct {
 	target Target
+	depth  int // how many ssh processes its askpass has above it, its own included
 	ctx    context.Context
 	cancel context.CancelFunc
 	until  time.Time // the next question must come before this
@@ -215,7 +229,11 @@ func (s *Server) Close() error {
 }
 
 // Env issues a token for one ssh process and returns what to add to its
-// environment. Call done once the login is known to have worked or failed,
+// environment. In a chain whose ssh hops each run here, hop n's ssh started
+// as the ProxyCommand of hop n+1's (Target.Hop and Hops), the variables of
+// every hop go into the outermost ssh's environment: the token's variable is
+// the hop's own, and each ssh's askpass picks its hop's by HopEnv. A token
+// serves only the ssh at its hop's place in the chain (see checkPeer). Call done once the login is known to have worked or failed,
 // and at the latest when that ssh has ended: it voids the token and ends a
 // question that still waits. A token that is not used within
 // Options.TokenLife is void too.
@@ -225,9 +243,15 @@ func (s *Server) Env(t Target) (env []string, done func(ok bool)) {
 	tok := hex.EncodeToString(b)
 	ctx, cancel := context.WithCancel(context.Background())
 	s.mu.Lock()
-	s.tickets[tok] = &ticket{target: t, ctx: ctx, cancel: cancel, until: time.Now().Add(s.o.TokenLife)}
+	hop, hops := max(t.Hop, 1), max(t.Hops, 1)
+	depth := hops - hop + 1 // 0, never met, for a hop past the chain's end
+	if hop > hops {
+		depth = 0
+	}
+	s.tickets[tok] = &ticket{target: t, depth: depth, ctx: ctx, cancel: cancel, until: time.Now().Add(s.o.TokenLife)}
 	s.mu.Unlock()
-	env = []string{"SSH_ASKPASS=" + s.self, "SSH_ASKPASS_REQUIRE=force", socketEnv + "=" + s.path, tokenEnv + "=" + tok}
+	env = []string{"SSH_ASKPASS=" + s.self, "SSH_ASKPASS_REQUIRE=force", socketEnv + "=" + s.path,
+		tokenName(fmt.Sprint(hop)) + "=" + tok}
 	if os.Getenv("DISPLAY") == "" {
 		env = append(env, "DISPLAY=:0") // older ssh asks only with one
 	}
@@ -273,7 +297,8 @@ func classify(prompt string, first bool) (kind, fp string) {
 
 func (s *Server) serve(c net.Conn) {
 	defer c.Close()
-	if err := checkPeer(c); err != nil {
+	depth, err := checkPeer(c)
+	if err != nil {
 		s.o.Logf("secret: refused a connection: %v", err)
 		return
 	}
@@ -291,6 +316,8 @@ func (s *Server) serve(c net.Conn) {
 	kind, fp, why := "", "", "an unknown or used token"
 	switch {
 	case t == nil:
+	case depth != 0 && depth != t.depth:
+		why = fmt.Sprintf("the askpass of the ssh %d deep, with the token of the one %d deep (hop %d)", depth, t.depth, t.target.Hop)
 	case t.busy:
 		why = "a second question while one waits"
 	case time.Now().After(t.until):

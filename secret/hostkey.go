@@ -18,8 +18,9 @@ import (
 // Options on the command line win over the user's config, which is still
 // read for the rest (keys, proxies). The known-hosts name is the
 // application's own, so a HostKeyAlias can't borrow another host's key.
-// They apply to the first hop only: ssh does not pass them to a ProxyJump
-// hop, and such a hop can't ask (see checkPeer).
+// ssh does not pass them to a ProxyJump hop: a chain gives each hop its own
+// ssh, with its own options and token, as the ProxyCommand of the next (as
+// shell does); a ProxyJump hop that ssh starts itself can't ask (checkPeer).
 func SSHOptions(knownHosts string, t Target) []string {
 	return []string{
 		"-o", "StrictHostKeyChecking=ask",

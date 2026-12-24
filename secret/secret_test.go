@@ -373,8 +373,8 @@ func TestPromptLengths(t *testing.T) {
 	}
 }
 
-// ssh gives a ProxyJump hop its own environment, token and all; only the
-// first hop may ask.
+// ssh gives a ProxyJump hop its own environment, token and all; it sits one
+// deeper than the hop the token is for, and is refused.
 func TestInnerHop(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the peer check is Linux's")
@@ -386,7 +386,7 @@ func TestInnerHop(t *testing.T) {
 	if cmd.Wait() == nil || out.Len() > 0 || len(r.Pending()) > 0 {
 		t.Fatal("an inner hop was let in")
 	}
-	if !strings.Contains(r.logText(), "inner hop") {
+	if !strings.Contains(r.logText(), "2 deep, with the token of the one 1 deep") {
 		t.Fatalf("logs: %s", r.logText())
 	}
 	cmd, out, _ = fakeSSH(t, env, "Password: ")
@@ -394,6 +394,48 @@ func TestInnerHop(t *testing.T) {
 	if cmd.Wait() != nil || out.String() != "pw\n" {
 		t.Fatal("the first hop was refused")
 	}
+}
+
+// A chain of two ssh hops, the first under the second as its ProxyCommand:
+// each askpass picks its hop's token by HopEnv, and a token answers only at
+// its hop's depth.
+func TestHopTokens(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the peer check is Linux's")
+	}
+	r := newRig(t)
+	one := Target{User: "hal", Host: "127.0.0.1", Port: 2201, Hop: 1, Hops: 2}
+	two := Target{User: "hal", Host: "127.0.0.1", Port: 2202, Hop: 2, Hops: 2}
+	env1, done1 := r.Env(one)
+	defer done1(false)
+	env2, done2 := r.Env(two)
+	defer done2(false)
+	if envValue(env2, tokenEnv+"_2") == "" || envValue(env2, tokenEnv) != "" {
+		t.Fatalf("hop 2's variables: %q", env2)
+	}
+	both := append(append([]string{}, env1...), env2...)
+	try := func(hop string, depth int, want *Target) {
+		t.Helper()
+		cmd, out, _ := fakeChain(t, append(append([]string{}, both...), HopEnv+"="+hop), "Password: ", depth)
+		if want == nil {
+			if cmd.Wait() == nil || out.Len() > 0 || len(r.Pending()) > 0 {
+				t.Fatalf("hop %s at depth %d was let in", hop, depth)
+			}
+			return
+		}
+		q := r.waiting()
+		if q.Target != *want {
+			t.Fatalf("hop %s at depth %d asked for %+v", hop, depth, q.Target)
+		}
+		r.post("/cancel", q.ID, "")
+		cmd.Wait()
+	}
+	// The outermost ssh is hop 2; hop 1 is one deeper, under it.
+	try("1", 1, nil) // hop 1's token in hop 2's place
+	try("2", 2, nil) // hop 2's token in hop 1's place
+	try("3", 1, nil) // no such hop
+	try("2", 1, &two)
+	try("1", 2, &one)
 }
 
 func TestDoneEndsQuestion(t *testing.T) {
