@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"embed"
 	"errors"
 	"flag"
@@ -90,6 +91,14 @@ func open(data, addr, token string) error {
 	gate := approve.New(approve.Options{On: func(s *host.Session) bool {
 		<-opened
 		return set == nil || set.Values(s.Number()).Bool("approve")
+	}, Bash: func(s *host.Session) string {
+		// An edit is checked by the bash it runs with, which for hops is at
+		// the far end: then it is not checked.
+		<-opened
+		if set == nil || len(set.Values(s.Number()).Hops("run_context")) > 0 {
+			return ""
+		}
+		return cmp.Or(set.Values(s.Number())["bash"], "bash")
 	}})
 
 	defs := settings.BuiltIn()
