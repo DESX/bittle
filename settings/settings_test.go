@@ -440,3 +440,49 @@ func TestRace(t *testing.T) {
 		t.Errorf("shown %s", r.s.Values(0)["shown"])
 	}
 }
+
+// Each change is told as a host event, root.settings, once it is recorded;
+// a Start's own values are one group, told together.
+func TestEvents(t *testing.T) {
+	r := newRig(t)
+	var mu sync.Mutex
+	var paths []string
+	r.h.Subscribe(func(e host.Event) {
+		if e.Kind == "root.settings" && e.Session == 0 {
+			mu.Lock()
+			paths = append(paths, e.Path)
+			mu.Unlock()
+		}
+	})
+	told := func() int { mu.Lock(); defer mu.Unlock(); return len(paths) }
+	for _, c := range []struct {
+		name string
+		do   func() error
+		want int
+	}{
+		{"set a default", func() error { return r.s.Set("defaults", 0, "shown", "9000") }, 1},
+		{"a refused value", func() error {
+			if r.s.Set("defaults", 0, "shown", "1") == nil {
+				return fmt.Errorf("taken")
+			}
+			return nil
+		}, 1},
+		{"set a global value", func() error { return r.s.Set("global", 0, "bash", "/bin/bash") }, 2},
+		{"reset", func() error { return r.s.Reset("defaults", 0, "shown") }, 3},
+		{"start with three own values", func() error {
+			_, err := r.s.Start("x", map[string]string{"shown": "7000", "max_tokens": "5", "tone": "brisk"})
+			return err
+		}, 6},
+		{"start with none", func() error { _, err := r.s.Start("y", nil); return err }, 6},
+	} {
+		r.must(c.do())
+		r.until(fmt.Sprintf("%s: %d events", c.name, c.want), func() bool { return told() == c.want })
+	}
+	for i, more := range []bool{true, true, false} {
+		o, err := r.h.File().Latest().Object(fmt.Sprintf("settings.%d", 3+i))
+		r.must(err)
+		if a, err := o.Created(); err != nil || a.More != more {
+			t.Errorf("the start's item %d: %+v, %v", i, a, err)
+		}
+	}
+}

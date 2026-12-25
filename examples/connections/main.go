@@ -56,7 +56,7 @@ func build(dir, use string, limits host.Limits, logf func(string, ...any)) (*app
 	if err != nil {
 		return nil, err
 	}
-	if err := c.Load(h.File()); err != nil {
+	if err := c.Attach(h); err != nil {
 		h.Close()
 		return nil, err
 	}

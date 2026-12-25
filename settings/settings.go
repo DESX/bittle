@@ -57,7 +57,7 @@ type Setting struct {
 }
 
 var builtIn = []Setting{
-	{Name: "model", Label: "Model", Kind: String, Help: "The model connection that answers"},
+	{Name: "model", Label: "Model", Kind: String, Help: "The model connection that answers; empty: the default, such as connections' first ready one"},
 	{Name: "run_context", Label: "Run context", Kind: Context, Default: "local", Help: "Where programs run: local, or hops joined by >, such as ssh:me@box:22 > docker:dev > wsl:Ubuntu"},
 	{Name: "workdir", Label: "Working directory", Kind: String, Help: "Where programs start; empty: the home directory"},
 	{Name: "compact_at", Label: "Compact at", Kind: Number, Integer: true, Default: "100000", Min: -1, Help: "Tokens of context before the conversation is replaced by the model's notes; -1: never"},
@@ -455,7 +455,7 @@ func (s *Settings) change(c change) error {
 	}
 	s.write.Lock()
 	defer s.write.Unlock()
-	if _, err := s.h.File().Append("settings", c); err != nil {
+	if _, err := s.h.Append("settings", c); err != nil {
 		return fmt.Errorf("settings: %w", err)
 	}
 	s.mu.Lock()
@@ -533,12 +533,22 @@ func (s *Settings) Start(name string, values map[string]string) (*host.Session, 
 		}
 		sess.Reconfigure()
 	}
+	if len(own) == 0 {
+		return sess, nil
+	}
+	names := make([]string, 0, len(own))
+	for k := range own {
+		names = append(names, k)
+	}
+	slices.Sort(names)
+	items := make([]any, len(names))
+	for i, k := range names {
+		items[i] = change{Scope: "session", Session: sess.Number(), Name: k, Value: own[k]}
+	}
 	s.write.Lock()
 	defer s.write.Unlock()
-	for k, v := range own {
-		if _, err := s.h.File().Append("settings", change{Scope: "session", Session: sess.Number(), Name: k, Value: v}); err != nil {
-			return sess, fmt.Errorf("settings: %w", err)
-		}
+	if _, err := s.h.Append("settings", items...); err != nil { // one group: all of them or none
+		return sess, fmt.Errorf("settings: %w", err)
 	}
 	return sess, nil
 }
