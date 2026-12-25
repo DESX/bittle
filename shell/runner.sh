@@ -89,8 +89,18 @@ init() {
   wd=$PWD
   [ "$wd" = / ] && wd=
   D=$wd/$folder
+  case /$folder/ in
+    //|*/./*|*/../*) fail "the folder '$folder' is not a plain path below the working directory" ;;
+  esac
   mkdir -p -- "$D/out" "$D/run" "$D/ctl" "$D/bin" 2>/dev/null ||
     fail "the folder $D can't be made"
+  # One runner per folder: another one's jobs would be killed below. A
+  # runner of the same session that lost its connection lets go once its
+  # input ends, so wait a little for it.
+  if command -v flock >/dev/null 2>&1; then
+    exec 9>"$D/lock"
+    flock -w 10 9 || fail "the folder $D is in use by another runner; each session needs its own"
+  fi
   top=$wd/${folder%%/*}
   [ -e "$top/.gitignore" ] || printf '*\n' > "$top/.gitignore"
   rm -f -- "$D"/ctl/*
@@ -160,7 +170,7 @@ run() {
     while wait "$p"; code=$?; ((code > 128)) && kill -0 "$p" 2>/dev/null; do :; done
     echo "BITTLE-N $id $code" >&19
     exit $code
-  } &
+  } 9>&- & # the folder's lock stays the runner's: a job left behind must not hold it
   PID[id]=$!
 }
 
