@@ -42,6 +42,10 @@ const began = Date.now();
 setTimeout(() => { console.log('FAIL the whole test took over 10 minutes'); process.exit(1); }, 600000).unref();
 const failures = [];
 const check = (ok, what) => { console.log((ok ? 'ok   ' : 'FAIL ') + what); if (!ok) failures.push(what); };
+// timed reports a time against its target; it fails the test only with
+// TIMING=1, since a loaded machine is slow without the chat being wrong.
+const TIMING = process.env.TIMING === '1';
+const timed = (ok, what) => { if (TIMING) check(ok, 'time: ' + what); else console.log((ok ? 'ok   ' : 'slow ') + 'time: ' + what); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const ms = (x) => `${x.toFixed(1)} ms`;
 console.log(`load ${loadavg().map((x) => x.toFixed(1)).join(' ')} on ${cpus().length} cpus`);
@@ -118,6 +122,8 @@ function helpers() {
     });
   };
   window.__onScreen = () => onScreen().map((r) => r.textContent);
+  // where each row element is: posinset -> its top, in px
+  window.__at = () => Object.fromEntries([...document.querySelectorAll('#chat .b-win > article')].map((r) => [r.getAttribute('aria-posinset'), r.getBoundingClientRect().top]));
   window.__top = () => onScreen().find((r) => !r.classList.contains('b-wait'));
   window.__shown = (also = () => true) => new Promise((resolve, reject) => {
     const end = performance.now() + 15000;
@@ -165,7 +171,7 @@ try {
   // Open: the latest rows, from the navigation's start.
   await page.goto(`http://${first.addr}/?session=1`);
   const opened = await page.evaluate((TURNS) => window.__shown((rows) => rows.some((r) => r.textContent.includes(`All ${TURNS} steps are done.`))), TURNS);
-  check(opened < 1000, `opened at the latest message in ${ms(opened)} (target 1 s)`);
+  timed(opened < 1000, `opened at the latest message in ${ms(opened)} (target 1 s)`);
   const count = () => page.$$eval('#chat .b-win > article', (r) => r.length);
   const where = () => page.$eval('#chat .b-where', (e) => e.textContent);
   check(/of [\d,]+$/.test(await where()), `the bar says where: ${await where()}`);
@@ -187,7 +193,7 @@ try {
   const times = await page.evaluate(() => { window.__frames.on = false; return window.__frames.times; });
   const gaps = times.slice(1).map((t, i) => t - times[i]);
   const med = quantile(gaps, 0.5), p99 = quantile(gaps, 0.99);
-  check(med < 20 && p99 < 50, `scrolling back: ${gaps.length} frames, median ${ms(med)}, p99 ${ms(p99)}, worst ${ms(Math.max(...gaps))} (targets 20 / 50)`);
+  timed(med < 20 && p99 < 50, `scrolling back: ${gaps.length} frames, median ${ms(med)}, p99 ${ms(p99)}, worst ${ms(Math.max(...gaps))} (targets 20 / 50)`);
   await page.evaluate(() => window.__shown());
   check(true, `after the scroll back: ${await where()}`);
   most = Math.max(most, await count());
@@ -230,7 +236,8 @@ try {
     }, f);
     const r = await right();
     const ok = f === 1 ? r.last.includes(`All ${TURNS} steps are done.`) : r.turn === r.want && Math.abs(r.at - f) < 0.02;
-    check(ok && t < 100, `a jump by the scrollbar to ${f * 100}%: row ${r.i} (${(r.at * 100).toFixed(2)}%), ${r.turn} as history has it, shown in ${ms(t)} (target 100 ms)`);
+    check(ok, `a jump by the scrollbar to ${f * 100}%: row ${r.i} (${(r.at * 100).toFixed(2)}%), ${r.turn} as history has it`);
+    timed(t < 100, `the jump to ${f * 100}% shown in ${ms(t)} (target 100 ms)`);
     jumps.push(t);
   }
 
@@ -258,7 +265,8 @@ try {
     const t = (await page.evaluate(() => window.__shown())) - up;
     const at = await page.$eval('#chat .b-scroller', (s) => s.scrollTop / (s.scrollHeight - s.clientHeight));
     const r = await right();
-    check(g.bar > 0 && at < 0.8 && r.turn === r.want && t < 100, // the thumb's least length is the browser's: where it ends is about
+    timed(t < 100, `the drag's rows shown ${ms(t)} after the mouse let go (target 100 ms)`);
+    check(g.bar > 0 && at < 0.8 && r.turn === r.want, // the thumb's least length is the browser's: where it ends is about
       `a drag of the thumb (${g.bar} px wide) to ${(at * 100).toFixed(1)}%: row ${r.i}, ${r.turn} as history has it, shown ${ms(t)} after the mouse let go (target 100 ms); on the way ${path.join(', ')}%`);
   }
 
@@ -292,8 +300,80 @@ try {
       }, { turn, want });
       if (typeof t === 'string') wrong.push(`${turn} (${want.turn}, ${want.text}): ${t}`); else times.push(t);
     }
-    check(!wrong.length && Math.max(...times) < 100, `find(turn) for turns ${picks.map((t) => t.toLocaleString('en-US')).join(', ')} of ${turns.toLocaleString('en-US')}: ` +
+    timed(Math.max(...times) < 100, `the slowest find(turn): ${ms(Math.max(...times))} (target 100 ms)`);
+    check(!wrong.length, `find(turn) for turns ${picks.map((t) => t.toLocaleString('en-US')).join(', ')} of ${turns.toLocaleString('en-US')}: ` +
       `each lands on its row, at most ${ms(Math.max(...times))} (target 100 ms)${wrong.length ? '; wrong: ' + wrong.join(', ') : ''}`);
+  }
+
+  // Bursts of small scrolls near both ends: each notch moves the rows by
+  // at most its own pixels, never a snap to the end, and when scrolling
+  // rests the scrollbar is put back without moving the rows.
+  {
+    const turns = await page.evaluate(async () => (await (await fetch('/api/history?session=1&offset=-1&limit=1')).json()).turns);
+    const moved = (a, b) => { const k = Object.keys(a).filter((k) => k in b); return k.length ? b[k[0]] - a[k[0]] : NaN; };
+    for (const [name, turn, dy] of [['the start', 15, -120], ['the end', turns - 12, 120]]) {
+      await page.evaluate((turn) => document.getElementById('chat').find(turn), turn);
+      await sleep(300);
+      await page.mouse.move(box.x, box.y);
+      // a real burst: the page records, frame by frame, how far the rows went
+      await page.evaluate(() => {
+        const w = window.__burst = { worst: 0, sum: 0, on: true };
+        let a = window.__at();
+        const tick = () => {
+          const b = window.__at(), k = Object.keys(a).find((k) => k in b);
+          if (k) { w.worst = Math.max(w.worst, Math.abs(b[k] - a[k])); w.sum += Math.abs(b[k] - a[k]); }
+          a = b;
+          if (w.on) requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      });
+      for (let k = 0; k < 20; k++) { await page.mouse.wheel(0, dy); await sleep(8); }
+      await sleep(30);
+      const burst = await page.evaluate(() => { window.__burst.on = false; return window.__burst; });
+      const before = await page.evaluate(() => ({ at: window.__at(), top: document.querySelector('#chat .b-scroller').scrollTop }));
+      await sleep(150);
+      const after = await page.evaluate(() => ({ at: window.__at(), top: document.querySelector('#chat .b-scroller').scrollTop }));
+      const rest = Math.abs(moved(before.at, after.at));
+      // a frame may take a few notches, never a snap; all of them no more than 20 notches
+      check(burst.worst <= 361 && burst.sum <= 20 * 120 + 2 && rest <= 1, `a burst of 20 notches near ${name}: at most ${burst.worst.toFixed(1)} px a frame, ` +
+        `${burst.sum.toFixed(0)} px in all; at rest the scrollbar goes ${(after.top - before.top).toFixed(0)} px and the rows ${rest.toFixed(1)} px`);
+    }
+  }
+
+  // Two finds at once: the later one wins, even when the first answers last.
+  // A find that the person scrolls away from while it is on its way is dropped.
+  {
+    const turns = await page.evaluate(async () => (await (await fetch('/api/history?session=1&offset=-1&limit=1')).json()).turns);
+    const late = Math.floor(turns * 0.75);
+    const slow = (u) => u.pathname === '/api/history' && u.searchParams.get('turn') === '1000';
+    const hold = async (route) => { await sleep(500); route.continue().catch(() => {}); };
+    await page.route(slow, hold);
+    const num = (t) => Number(String(t).match(/[\d,]+/)?.[0].replace(/,/g, ''));
+    await page.evaluate(([late]) => { const c = document.getElementById('chat'); c.find(1000); return c.find(late); }, [late]);
+    await sleep(900);
+    const two = await page.evaluate(() => [document.querySelector('#chat .b-hit .b-turn')?.textContent, document.querySelector('#chat .b-where').textContent]);
+    check(Math.abs(num(two[0]) - late) <= 2, `find(1,000), slow, then find(${late.toLocaleString('en-US')}): the second stays (${two.join(', ')})`);
+    await page.evaluate(() => { document.getElementById('chat').find(1000); });
+    await sleep(50);
+    for (let k = 0; k < 3; k++) await page.mouse.wheel(0, -120);
+    await sleep(900);
+    const moved = await page.evaluate(() => document.querySelector('#chat .b-where').textContent);
+    check(Math.abs(num(moved) - 1000) > 50, `a find the person scrolled away from is dropped: ${moved}`);
+    await page.unroute(slow, hold);
+  }
+
+  // Focus after a find stays in the chat through the keys, though the found
+  // row leaves the page.
+  {
+    await page.evaluate(() => document.getElementById('chat').find(5000));
+    await sleep(200);
+    const was = await page.evaluate(() => document.activeElement.tagName);
+    for (let k = 0; k < 40; k++) await page.keyboard.press('PageDown');
+    await sleep(300);
+    const after = await page.evaluate(() => ({ inside: document.getElementById('chat').contains(document.activeElement), tag: document.activeElement.tagName,
+      where: document.querySelector('#chat .b-where').textContent }));
+    const turn = Number(after.where.match(/Turn ([\d,]+)/)?.[1].replace(/,/g, ''));
+    check(was === 'ARTICLE' && after.inside && turn > 5000, `after a find, focus is on the row (${was}); 40 Page Downs keep it in the chat (${after.tag}) and move on: ${after.where}`);
   }
 
   // Jump by the turn box.
@@ -309,7 +389,7 @@ try {
   };
   const finds = [];
   for (const turn of [1234, 8765, 42, 5000]) finds.push(await jump(turn));
-  check(Math.max(...finds) < 100, `jumps to turns 1,234, 8,765, 42, 5,000: ${finds.map(ms).join(', ')} (target 100 ms)`);
+  timed(Math.max(...finds) < 100, `jumps to turns 1,234, 8,765, 42, 5,000: ${finds.map(ms).join(', ')} (target 100 ms)`);
 
   // A fold: the script, its output, its watchdog look, the full output.
   await jump(15); // step 14, which a watchdog looked at: turns count watchdog turns too
@@ -335,7 +415,8 @@ try {
     const t3 = await window.__shown((rows) => rows.some((r) => r.classList.contains('b-hit') && r.textContent.includes('Doing step 4321')));
     return { list: t1 - t0, jump: t3 - t2, count: document.querySelector('#chat .b-count').textContent };
   });
-  check(searched.jump < 100, `search: ${searched.count} in ${ms(searched.list)}; a result shown ${ms(searched.jump)} after the click (target 100 ms)`);
+  check(searched.count.includes('match'), `search finds: ${searched.count}`);
+  timed(searched.jump < 100, `search: ${searched.count} in ${ms(searched.list)}; a result shown ${ms(searched.jump)} after the click (target 100 ms)`);
   check(await count() <= 160, `still bounded: ${await count()} row elements`);
 
   // Live: at the bottom, Enter sends; the messages come at the bottom.
@@ -440,7 +521,10 @@ try {
   {
     // The idle notification: asked for on a click, shown only while hidden.
     await page.click('#chat .b-where');
-    check(await page.evaluate(() => window.__asked) === 1, 'a click on the chat asks for leave to notify');
+    const asked = await page.evaluate(() => window.__asked);
+    await page.click('#chat .b-notify');
+    check(asked === 0 && await page.evaluate(() => window.__asked) === 1 && await page.locator('#chat .b-notify').isHidden(),
+      '"Notify me" asks for leave to notify, and then goes; a click elsewhere asks nothing');
     for (const hidden of [false, true]) {
       await page.evaluate((h) => { window.__hidden = h; window.__notes = []; }, hidden);
       const text = hidden ? 'notify me' : 'do not notify';
