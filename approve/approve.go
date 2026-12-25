@@ -32,9 +32,10 @@ type Options struct {
 	On      func(s *host.Session) bool
 	Default bool
 	// Bash is the bash that checks an edit of session s with bash -n, the one
-	// its programs run with; "" checks none, and the widget says so: for a
-	// run context with hops, whose bash is at the far end. Asked with On.
-	// nil: bash on PATH for every session.
+	// its programs run with (shell.LocalBash for a run on this machine); ""
+	// checks none, and the widget says the edit is not checked: for a run
+	// context with hops, whose bash is at the far end. Asked with On. nil:
+	// bash on PATH for every session.
 	Bash func(s *host.Session) string
 }
 
@@ -68,6 +69,9 @@ type Record struct {
 	Reason   string `json:"reason"`
 	Time     int64  `json:"time"`
 }
+
+// checkTimeout bounds an edit's syntax check.
+var checkTimeout = 10 * time.Second
 
 // MaxReason bounds a rejection's reason, which goes into a prompt.
 const MaxReason = 4096
@@ -212,17 +216,21 @@ func (a *Approve) Decide(n, prompt int, d Decision) error {
 // check reads program with bash -n, which runs none of it, from stdin, as
 // the runner's bash reads a script. BASH_ENV and ENV are emptied, so no
 // file runs either, and extglob is on, so a program that turns it on parses
-// as it will when it runs.
+// as it will when it runs. It takes checkTimeout at most: then bash, and on
+// unix its process group, is killed. What a wrapper named bash left running
+// is waited for a second, then its output is no longer read.
 func check(bash, program string) error {
 	if bash == "" {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), checkTimeout)
 	defer cancel()
 	c := exec.CommandContext(ctx, bash, "-O", "extglob", "-n")
+	group(c)
+	c.WaitDelay = time.Second
 	var out bytes.Buffer
 	c.Stdin, c.Stderr, c.Env = strings.NewReader(program), &out, append(os.Environ(), "BASH_ENV=", "ENV=")
-	if err := c.Run(); err != nil {
+	if err := c.Run(); err != nil && (ctx.Err() != nil || !errors.Is(err, exec.ErrWaitDelay)) {
 		msg := strings.TrimSpace(out.String())
 		if ctx.Err() != nil || msg == "" {
 			msg = "bash -n could not check it: " + err.Error()

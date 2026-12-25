@@ -10,7 +10,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -339,6 +341,70 @@ func TestCheck(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A wrapper named bash that leaves a program holding stderr open, or hangs
+// with it, does not hold the check up: WaitDelay stops waiting for the
+// pipe, and the timeout kills the wrapper's process group.
+func TestCheckWrapper(t *testing.T) {
+	defer func(d time.Duration) { checkTimeout = d }(checkTimeout)
+	dir := t.TempDir()
+	pid := filepath.Join(dir, "pid")
+	for _, c := range []struct {
+		name, script string
+		err          string        // in the message; "" none
+		timeout      time.Duration // checkTimeout
+		killed       bool          // the program it left is gone
+	}{
+		{"exits, a child keeps stderr", "sleep 5 & exit 0", "", 2500 * time.Millisecond, false},
+		{"fails, a child keeps stderr", "sleep 5 & echo 'line 1: bad' >&2; exit 2", "line 1: bad", 2500 * time.Millisecond, false},
+		{"hangs with a child", "sleep 30 & echo $! >" + pid + "; wait", "could not check it", 500 * time.Millisecond, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			bash := filepath.Join(dir, "bash")
+			if err := os.WriteFile(bash, []byte("#!/bin/sh\n"+c.script+"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			checkTimeout = c.timeout
+			began := time.Now()
+			err := check(bash, "echo hi")
+			if d := time.Since(began); d > 3*time.Second {
+				t.Errorf("took %v", d)
+			}
+			var syntax *SyntaxError
+			if c.err == "" && err != nil || c.err != "" && (!errors.As(err, &syntax) || !strings.Contains(err.Error(), c.err)) {
+				t.Errorf("%v, want %q", err, c.err)
+			}
+			if !c.killed {
+				return
+			}
+			b, err := os.ReadFile(pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			n, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+			for i := 0; ; i++ {
+				// Signal 0 finds a process; a zombie is gone but for its parent.
+				if p, _ := os.FindProcess(n); p == nil || p.Signal(syscall.Signal(0)) != nil || zombie(n) {
+					break
+				}
+				if i == 50 {
+					t.Fatalf("the wrapper's child %d still runs", n)
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+		})
+	}
+}
+
+// zombie says whether process n has ended and waits for its parent (Linux).
+func zombie(n int) bool {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", n))
+	if err != nil {
+		return false
+	}
+	_, rest, _ := strings.Cut(string(b), ") ")
+	return strings.HasPrefix(rest, "Z")
 }
 
 // An edit with a syntax error is refused with bash's words, records
