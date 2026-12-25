@@ -24,6 +24,7 @@ package replay
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -287,7 +288,7 @@ func (o *oracle) RunMonitor()            {}
 func (o *oracle) NotRun(string)          { o.did = append(o.did, "not_run") }
 func (o *oracle) KillOperational()       {}
 func (o *oracle) KillWatchdog()          {}
-func (o *oracle) InboxEmpty() bool       { return o.answer() }
+func (o *oracle) InboxEmpty() bool       { return !o.answer() } // the usual answer first
 func (o *oracle) ContextFull() bool      { return o.answer() }
 func (o *oracle) Idle()                  {}
 func (o *oracle) used() bool             { return len(o.uses()) > 0 }
@@ -512,7 +513,7 @@ func show(f field, v any, now int) string {
 }
 
 func seconds(ms int) string {
-	return strings.TrimSuffix(fmt.Sprintf("%.3f", float64(ms)/1000), "0") + " s"
+	return strconv.FormatFloat(float64(ms)/1000, 'f', -1, 64) + " s"
 }
 
 func signed(ms int) string {
