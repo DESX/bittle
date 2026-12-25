@@ -225,3 +225,153 @@ func TestWatchdogChat(t *testing.T) {
 		t.Errorf("the system prompt: %q", a[0].System)
 	}
 }
+
+// done and blocked with the same text keep their kinds in the order of
+// their calls, one after the other or at once; done is messaging's too.
+func TestSameText(t *testing.T) {
+	for _, c := range []struct {
+		reply string
+		kinds []string // of the messages after start
+	}{
+		{"bittle start 1 \"Asking\"\nbittle done same; bittle blocked same", []string{"done", "blocked"}},
+		{"bittle start 1 \"Asking\"\nbittle blocked same; bittle done same", []string{"blocked", "done"}},
+		{"bittle start 1 \"Asking\"\nbittle blocked same; bittle blocked same; bittle done same", []string{"blocked", "blocked", "done"}},
+	} {
+		r := open(t, host.Limits{}, backend.Replies(c.reply))
+		got := r.until(1 + len(c.kinds))
+		for i, k := range c.kinds {
+			if m := got[1+i]; m.Kind != k || m.Text != "same" {
+				t.Errorf("%q: message %d is %+v, want %s", c.reply, 1+i, m, k)
+			}
+		}
+	}
+	// At once: each done event is one call's, so there is one of each.
+	r := open(t, host.Limits{}, backend.Replies("bittle start 1 \"Asking\"\nfor i in 1 2 3 4 5 6 7 8; do bittle done same & bittle blocked same & done; wait"))
+	got := r.until(17)
+	n := map[string]int{}
+	for _, m := range got[1:] {
+		n[m.Kind]++
+	}
+	if n["done"] != 8 || n["blocked"] != 8 {
+		t.Errorf("at once: %v", n)
+	}
+}
+
+// A chat from a program that has ended has its program's prompt. shell
+// refuses such a call, so this runner ends each program at once and the
+// test calls as a job left behind would.
+func TestChatAfterEnd(t *testing.T) {
+	model := backend.Replies("bittle start 1 \"Leaving a job behind\"\ntrue", "bittle start 1 \"Again\"\ntrue")
+	cmds := make(chan host.Commands, 1)
+	dir := t.TempDir()
+	h, err := host.Open(host.Options{File: filepath.Join(dir, "record.trak"), Modules: []host.Module{messaging.Module()},
+		Spec: func(*host.Session) (host.Spec, error) {
+			return host.Spec{Model: model, Runner: func(c host.RunnerConfig) (host.Runner, error) {
+				cmds <- c.Commands
+				return quick{}, nil
+			}}, nil
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { model.Close(); h.Close() })
+	r := &rig{t: t, dir: dir, model: model, h: h}
+	if r.s, err = h.Start("test"); err != nil {
+		t.Fatal(err)
+	}
+	r.s.Send("user", "go")
+	count := func(n int) []messaging.Message { // the session waits for a reply that never comes
+		for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			if got := r.messages(); len(got) >= n {
+				return got
+			}
+		}
+		t.Fatalf("not %d messages: %+v", n, r.messages())
+		return nil
+	}
+	count(2) // the second start: the session has gone on
+	var out strings.Builder
+	if code := (<-cmds)(1, []string{"chat", "from the background"}, strings.NewReader(""), &out); code != 0 {
+		t.Fatalf("chat: %d %q", code, out.String())
+	}
+	if m := count(3)[2]; m.Kind != "chat" || m.Program != 1 || m.Prompt != 1 {
+		t.Errorf("the late chat: %+v", m)
+	}
+}
+
+// quick runs each program as one that ends at once.
+type quick struct{}
+
+func (quick) Run(int, string, []string) (host.Job, error) {
+	d := make(chan struct{})
+	close(d)
+	return over(d), nil
+}
+func (quick) Close() error { return nil }
+
+type over chan struct{}
+
+func (over) File() string            { return "" }
+func (over) Output(func([]byte))     {}
+func (over) Size() int64             { return 0 }
+func (j over) Done() <-chan struct{} { return j }
+func (over) Result() host.Result     { return host.Result{} }
+func (over) Kill()                   {}
+
+// A message that can't be recorded is a note to the person.
+func TestNotRecorded(t *testing.T) {
+	m := messaging.Module()
+	m.Session, m.Types = "", "" // no messages list: every append fails
+	model := backend.Replies("bittle start 1 \"Lost\"\nbittle done \"lost too\"")
+	notes := make(chan string, 8)
+	r := &rig{t: t, dir: t.TempDir(), model: model}
+	runner := shell.Runner(shell.Options{Workdir: r.dir, Folder: ".bittle/1"})
+	h, err := host.Open(host.Options{File: filepath.Join(r.dir, "record.trak"), Modules: []host.Module{m}, Logf: func(string, ...any) {},
+		Spec: func(*host.Session) (host.Spec, error) { return host.Spec{Model: model, Runner: runner}, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { model.Close(); h.Close() })
+	h.Subscribe(func(e host.Event) {
+		if e.Kind == "note" {
+			notes <- e.Text
+		}
+	})
+	s, err := h.Start("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Send("user", "go")
+	for _, kind := range []string{"start", "done"} {
+		select {
+		case n := <-notes:
+			if !strings.Contains(n, "the agent's "+kind+" message was not recorded") {
+				t.Errorf("note: %q", n)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("no note for the %s message", kind)
+		}
+	}
+}
+
+// Read gives the message an event tells of, and nothing for other events.
+func TestRead(t *testing.T) {
+	r := open(t, host.Limits{}, backend.Replies("bittle done \"Read me.\""))
+	r.until(1)
+	v := r.h.File().Latest()
+	l, err := v.List("sessions.0.messages")
+	if err != nil {
+		t.Fatal(err)
+	}
+	it, _ := l.Item(0)
+	path := it.(*trak.Object).Path()
+	if m, ok, err := messaging.Read(r.h, host.Event{Session: 1, Kind: "messages", Path: path}); !ok || err != nil || m.Text != "Read me." {
+		t.Errorf("Read: %+v %v %v", m, ok, err)
+	}
+	if _, ok, _ := messaging.Read(r.h, host.Event{Kind: "programs"}); ok {
+		t.Error("Read took a programs event")
+	}
+	if _, ok, err := messaging.Read(r.h, host.Event{Kind: "messages", Path: "sessions.0.messages.9"}); !ok || err == nil {
+		t.Error("Read of a missing item gave no error")
+	}
+}

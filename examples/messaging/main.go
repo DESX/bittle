@@ -45,13 +45,9 @@ func run(w io.Writer) error {
 	defer h.Close()
 	over := make(chan struct{})
 	h.Subscribe(func(e host.Event) {
-		if e.Kind != "messages" {
+		m, ok, err := messaging.Read(h, e)
+		if !ok {
 			return
-		}
-		o, err := h.File().Latest().Object(e.Path)
-		var m messaging.Message
-		if err == nil {
-			err = o.Decode(&m)
 		}
 		if err != nil {
 			fmt.Fprintln(w, "can't read a message:", err)

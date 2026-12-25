@@ -70,7 +70,7 @@ A module adds new words. It can never take over one of these.
 
 The host has no messaging to a person, no settings, no login and no HTTP. It knows a person only as the source of messages.
 
-**Its interface**, in full. A module needs nothing else. (Changed 2026-12-24 to match the code after its review: `Spec.Runner` takes a `RunnerConfig`, since a runner needs the prefix, the no-op words and the tail size as well as the commands; `Module.Types` and `Module.Words`, `Options.Now`, the "note" event, `Limits.Kill`, `Event.Program` and `Event.Prompt` for the chat and web, `Session.Output` for a running job's output, and `Session.Err` with the state `broken` were needed and are now written down. `Session.Prefix` and `Session.Done` came with messaging, whose `Check` needs the prefix and whose `blocked` ends a task as `done` does. Added in the host's second review: `Limits.Start`, for a runner that never starts a program, and `Event.Version`, so a UI that got `lost` reads the record from where it was. Added with approve: `Session.Held`, so a gate can name the job it holds, which its `program` string can't, since the same text may come again.)
+**Its interface**, in full. A module needs nothing else. (Changed 2026-12-24 to match the code after its review: `Spec.Runner` takes a `RunnerConfig`, since a runner needs the prefix, the no-op words and the tail size as well as the commands; `Module.Types` and `Module.Words`, `Options.Now`, the "note" event, `Limits.Kill`, `Event.Program` and `Event.Prompt` for the chat and web, `Session.Output` for a running job's output, and `Session.Err` with the state `broken` were needed and are now written down. `Session.Prefix` and `Session.Done` came with messaging, whose `Check` needs the prefix and whose `blocked` ends a task as `done` does. Added in the host's second review: `Limits.Start`, for a runner that never starts a program, and `Event.Version`, so a UI that got `lost` reads the record from where it was. Added with approve: `Session.Held`, so a gate can name the job it holds, which its `program` string can't, since the same text may come again. Added with messaging's second review: `Session.Note`, so a module can tell the person that something it should have recorded was not.)
 
 ```go
 type Model interface {
@@ -117,15 +117,19 @@ type RunnerConfig struct {
 type Module struct {
 	Name     string
 	Prompt   string // added to the system prompt
+	PromptFor func(s *Session) string // asked before each request, on the loop; its text goes after Prompt. Quick, no Append
 	Root     string // trak fields this module adds to the root object
 	Session  string // trak fields it adds to each session
 	Types    string // trak object types its fields use
 	Check    func(s *Session, reply string) (problem string)  // operational replies only; "" lets it run
 	Started  func(s *Session, n int, kind, program string)    // a program was given to the runner
-	Commands map[string]func(c Call) (code int)               // new words only
+	Commands map[string]func(c Call) (code int)               // new words only; done only with TakesDone
+	TakesDone bool // Commands answers the host's done, ending the program with Session.Done: messaging, to tell its kinds of end apart (section 4)
 	Events   func(e Event)                                    // after each event is recorded
 	Words    []string // words that do nothing in bash, such as messaging's start
 }
+
+Open refuses a module that has one of the host's commands (done, ok, kill, watchdog, post) as a command or word, but for done with TakesDone, and two modules with the same word. A mistake in a module's Session or Types names the module and quotes its line. The host's system prompt is followed by each module's Prompt and PromptFor.
 type Call struct {
 	Session  *Session
 	Program  int
@@ -181,6 +185,7 @@ func (s *Session) Stop()                  // kernel ABORT
 func (s *Session) SetWatchdog(seconds int) // only while a job runs; otherwise nothing
 func (s *Session) Prefix() string          // the command programs call
 func (s *Session) Done(program int, text string) error // the host's done, for a module's word such as messaging's blocked; from Commands only
+func (s *Session) Note(text string)       // a "note" event for the person and a line in the log, from anywhere
 func (s *Session) Reconfigure()          // Spec is asked again before the next prompt
 func (s *Session) State() string         // idle, generating, running, watchdog, approval, waiting to retry, stopping, broken
 func (s *Session) Err() error            // why a broken session stopped
@@ -267,7 +272,7 @@ The last column is the count on 2026-12-24, by the command in section 6: Go line
 |---|---|---|---|
 | `shell` | host: it is a `Runner` | 650 Go + 330 bash | about 910 + runner.sh 256 |
 | `backend` | host: it is a `Model` | 800 | 507 |
-| `messaging` | host | 200 | 555 |
+| `messaging` | host | 200 | 462 |
 | `history` | host | 500 + 150 JS | 1,012, no JS |
 | `tunnel` | host, for its commands. Its Host and Origin checks are its own, not guard's (DECISIONS.md) | 500 + 120 JS | 881 + 248 JS + 30 CSS |
 | `secret` | nothing | 350 + 120 JS | about 1,100 + 142 JS |
@@ -288,7 +293,7 @@ The last column is the count on 2026-12-24, by the command in section 6: Go line
 
 **backend.** Model adapters that satisfy `host.Model`: `NewHTTP(HTTPOptions)` for an OpenAI-style chat-completions endpoint, streaming, and `NewFake(steps...)`, a scripted model for tests and examples. The HTTP adapter gives up on a reply that stops arriving (its silence limit, 120 s by default), returns at once when its context ends, and caps a reply's size. It holds no login: `HTTPOptions.Headers`, a function asked before each request, gives the headers, which is how `connections` plugs in. A key may instead come from an environment variable or a file the application names (`ReadKeyFile`: a regular file of at most 64 KiB, not through a symbolic link where the system can), and is never written down. No error text holds a header's value, and none holds an error body: only the status and the body's decoded `message` or `error.message`. In Go: `NewHTTP(HTTPOptions{URL, Model, Headers, KeyEnv, KeyFile, Body, Silence, MaxReply, Client})`, where `Body` adds fields such as `reasoning_effort`; `NewFake(Step...)` and `Replies(texts...)`; `LoginError`, `QuotaError` and `ErrSilent`, which `connections` reads; `ReadKeyFile` and `MaxKeyFile`.
 
-**messaging** (a). This is talk with a chat window, which the kernel does not have. Its prompt fragment tells the model that every reply opens with the start call, `bittle start LEVEL "message"` (the prefix is the host's), which carries the message for the person. Its `Check` reads the start call from the reply's first line, after blank and comment lines, and refuses a reply without it, with a problem that shows a start call to copy. The one exception is a reply that is only `bittle done` or `bittle blocked`, with an optional TEXT, so a finished agent is not refused; such a reply runs nothing else: its TEXT has no `$(...)` or backticks, it has no redirection, and nothing follows it but blank lines and comments, or the bodies of its heredocs, which start on the line after it and expand nothing unless their word is quoted. The start call is refused where bash would act on it or fail: a redirection, a heredoc, `<(...)`, a `(` or `)` outside quotes, or `${...}`. Its `Started` hook keeps the message until the record has the program, and its `Events` then records it in the session's `messages` list, with the program and the prompt it came from; that append is the event a UI follows. It also turns `LEVEL` (1 to 4) into a watchdog time through `SetWatchdog`: 10, 30, 120 and 240 seconds by default (`messaging.Levels()`), or `messaging.New(messaging.Options{Levels: ...})`'s. In bash the start call does nothing: messaging tells `shell` to make `start` a no-op word. `bittle chat TEXT` adds a message from the middle of a program, a watchdog program too, which is how a question typed while a job runs is answered. `bittle blocked TEXT` ends with a question, as `done` does, through `Session.Done`, and `done`'s TEXT becomes the last message. A message loses its control characters but newlines and tabs. A message's `prompt` is the prompt its program answers; history's TURN of the same item is the last prompt before it was recorded. The two differ for a job's message after a watchdog turn: `prompt` is the job's, TURN the watchdog's. An application turns it on with `host.Options{Modules: []host.Module{messaging.Module()}}`.
+**messaging** (a). This is talk with a chat window, which the kernel does not have. Its prompt fragment tells the model that every reply opens with the start call, `bittle start LEVEL "message"` (the prefix is the host's), which carries the message for the person. Its `Check` reads the start call from the reply's first line, after blank and comment lines, and refuses a reply without it, with a problem that shows a start call to copy. The one exception is a reply that is only `bittle done` or `bittle blocked`, with an optional TEXT, so a finished agent is not refused; such a reply runs nothing else: its TEXT has no `$(...)`, backticks, `${...}` or `$[...]`, it has no redirection, and nothing follows it but blank lines and comments, or the bodies of its heredocs, which start on the line after it and expand nothing unless their word is quoted. The start call is refused where bash would act on it or fail: a redirection, a heredoc, `<(...)`, a `(` or `)` outside quotes; and where its message would not read as written, or the reader would have to read what bash runs: `$(...)`, backticks, `${...}`, `$[...]` and `$'...'`, quoted or not. Its `Started` hook keeps the message until the record has the program, and its `Events` then records it in the session's `messages` list, with the program and the prompt it came from; that append is the event a UI follows. It also turns `LEVEL` (1 to 4) into a watchdog time through `SetWatchdog`: 10, 30, 120 and 240 seconds by default (`messaging.Levels()`), or `messaging.New(messaging.Options{Levels: ...})`'s. In bash the start call does nothing: messaging tells `shell` to make `start` a no-op word. `bittle chat TEXT` adds a message from the middle of a program, a watchdog program too, which is how a question typed while a job runs is answered. `bittle blocked TEXT` ends with a question, as `done` does, through `Session.Done`, and `done`'s TEXT becomes the last message; messaging answers `done` too, through `Session.Done` (the one module word that is also the host's), so each done event is known to be `done`'s or `blocked`'s. A message that can't be recorded from a hook is a note to the person (`Session.Note`). A message loses its control characters but newlines and tabs. A message's `prompt` is the prompt its program answers, after the program's end too; history's TURN of the same item is the last prompt before it was recorded. The two differ for a job's message after a watchdog turn: `prompt` is the job's, TURN the watchdog's. An application turns it on with `host.Options{Modules: []host.Module{messaging.Module()}}`. `messaging.Read(h, e)` reads the message a `messages` event tells of, so an application that shows them does not decode the record itself.
 
 **history** (b). The whole session as plain text, before compactions too, read through trak and nothing else. Inside a program the model runs `bittle history KIND [flags]`. Each item is one line, `TURN TIME KIND text`, ready for grep:
 
@@ -666,7 +671,7 @@ The old engine and the minimal harness were deleted on 2026-12-24 (`511b21f` and
 | internal/store, clock | 183 | deleted: trak's structs and bool, and the host's clock | deleted |
 | web/, cli/, cmd/ | 590 | web, cli, the `bittle` command | deleted (`legacy/web`, `legacy/cli` with them); `cmd/bittle` 314 |
 | rig/ (scenario, generate) | 572 | deleted | deleted |
-| new: messaging, tunnel, guard, approve, frame, widgets | | | 555, 881, 296, 196, 3, 28 |
+| new: messaging, tunnel, guard, approve, frame, widgets | | | 462, 881, 296, 196, 3, 28 |
 | **Go total** | **11,167** | **about 7,600**, with five new modules | **10,269** (12,406 with blank and comment lines); 9,913 without the kernel |
 | JS and CSS | 2,532 | about 2,600, with three new widgets | **2,790** (3,355 with blank and comment lines) |
 
@@ -680,7 +685,7 @@ The counts below are Go lines without tests, blank lines and `//` lines, and Jav
 | host | 1,958 | 2,398 | | |
 | shell | 724 | 863 | | |
 | backend | 507 | 621 | | |
-| messaging | 555 | 654 | | |
+| messaging | 462 | 565 | | |
 | history | 1,012 | 1,191 | | |
 | tunnel | 881 | 1,080 | 278 | 329 |
 | secret | 591 | 733 | 97 | 114 |

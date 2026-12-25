@@ -194,6 +194,7 @@ func checkModules(modules []Module) error {
 			mine[w] = true
 			o, taken := owner[w]
 			switch {
+			case taken && o == "" && w == "done" && m.TakesDone:
 			case taken && o == "":
 				return fmt.Errorf("host: module %q: the command %q is the host's", m.Name, w)
 			case taken:

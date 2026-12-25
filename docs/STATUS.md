@@ -32,7 +32,7 @@ Never stuck; ABORT always reaches idle; no job runs past the maximum without a l
 
 * `shell`: local runs, kill, commands, the output and disk limits, a crash, 20 MB through one answer in about 0.45 s with `-race`, a dial that Close ends, and two real sshd logins, one hop and a two-hop chain with secret's askpass (`TestSSH`, `TestSSHChain`).
 * `backend`: the HTTP adapter's streams, whole answers, silence, cancel, errors, a bad stream, a large reply, the key file; the fake.
-* `messaging`: 67 parser cases, and bash as the oracle: 1,500 seeded random replies through `bash -n` and a traced run, and two minutes of fuzzing (1.2 million runs) that found nothing more.
+* `messaging`: 82 parser cases, and bash as the oracle: 3,000 seeded random replies through `bash -n` and a traced run, with substitutions, arithmetic and case among them, and fuzzing (five minutes, nothing after two fixes); done and blocked with the same text, a chat after its program's end, a note for a message that can't be recorded.
 * `history`: kinds, outputs, pages, streaming, live waits, and the review's probes; the timings below.
 * `secret`: the token rules, the question kinds, token life, hop depth, and a real ssh login against a user-level sshd with a passphrase, an unknown and then a changed host key, after which logs, events, environment, stderr and the test's folders hold no byte of the secret (`TestRealLogin`).
 * `connections`: definitions, methods, the record, the scrub, the handler, and each attack of its review (`review_test.go`); `examples/connections`' leak test (below).
@@ -60,6 +60,7 @@ Never stuck; ABORT always reaches idle; no job runs past the maximum without a l
 
 * **qwen3.5:4b through messaging** ("make notes.txt with 1 to 5, then tell me how many lines it has"): the first reply opened with a right start call and nothing was refused, but the model told the count with `echo` and ended with a bare `done`, so the person never read it. The host's system prompt then stopped teaching `echo` (DECISIONS.md, host).
 * **qwen3.5:4b through `bittle term`**, after that change: it opened with the start call and ended with `done TEXT`, so the answer reached the person. With its thinking on, it thought for over two minutes before its first word and the silence limit gave up; `-reasoning none` is for that.
+* **qwen3.5:4b through messaging again** (reasoning none; 3 short tasks, 5 minutes): the server was slow, two requests sent nothing for 90 s, so one task was answered. That reply opened with the start call, nothing was refused, and it ended with `done TEXT`, but the TEXT was "See the result above." after an `echo`; the fragment's `done` line now says TEXT holds the result itself (DECISIONS.md, messaging).
 * **qwen2.5-coder:1.5b** behind a connection: the connection check (`Check`, a tiny request) passed.
 * Older runs of the minimal harness with six models from 1.5B to 35B are in the history note at the end.
 
@@ -104,7 +105,7 @@ Reviewed, or compiled, but never run:
 | web | 710 | 350 |
 | secret | 591 | 350 |
 | settings | 571 (and 285 JS) | 350 (and 240 JS) |
-| messaging | 555 | 200 |
+| messaging | 462 | 200 |
 | shell | 724 | 650 |
 | guard | 296 | 120 |
 | cli | 322 | 300 |

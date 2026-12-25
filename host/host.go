@@ -110,8 +110,12 @@ type Module struct {
 	Types     string                                          // trak object types its fields use
 	Check     func(s *Session, reply string) (problem string) // operational replies only; "" lets it run
 	Started   func(s *Session, n int, kind, program string)   // a program was given to the runner
-	Commands  map[string]func(c Call) (code int)              // new words only
+	Commands  map[string]func(c Call) (code int)              // new words only, but for TakesDone
 	Events    func(e Event)                                   // after each event is recorded
+	// TakesDone lets Commands answer the host's done in its place, as
+	// messaging does to tell its own kinds of end apart. The command must end
+	// the program with Session.Done. Only one module may take it.
+	TakesDone bool
 	// Words are commands that do nothing when bash runs them, such as the
 	// start call that messaging reads from the reply itself.
 	Words []string
