@@ -164,8 +164,9 @@ func near(l *trak.List, v, hint, lo, hi uint64) (uint64, error) {
 //
 // turner counts the prompts before each version it is asked, which must
 // grow, as in a merge. It moves on from its last answer, so a read costs
-// about one prompt's version per turn it passes; a version a page or more
-// ahead, as a search's rows may be, it finds from a guess.
+// about one prompt's version per turn it passes. A version far ahead, more
+// versions than 16 prompts take, as a search's rows may be, it finds from a
+// guess.
 type turner struct {
 	s    *session
 	n    uint64 // prompts before the last version asked
@@ -175,8 +176,8 @@ type turner struct {
 func (t *turner) turn(list string, v uint64) (int, error) {
 	if p := t.s.prompts; t.next == 0 || v > t.next {
 		hint := t.n
-		if g := t.s.guess(p, v); g > hint+16 {
-			hint = g
+		if t.next == 0 || v-t.next > 16*(t.s.v.Version()/max(p.Len(), 1)) {
+			hint = max(hint, t.s.guess(p, v)) // far ahead: from a guess
 		}
 		n, err := near(p, v, hint, t.n, p.Len())
 		if t.n, t.next = n, math.MaxUint64; err == nil && n < p.Len() {

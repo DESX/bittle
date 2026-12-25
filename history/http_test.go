@@ -324,7 +324,7 @@ func TestSearch(t *testing.T) {
 	f := fresh(t, big(t, 300, 3, 300))
 	for _, lists := range []string{"inbox,agent", "inbox,messages,replies,programs", "programs"} {
 		all := everything(t, f, strings.Split(strings.ReplaceAll(lists, "agent", "messages"), ","))
-		for _, q := range []string{"step 1", "OUTPUT of the JOB", "e", "exit code", "notes at", "nobody wrote this"} {
+		for _, q := range []string{"step 1", "OUTPUT of the JOB", "e", "exit code", "0 1", "notes at", "nobody wrote this"} {
 			want := matches(all, q)
 			what := lists + " " + q
 			p := get(t, f, "session=1&limit=1000&lists="+lists+"&q="+url.QueryEscape(q))
