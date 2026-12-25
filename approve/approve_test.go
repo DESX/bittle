@@ -3,6 +3,7 @@
 package approve
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -540,4 +541,47 @@ func TestNothingRunsUnrecorded(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "ran")); err == nil {
 		t.Error("the program ran although its approval was not recorded")
 	}
+}
+
+// A gate that ends (here, stopped) leaves alone a newer job that waits in
+// the same session: only its own entry is taken away.
+func TestEndKeepsNewerPending(t *testing.T) {
+	r := newRig(t)
+	s, err := r.h.Start("one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := func(ctx context.Context, text string) chan error {
+		end := make(chan error, 1)
+		go func() { _, _, err := r.a.Gate(ctx, s, text); end <- err }()
+		waitPending(t, r.a, text)
+		return end
+	}
+	ctx1, stop1 := context.WithCancel(context.Background())
+	end1 := gate(ctx1, "echo older")
+	ctx2, stop2 := context.WithCancel(context.Background())
+	defer stop2()
+	end2 := gate(ctx2, "echo newer")
+	stop1()
+	if err := <-end1; err == nil {
+		t.Fatal("the stopped gate gave no error")
+	}
+	if p, ok := r.a.Waiting(1); !ok || p.Text != "echo newer" {
+		t.Errorf("after the older gate ended: %+v %v, want the newer one still waiting", p, ok)
+	}
+	stop2()
+	<-end2
+	if _, ok := r.a.Waiting(1); ok {
+		t.Error("still waiting after both ended")
+	}
+}
+
+func waitPending(t *testing.T, a *Approve, text string) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+		if p, ok := a.Waiting(1); ok && p.Text == text {
+			return
+		}
+	}
+	t.Fatalf("%q does not wait", text)
 }
