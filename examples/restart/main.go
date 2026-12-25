@@ -47,9 +47,8 @@ func main() {
 	h, err := host.Open(host.Options{
 		File:    filepath.Join(*dir, "restart.trak"),
 		Modules: []host.Module{messaging.Module()},
-		Spec: func(s *host.Session) (host.Spec, error) {
-			own := fmt.Sprintf(".bittle/s%d", s.Number())
-			return host.Spec{Model: model, Runner: shell.Runner(shell.Options{Workdir: *dir, Folder: own})}, nil
+		Spec: func(*host.Session) (host.Spec, error) {
+			return host.Spec{Model: model, Runner: shell.Runner(shell.Options{Workdir: *dir})}, nil
 		},
 	})
 	check(err)

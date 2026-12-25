@@ -31,9 +31,8 @@ func main() {
 		File: filepath.Join(dir, ".bittle", "ask.trak"), // every session is kept here
 		Modules: []host.Module{messaging.Module(), {Name: "ask",
 			Prompt: "You answer questions about the files in the current folder. Never change a file. Name the file each fact comes from."}},
-		Spec: func(s *host.Session) (host.Spec, error) { // what this session runs with
-			own := fmt.Sprintf(".bittle/s%d", s.Number()) // the runner's files: a folder for each session
-			spec := host.Spec{Runner: shell.Runner(shell.Options{Workdir: dir, Folder: own})}
+		Spec: func(*host.Session) (host.Spec, error) { // what this session runs with
+			spec := host.Spec{Runner: shell.Runner(shell.Options{Workdir: dir})}
 			if *url == "" {
 				spec.Model = backend.Replies("bittle start 1 \"Looking\"\nbittle done \"There are $(ls | wc -l) files.\"")
 				return spec, nil

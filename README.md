@@ -102,9 +102,8 @@ func main() {
 		File: filepath.Join(dir, ".bittle", "ask.trak"), // every session is kept here
 		Modules: []host.Module{messaging.Module(), {Name: "ask",
 			Prompt: "You answer questions about the files in the current folder. Never change a file. Name the file each fact comes from."}},
-		Spec: func(s *host.Session) (host.Spec, error) { // what this session runs with
-			own := fmt.Sprintf(".bittle/s%d", s.Number()) // the runner's files: a folder for each session
-			spec := host.Spec{Runner: shell.Runner(shell.Options{Workdir: dir, Folder: own})}
+		Spec: func(*host.Session) (host.Spec, error) { // what this session runs with
+			spec := host.Spec{Runner: shell.Runner(shell.Options{Workdir: dir})}
 			if *url == "" {
 				spec.Model = backend.Replies("bittle start 1 \"Looking\"\nbittle done \"There are $(ls | wc -l) files.\"")
 				return spec, nil
@@ -171,7 +170,7 @@ What to know before you change it:
 
 * **`Spec`** says what each session runs with. The model is anything with the `Chat` method of `host.Model`; `backend` has the one for chat-completions endpoints and the scripted one.
 * **A module** can be as small as a name and a `Prompt`, as `ask` is here. It can also add commands that programs call, and lists to the record.
-* **Give each session's runner a `Folder` of its own**, as here. A runner ends the programs an earlier one left in its folder, so two sessions in one folder end each other's.
+* **The runner keeps its files** in `.bittle/sN` in the folder, N the session's number. If you set `Folder` yourself, give each session its own: a runner ends what an earlier one left there, and a folder that a live session holds is refused.
 * **Programs run as you.** "Never change a file" is a request to the model, not a protection; see [who can reach it](#who-can-reach-it).
 * **The record** is `.bittle/ask.trak` in the folder. One process at a time can have it open.
 
