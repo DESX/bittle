@@ -415,3 +415,9 @@ done | awk '{print; for (i = 2; i <= 5; i++) t[i] += $i} END {print "total", t[2
 * `ask` keeps its record in the folder it is asked about, `.bittle/ask.trak`, not in a temporary one: trak's lock then stops two `ask`s in one folder, whose sessions would both be session 1 and want one runner's folder. A question left over from an interrupted run is stopped, so it does not go on beside the new one.
 * `restart` keeps its place in the output file itself (its number of lines), not in a second file: a kill between two writes would make the two disagree.
 * README's commands name the branch `kernel`, since GitHub's `main` still holds the older program. When `kernel` is merged, `-b kernel`, `@kernel` and the sentence that says so go.
+
+## The record is synced, 2026-12-25
+
+* The host opens its record with trak's `Sync`. Each step is one group, so it costs one fsync: about 0.3 ms on a fast disk, perhaps 1 to 10 ms on a slow one, against a model request of seconds. trak's crash tests found that without it a power loss can lose the last few seconds anywhere in the file, and the next start may then refuse the file. With it every finished step is in the file.
+* What `Sync` doesn't cover: an append made while another goroutine is in trak's `Bulk` is held in memory. The host never uses `Bulk`; only tests and `examples/chat`'s generator do.
+* A power loss during the step being written can still leave that step torn, and trak may refuse the file then; the host says so and names the byte (see `TestDamagedRecord`). trak's fix for torn appends is still under way.

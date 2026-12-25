@@ -104,7 +104,9 @@ func Open(o Options) (*Host, error) {
 		return nil, err
 	}
 	_, statErr := os.Stat(o.File)
-	w, err := trak.OpenWriter(o.File, schema(o.Modules), &trak.Options{Now: o.Now})
+	// Sync: each step is one group, so one fsync; after a power loss every
+	// finished step is in the file, and the next start can open it.
+	w, err := trak.OpenWriter(o.File, schema(o.Modules), &trak.Options{Now: o.Now, Sync: true})
 	var fe *trak.FormatError
 	if errors.As(err, &fe) {
 		// Not cut at the damage: what follows it may still be recovered by hand.
