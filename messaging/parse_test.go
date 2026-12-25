@@ -24,6 +24,7 @@ func TestParse(t *testing.T) {
 		{"continued line", "bittle start 1 Looking \\\n  around\nls", 1, "Looking around", false, ""},
 		{"and then", `bittle start 2 "Testing" && go test ./...`, 2, "Testing", false, ""},
 		{"blank lines and shebang", "\n\n#!/bin/bash\n# look first\n  bittle start 1 \"Looking\"\nls", 1, "Looking", false, ""},
+		{"crlf after a backslash", "bittle start 1 \\\r\n0", 0, "", false, "no message"},
 		{"crlf", "bittle start 1 \"Looking\"\r\nls\r\n", 1, "Looking", false, ""},
 		{"done only", `bittle done "There are 3 files."`, 0, "", true, ""},
 		{"done only, no text", "bittle done\n", 0, "", true, ""},

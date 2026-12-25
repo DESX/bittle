@@ -19,7 +19,7 @@ type start struct {
 // without one. Blank lines and comment lines, a shebang among them, may come
 // before it: bash ignores them too.
 func parse(reply, p string) (st start, problem string) {
-	lines := strings.Split(strings.ReplaceAll(reply, "\r\n", "\n"), "\n")
+	lines := strings.Split(reply, "\n") // a \r stays, as bash keeps it
 	i := 0
 	for i < len(lines) && (strings.TrimSpace(lines[i]) == "" || strings.HasPrefix(strings.TrimSpace(lines[i]), "#")) {
 		i++
