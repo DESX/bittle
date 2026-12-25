@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -32,18 +33,25 @@ type rig struct {
 // open starts a host on dir's record with the fake's script, and web over it.
 func open(t *testing.T, dir string, steps ...string) *rig {
 	t.Helper()
+	return openIn(t, dir, "", Options{}, steps...)
+}
+
+// openIn is open with the runner's folder below dir, and web's options.
+func openIn(t *testing.T, dir, folder string, o Options, steps ...string) *rig {
+	t.Helper()
 	fake := backend.Replies(steps...)
 	h, err := host.Open(host.Options{
 		File:    filepath.Join(dir, "record.trak"),
 		Modules: []host.Module{Module()},
 		Spec: func(*host.Session) (host.Spec, error) {
-			return host.Spec{Model: fake, Runner: shell.Runner(shell.Options{Workdir: dir})}, nil
+			return host.Spec{Model: fake, Runner: shell.Runner(shell.Options{Workdir: dir, Folder: folder})}, nil
 		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := New(h, Options{Beat: 100 * time.Millisecond})
+	o.Beat = 100 * time.Millisecond
+	w := New(h, o)
 	r := &rig{t, dir, h, w, httptest.NewServer(w), fake}
 	t.Cleanup(r.close)
 	return r
@@ -580,4 +588,121 @@ func TestRunningIsTheJob(t *testing.T) {
 		t.Errorf("after the host cut web off: %+v", s)
 	}
 	r.wait("the end", func() bool { return r.session(1).Program == 0 })
+}
+
+// get answers a GET to srv, at most 2 s.
+func get(t *testing.T, srv *httptest.Server, path string) (int, string) {
+	t.Helper()
+	res, err := (&http.Client{Timeout: 2 * time.Second}).Get(srv.URL + path)
+	if err != nil {
+		t.Fatalf("GET %s: %v", path, err)
+	}
+	defer res.Body.Close()
+	b, _ := io.ReadAll(res.Body)
+	return res.StatusCode, string(b)
+}
+
+// A folder on the way to the output file that the program swapped for a
+// link is refused, by this web and by one that knew nothing of the file
+// before (a restart): the path is gone through one name at a time below
+// the working folder.
+func TestOutputThroughALinkedFolder(t *testing.T) {
+	for _, c := range []struct{ folder, swap, file string }{
+		{"", "out", "1.txt"},
+		{".bittle/s1", ".bittle/s1/out", "1.txt"},
+		{".bittle/s1", ".bittle/s1", "out/1.txt"},
+		{".bittle/s1", ".bittle", "s1/out/1.txt"},
+	} {
+		t.Run(c.swap, func(t *testing.T) {
+			r := openIn(t, t.TempDir(), c.folder, Options{},
+				"echo one; bittle done",
+				fmt.Sprintf(`d=%s; mkdir evil; cp -R "$d/." evil/; echo SECRET > evil/%s; mv "$d" "$d.real"; ln -s "$PWD/evil" "$d"`, c.swap, c.file))
+			ch, stop := r.stream("")
+			defer stop()
+			r.post("/sessions", `{"name":"o","text":"go"}`)
+			next(t, ch, "idle", state("idle"))
+			r.post("/sessions/1/send", `{"text":"swap"}`)
+			next(t, ch, "the swap", func(e event) bool { return e.Data["kind"] == "programs.1.end" })
+			fresh := New(r.h, Options{})
+			defer fresh.Close()
+			srv := httptest.NewServer(fresh)
+			defer srv.Close()
+			for i, s := range []*httptest.Server{r.srv, srv} {
+				if code, body := get(t, s, "/sessions/1/programs/1/output"); code != 404 || strings.Contains(body, "SECRET") {
+					t.Errorf("web %d: %d %q", i+1, code, body)
+				}
+			}
+			if code, body := get(t, srv, "/sessions/1/programs/2/output"); code != 404 {
+				t.Errorf("program 2, whose own folder is now a link: %d %q", code, body)
+			}
+		})
+	}
+}
+
+func TestBelow(t *testing.T) {
+	for _, c := range []struct{ file, root, rest string }{
+		{"/w/out/1.txt", "/w", "out/1.txt"},
+		{"/w/.bittle/s1/out/1.txt", "/w", ".bittle/s1/out/1.txt"},
+		{"/a/.bittle/w/.bittle/s1/out/2.txt", "/a/.bittle/w", ".bittle/s1/out/2.txt"},
+		{"/w//.bittle/./s1/out/1.txt", "/w", ".bittle/s1/out/1.txt"},
+		{"/out/1.txt", "/", "out/1.txt"},
+		{"/1.txt", "/", "1.txt"},
+		{"w/out/1.txt", "", ""},
+		{"/w/../out/1.txt", "", ""},
+	} {
+		root, rest, err := below(c.file)
+		if root != c.root || strings.Join(rest, "/") != c.rest || (err != nil) != (c.root == "") {
+			t.Errorf("below(%q) = %q %q %v", c.file, root, rest, err)
+		}
+	}
+}
+
+// Options.Open runs off the event path: one that never answers holds no
+// stream, and it is asked at most twice for a program, whatever it says.
+func TestASlowOpenHoldsNoStream(t *testing.T) {
+	release := make(chan struct{})
+	var mu sync.Mutex
+	calls := 0
+	r := openIn(t, t.TempDir(), "", Options{Open: func(*host.Session, string) (*os.File, error) {
+		mu.Lock()
+		calls++
+		mu.Unlock()
+		<-release
+		return nil, os.ErrPermission
+	}}, "for i in 1 2 3 4 5 6; do echo $i; sleep 0.05; done; bittle done")
+	defer close(release)
+	ch, stop := r.stream("")
+	defer stop()
+	r.post("/sessions", `{"name":"o","text":"go"}`)
+	next(t, ch, "the end, with Open held", func(e event) bool { return e.Data["kind"] == "programs.0.end" })
+	next(t, ch, "idle", state("idle"))
+	release <- struct{}{} // the first; the second, if any, then the rest
+	time.Sleep(100 * time.Millisecond)
+	mu.Lock()
+	n := calls
+	mu.Unlock()
+	if n < 1 || n > 2 {
+		t.Errorf("Open was called %d times for one program", n)
+	}
+}
+
+// An offset past every page is an empty page, not a panic.
+func TestHugeOffset(t *testing.T) {
+	r := open(t, t.TempDir(), "echo hi; bittle done")
+	ch, stop := r.stream("")
+	defer stop()
+	r.post("/sessions", `{"name":"a","text":"go"}`)
+	next(t, ch, "the end", func(e event) bool { return e.Data["kind"] == "programs.0.end" })
+	next(t, ch, "idle", state("idle"))
+	for _, q := range []string{"offset=9223372036854775807", "offset=9223372036854775807&limit=4194304"} {
+		if code, body, hd := r.do("GET", "/sessions/1/programs/1/output?"+q, "", false); code != 200 || body != "" || hd.Get("X-Bittle-Offset") != "3" {
+			t.Errorf("output?%s: %d %q %v", q, code, body, hd)
+		}
+	}
+	for _, q := range []string{"offset=9223372036854775807", "offset=9223372036854775807&limit=500", "offset=-9223372036854775808", "offset=1&limit=9223372036854775807"} {
+		p := r.page(q)
+		if p.Total != 1 || len(p.Rows) != map[bool]int{true: 1}[strings.HasPrefix(q, "offset=-")] {
+			t.Errorf("%s: %+v", q, p)
+		}
+	}
 }

@@ -154,10 +154,50 @@ func (w *Web) open(s *host.Session, p int, file string) (*os.File, error) {
 	return nil, err
 }
 
-// note opens program p's output file once, so open knows it: at the event
-// that names it, or else at its first output (the runner may make the file
-// after it named it). A program that swaps its file before that is not
-// caught; one web did not hear of is known at its first request.
+// noted is a program whose output file note is to open.
+type noted struct {
+	s *host.Session
+	p int
+}
+
+// queue asks note to open program p's output file, so open knows it: at
+// the event that names it, and at its first output (the runner may make
+// the file after it named it), so at most twice, whether or not it opened.
+// It is called on the hub's event goroutine, so it only queues: a slow
+// Options.Open holds note, never the event streams. If the queue is full,
+// the file is known at its first request.
+func (w *Web) queue(s *host.Session, p int, output bool) {
+	key, bit := [2]int{s.Number(), p}, int8(1)
+	if output {
+		bit = 2
+	}
+	w.mu.Lock()
+	ask := w.files[key] == nil && w.tried[key]&bit == 0
+	w.tried[key] |= bit
+	w.mu.Unlock()
+	if ask {
+		select {
+		case w.notes <- noted{s, p}:
+		default:
+		}
+	}
+}
+
+// noter opens the files queue asks for, one at a time, until Close.
+func (w *Web) noter() {
+	for {
+		select {
+		case n := <-w.notes:
+			w.note(n.s, n.p)
+		case <-w.done:
+			return
+		}
+	}
+}
+
+// note opens program p's output file once, unless open knows it already. A
+// program that swaps its file before that is not caught; one web did not
+// hear of is known at its first request.
 func (w *Web) note(s *host.Session, p int) {
 	w.mu.Lock()
 	_, seen := w.files[[2]int{s.Number(), p}]

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
 	"sort"
@@ -62,9 +63,13 @@ type Web struct {
 	mux *http.ServeMux
 	hub hub
 
-	mu    sync.Mutex             // guards meta and files
+	mu    sync.Mutex             // guards meta, files and tried
 	meta  map[int]*meta          // by session number, read from the record when first needed
 	files map[[2]int]os.FileInfo // by session and program: its output file as web first saw it
+	tried map[[2]int]int8        // by session and program: the times note was asked to open it (see queue)
+	notes chan noted             // what note is to open, off the event path
+	done  chan struct{}          // closed by Close
+	once  sync.Once
 }
 
 // meta is what the sessions list shows of a session besides its state.
@@ -83,7 +88,9 @@ func New(h *host.Host, o Options) *Web {
 	if o.Beat <= 0 {
 		o.Beat = 15 * time.Second
 	}
-	w := &Web{h: h, o: o, mux: http.NewServeMux(), meta: map[int]*meta{}, files: map[[2]int]os.FileInfo{}}
+	w := &Web{h: h, o: o, mux: http.NewServeMux(), meta: map[int]*meta{}, files: map[[2]int]os.FileInfo{},
+		tried: map[[2]int]int8{}, notes: make(chan noted, 256), done: make(chan struct{})}
+	go w.noter()
 	w.hub.start(w)
 	m := w.mux
 	m.HandleFunc("GET /sessions", w.list)
@@ -102,7 +109,10 @@ func New(h *host.Host, o Options) *Web {
 func (w *Web) ServeHTTP(rw http.ResponseWriter, r *http.Request) { w.mux.ServeHTTP(rw, r) }
 
 // Close ends the event streams and the subscription to the host.
-func (w *Web) Close() { w.hub.close() }
+func (w *Web) Close() {
+	w.hub.close()
+	w.once.Do(func() { close(w.done) })
+}
 
 // answer writes v as JSON, or err as {"error": ...} with code.
 func answer(rw http.ResponseWriter, code int, v any, err error) {
@@ -374,19 +384,21 @@ func (w *Web) list(rw http.ResponseWriter, r *http.Request) {
 		return (a.N < b.N) != (desc && less == nil) // ties in their order
 	})
 	rows := []map[string]any{}
-	for _, x := range all[min(offset, int64(len(all))):min(offset+limit, int64(len(all)))] {
+	lo := min(offset, int64(len(all)))
+	for _, x := range all[lo : lo+min(limit, int64(len(all))-lo)] {
 		rows = append(rows, map[string]any{"id": x.ID, "cells": map[string]any{"n": x.N, "name": x.Name,
 			"state": x.State, "folder": x.Folder, "since": x.Since, "hidden": map[bool]string{true: "hidden"}[x.Hidden]}})
 	}
 	answer(rw, http.StatusOK, map[string]any{"total": len(all), "columns": columns, "rows": rows}, nil)
 }
 
-// bounds reads ?offset=&limit=: offset from 0, limit def if not given, at most most.
+// bounds reads ?offset=&limit=: offset from 0, limit def if not given, at
+// most most. offset+limit does not overflow.
 func bounds(r *http.Request, def, most int64) (offset, limit int64) {
 	offset, _ = strconv.ParseInt(r.URL.Query().Get("offset"), 10, 64)
 	limit, err := strconv.ParseInt(r.URL.Query().Get("limit"), 10, 64)
 	if err != nil || limit <= 0 {
 		limit = def
 	}
-	return max(offset, 0), min(limit, most)
+	return min(max(offset, 0), math.MaxInt64-most), min(limit, most)
 }

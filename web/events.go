@@ -126,7 +126,7 @@ func (w *Web) track(e host.Event) {
 		kind, _ := w.h.File().Latest().Text(e.Path + ".kind")
 		job = kind == "job"
 	case "output", fmt.Sprintf("programs.%d.output", e.Program-1):
-		w.note(s, e.Program)
+		w.queue(s, e.Program, e.Kind == "output")
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
