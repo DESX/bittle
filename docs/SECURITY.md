@@ -171,3 +171,17 @@ Connections has had a hostile review (2026-12-24); its findings are fixed or lis
 - `Load` trusted the record (a name like `../x/y`, a URL with a login or query, the header `Host`, a bogus method shown as ready): each item is checked and a bad one skipped.
 - Secrets under 4 bytes were never scrubbed: under 8 characters is refused. `Delete` did not tell `Changed`: it does. A login over plain http to another host was allowed: `plain_http`. The key file was read unbounded from any path: bounded, regular, no link.
 - backend's `TestFakeStalls` was flaky on Go 1.22: a nil channel for a stall.
+
+## web
+
+web has had two hostile reviews (2026-12-24); their findings are fixed or listed here. Its only file access is a program's output file, which the output endpoint serves; everything else comes from the record and the host.
+
+**What it does.** The output file's path comes from the runner, and lies below the program's working folder, which the program can change. The default `Options.Open` goes to it one name at a time from the working folder (the folder that holds the path's last `.bittle`, where shell's runner keeps a session's folder; with no `.bittle` in the path, the runner's folder that holds `out/`), with `openat` and `O_NOFOLLOW` at every step on Linux, so a link anywhere below that folder (`out`, the session's folder, `.bittle`, or the file) is refused, whenever it was made and by a web that saw nothing before. It opens without waiting (no FIFO holds a request), and takes only a regular file of this user's with one name (no hard link to another of the user's files). web also keeps the identity of each output file as it first opened it, at the event that names it or the program's first output, and later serves only that file, so a file moved over it is refused. Opening it there happens off the event path, at most twice per program, so a slow `Open` (a hung network file system) holds only that, and the requests for that file, never the event streams. A session that `Options.Remote` names has no file opened here. `offset` and `limit` are clamped, so no page can overflow.
+
+**Not protected against:**
+
+- **A file moved over the output file before web first opened it**, or while web was down: a restarted web, or one that was cut off (`lost`), knows the file from its first request on. The identities are kept in memory only; the host records no inode. The folders on the way are checked whenever, the file's identity only from then on.
+- **Folders above the working folder.** The path up to it is followed as it is, links and all: it is the person's (their home, a project). A program that can write there, as a local one can, could swap the working folder itself; only a run context of its own stops that.
+- **Other Unix systems than Linux.** Go 1.22's `syscall` has no `openat` there, so each folder on the way is looked at before and after the open and one that is a link or changed is refused: that narrows a swap in the moment of the open, but does not close it.
+- **Windows.** The file is opened only if it is no reparse point and the file opened is the one looked at before; the folders on the way are not checked, so a junction or a link to a folder below the working folder is followed.
+- **An application's own `Options.Open`**, such as a plain `os.Open`, has none of these checks; bittle serve and Sophie should use `Options.Remote` and the default.

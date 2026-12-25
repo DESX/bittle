@@ -112,17 +112,21 @@ func (h *hub) event(e host.Event) {
 	}
 }
 
-// track keeps the status of a session up to date. Only a job counts as
-// running: a watchdog or monitor program is the host's look at it.
+// track keeps the status of a session up to date, and notes each program's
+// output file. Only a job counts as running: a watchdog or monitor program
+// is the host's look at it.
 func (w *Web) track(e host.Event) {
 	s := w.h.Session(e.Session)
 	if s == nil {
 		return
 	}
 	job := false
-	if e.Kind == "programs" {
+	switch e.Kind {
+	case "programs":
 		kind, _ := w.h.File().Latest().Text(e.Path + ".kind")
 		job = kind == "job"
+	case "output", fmt.Sprintf("programs.%d.output", e.Program-1):
+		w.queue(s, e.Program, e.Kind == "output")
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()

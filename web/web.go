@@ -1,8 +1,8 @@
 // Package web is the HTTP face of a host: the sessions as table pages, the
 // person's actions on them, the event stream and a program's output, with
-// client.js and the status widget. It decides nothing about who may reach
-// it: the application mounts it behind guard. docs/ARCHITECTURE.md, section
-// 4, is its contract.
+// client.js and the status and sessions widgets. It decides nothing about
+// who may reach it: the application mounts it behind guard.
+// docs/ARCHITECTURE.md, section 4, is its contract.
 package web
 
 import (
@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
 	"sort"
@@ -23,10 +24,10 @@ import (
 	trak "github.com/desx/trak/go"
 )
 
-// Widgets holds client.js and status.js, for the application to serve beside
-// bittle.css and the other widgets.
+// Widgets holds client.js, status.js and sessions.js, for the application
+// to serve beside bittle.css and the other widgets.
 //
-//go:embed client.js status.js
+//go:embed client.js status.js sessions.js
 var Widgets embed.FS
 
 // Module gives the record web's own lists. Pass it in host.Options.Modules.
@@ -42,12 +43,17 @@ func Module() host.Module {
 type Options struct {
 	// Open opens a program's output file, as its runner named it, for the
 	// output endpoint. nil: a careful os.Open, right for programs that run
-	// on this machine: only a regular file of this user's, not through a
-	// link at its last step, without waiting (see openOutput). An application
-	// with remote run contexts sets its own, or one that refuses; web takes
-	// only a regular file from either.
+	// on this machine: only a regular file of this user's with one name, not
+	// through a link at its last step, without waiting (see openOutput). Web
+	// takes only a regular file from it, and never calls it for a session
+	// that Remote names.
 	Open func(s *host.Session, file string) (*os.File, error)
-	Beat time.Duration // the event stream's heartbeat; 0: 15 s
+	// Remote says a session's programs run at the far end of a run
+	// context: their output files are there, and the same path here is
+	// another file, so web opens none of them. A running program's output
+	// still streams from where the host is. nil: every session is local.
+	Remote func(s *host.Session) bool
+	Beat   time.Duration // the event stream's heartbeat; 0: 15 s
 }
 
 // Web serves one host. It is an http.Handler; mount it with http.StripPrefix.
@@ -57,9 +63,13 @@ type Web struct {
 	mux *http.ServeMux
 	hub hub
 
-	mu    sync.Mutex    // guards meta
-	meta  map[int]*meta // by session number, read from the record when first needed
-	locks sync.Map      // session number to *sync.Mutex: one session's appends in order
+	mu    sync.Mutex             // guards meta, files and tried
+	meta  map[int]*meta          // by session number, read from the record when first needed
+	files map[[2]int]os.FileInfo // by session and program: its output file as web first saw it
+	tried map[[2]int]int8        // by session and program: the times note was asked to open it (see queue)
+	notes chan noted             // what note is to open, off the event path
+	done  chan struct{}          // closed by Close
+	once  sync.Once
 }
 
 // meta is what the sessions list shows of a session besides its state.
@@ -78,7 +88,9 @@ func New(h *host.Host, o Options) *Web {
 	if o.Beat <= 0 {
 		o.Beat = 15 * time.Second
 	}
-	w := &Web{h: h, o: o, mux: http.NewServeMux(), meta: map[int]*meta{}}
+	w := &Web{h: h, o: o, mux: http.NewServeMux(), meta: map[int]*meta{}, files: map[[2]int]os.FileInfo{},
+		tried: map[[2]int]int8{}, notes: make(chan noted, 256), done: make(chan struct{})}
+	go w.noter()
 	w.hub.start(w)
 	m := w.mux
 	m.HandleFunc("GET /sessions", w.list)
@@ -97,7 +109,10 @@ func New(h *host.Host, o Options) *Web {
 func (w *Web) ServeHTTP(rw http.ResponseWriter, r *http.Request) { w.mux.ServeHTTP(rw, r) }
 
 // Close ends the event streams and the subscription to the host.
-func (w *Web) Close() { w.hub.close() }
+func (w *Web) Close() {
+	w.hub.close()
+	w.once.Do(func() { close(w.done) })
+}
 
 // answer writes v as JSON, or err as {"error": ...} with code.
 func answer(rw http.ResponseWriter, code int, v any, err error) {
@@ -217,28 +232,26 @@ func (w *Web) set(list string) func(s *host.Session, r *http.Request) (any, erro
 	}
 }
 
-// write appends to one of web's lists and keeps meta in step. The append
-// waits for the record, and may wait for the host's loop, so only that
-// session's writes wait for it.
+// write appends to one of web's lists, then reads them again, under w.mu:
+// of two writes at once, the one that reads last sees both, in the record's
+// order.
 func (w *Web) write(s *host.Session, list string, v any) error {
-	l, _ := w.locks.LoadOrStore(s.Number(), new(sync.Mutex))
-	l.(*sync.Mutex).Lock()
-	defer l.(*sync.Mutex).Unlock()
 	if err := s.Append(list, v); err != nil {
 		return err
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	m := w.get(s)
-	switch list {
-	case "web_name":
-		m.name = v.(string)
-	case "web_folder":
-		m.folder = v.(string)
-	case "web_hidden":
-		m.hidden = v.(bool)
-	}
+	w.get(s).names(w.h.File().Latest(), s.Path())
 	return nil
+}
+
+// names reads web's lists of the session at at.
+func (m *meta) names(v *trak.View, at string) {
+	text := func(path string) string { t, _ := v.Text(at + "." + path); return t }
+	m.name, m.folder, m.hidden = text("web_name"), text("web_folder"), text("web_hidden") == "true"
+	if m.name == "" {
+		m.name = text("name")
+	}
 }
 
 // get is a session's meta, read from the record the first time. w.mu is held.
@@ -247,12 +260,8 @@ func (w *Web) get(s *host.Session) *meta {
 		return m
 	}
 	v, at := w.h.File().Latest(), s.Path()
-	text := func(path string) string { t, _ := v.Text(at + "." + path); return t }
-	m := &meta{name: text("web_name"), folder: text("web_folder"), hidden: text("web_hidden") == "true"}
-	if m.name == "" {
-		m.name = text("name")
-	}
-	m.since = changed(v, at)
+	m := &meta{since: changed(v, at)}
+	m.names(v, at)
 	if p := lastJob(v, at); p > 0 {
 		if _, _, cancel, ok := s.Output(p, func([]byte) {}); ok {
 			cancel()
@@ -347,12 +356,7 @@ var columns = []map[string]any{
 // and the folders in it.
 func (w *Web) list(rw http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	offset, _ := strconv.Atoi(q.Get("offset"))
-	limit, err := strconv.Atoi(q.Get("limit"))
-	if err != nil || limit <= 0 {
-		limit = 100
-	}
-	limit, offset = min(limit, 500), max(offset, 0)
+	offset, limit := bounds(r, 100, 500)
 	search, folder := strings.ToLower(q.Get("q")), strings.Trim(q.Get("folder"), "/")
 	var all []Session
 	for _, s := range w.h.Sessions() {
@@ -380,13 +384,21 @@ func (w *Web) list(rw http.ResponseWriter, r *http.Request) {
 		return (a.N < b.N) != (desc && less == nil) // ties in their order
 	})
 	rows := []map[string]any{}
-	for _, x := range all[min(offset, len(all)):min(offset+limit, len(all))] {
-		hidden := ""
-		if x.Hidden {
-			hidden = "hidden"
-		}
-		rows = append(rows, map[string]any{"id": x.ID, "cells": map[string]any{
-			"n": x.N, "name": x.Name, "state": x.State, "folder": x.Folder, "since": x.Since, "hidden": hidden}})
+	lo := min(offset, int64(len(all)))
+	for _, x := range all[lo : lo+min(limit, int64(len(all))-lo)] {
+		rows = append(rows, map[string]any{"id": x.ID, "cells": map[string]any{"n": x.N, "name": x.Name,
+			"state": x.State, "folder": x.Folder, "since": x.Since, "hidden": map[bool]string{true: "hidden"}[x.Hidden]}})
 	}
 	answer(rw, http.StatusOK, map[string]any{"total": len(all), "columns": columns, "rows": rows}, nil)
+}
+
+// bounds reads ?offset=&limit=: offset from 0, limit def if not given, at
+// most most. offset+limit does not overflow.
+func bounds(r *http.Request, def, most int64) (offset, limit int64) {
+	offset, _ = strconv.ParseInt(r.URL.Query().Get("offset"), 10, 64)
+	limit, err := strconv.ParseInt(r.URL.Query().Get("limit"), 10, 64)
+	if err != nil || limit <= 0 {
+		limit = def
+	}
+	return min(max(offset, 0), math.MaxInt64-most), min(limit, most)
 }

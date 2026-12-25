@@ -45,7 +45,7 @@ Never stuck; ABORT always reaches idle; no job runs past the maximum without a l
 |---|---|
 | `examples/table/browser.mjs` | the table at 10,000 and 1,000,000 rows: a drag down the scrollbar (two or three requests in flight, not 65), follow mode over a hung endpoint, retries, keys and aria |
 | `examples/chat/browser.mjs` | the chat at 10,000 turns (38,194 rows): the timings below; a restart loses and repeats no row |
-| `examples/web/browser.mjs` | the sessions table, the status widget and sending, under guard's CSP |
+| `examples/web/browser.mjs` | the sessions widget (stop, rename, move, hide, show hidden, unhide, select by click and Enter, another client's rename live), the status widget and sending, under guard's CSP |
 | `examples/approve/browser.mjs` | approve, edit and reject in the page |
 | `examples/settings/browser.mjs` | the three editors and the new-session form, with only the expected 400s (about 5.5 s) |
 | `examples/connections/browser.mjs` | add, log in, edit the URL from another tab during a login (refused), log out |
@@ -102,7 +102,7 @@ Reviewed, or compiled, but never run:
 | history | 1,012 | 500 |
 | connections | 920 | 550 |
 | tunnel | 881 (and 278 JS and CSS) | 500 (and 120 JS) |
-| web | 710 | 350 |
+| web | 743 | 350 |
 | secret | 591 | 350 |
 | settings | 571 (and 285 JS) | 350 (and 240 JS) |
 | messaging | 462 | 200 |
