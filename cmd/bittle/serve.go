@@ -115,11 +115,10 @@ func open(data, addr, token string) error {
 	if err := conns.Attach(h); err != nil {
 		return err
 	}
-	w := web.New(h, web.Options{Open: func(s *host.Session, file string) (*os.File, error) {
-		if len(set.Values(s.Number()).Hops("run_context")) > 0 {
-			return nil, errors.New("this session's output is at the far end of its run context")
-		}
-		return os.Open(file)
+	// web's own open, which refuses links, for local sessions; none for
+	// those whose output is at the far end of their run context.
+	w := web.New(h, web.Options{Remote: func(s *host.Session) bool {
+		return len(set.Values(s.Number()).Hops("run_context")) > 0
 	}})
 	defer w.Close()
 
