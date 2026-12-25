@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -80,31 +81,32 @@ func TestSecondQuestionWhileOneWaits(t *testing.T) {
 	r := newRig(t)
 	env, done := r.Env(Target{User: "hal", Host: "127.0.0.1"})
 	defer done(false)
-	fifo := filepath.Join(r.dir, "go-on")
+	fifo, status := filepath.Join(r.dir, "go-on"), filepath.Join(r.dir, "status")
 	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	second := func() string { b, _ := os.ReadFile(status); return string(b) }
 	// The second askpass starts only once the test has seen the first question.
 	cmd, out, _ := r.start(env, true, "/bin/sh", "-c",
-		`"$SSH_ASKPASS" "$1" >/dev/null & read x < "$2"; "$SSH_ASKPASS" "Password: "; echo "second $?"; wait $!; "$SSH_ASKPASS" "Password: "`,
-		"sh", unknownKey, fifo)
+		`"$SSH_ASKPASS" "$1" >/dev/null & read x < "$2"; "$SSH_ASKPASS" "Password: "; echo "second $?" > "$3"; wait $!; "$SSH_ASKPASS" "Password: "`,
+		"sh", unknownKey, fifo, status)
 	q := r.waiting()
 	if q.Kind != KindHostKey {
 		t.Fatalf("question %+v", q)
 	}
 	os.WriteFile(fifo, []byte("\n"), 0o600)
-	for end := time.Now().Add(5 * time.Second); !strings.Contains(out.String(), "second") && len(r.Pending()) < 2; time.Sleep(5 * time.Millisecond) {
+	for end := time.Now().Add(5 * time.Second); !strings.Contains(second(), "\n") && len(r.Pending()) < 2; time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(end) {
 			t.Fatalf("the second askpass neither ended nor asked; logs: %s", r.logText())
 		}
 	}
-	if p := r.Pending(); len(p) != 1 || !strings.Contains(out.String(), "second 1") || !strings.Contains(r.logText(), "a second question while one waits") {
-		t.Fatalf("%d questions wait, ssh read %q; logs: %s", len(p), out, r.logText())
+	if p := r.Pending(); len(p) != 1 || second() != "second 1\n" || !strings.Contains(r.logText(), "a second question while one waits") {
+		t.Fatalf("%d questions wait, the second askpass: %q; logs: %s", len(p), second(), r.logText())
 	}
 	r.post("/accept", q.ID, "")
 	q = r.waiting()
 	r.post("/answer", q.ID, "pw")
-	if err := cmd.Wait(); err != nil || out.String() != "second 1\npw\n" {
+	if err := cmd.Wait(); err != nil || out.String() != "pw\n" {
 		t.Fatalf("%v: ssh read %q; logs: %s", err, out, r.logText())
 	}
 }
@@ -130,20 +132,47 @@ func TestExpiredTokenRefused(t *testing.T) {
 		t.Fatal("the token is not bound")
 	}
 	os.WriteFile(fifo, []byte("\n"), 0o600)
+	if err := r.endsUnasked(cmd); err == nil || out.Len() > 0 || !strings.Contains(r.logText(), "an expired token") {
+		t.Fatalf("an expired token asked: %v %q; logs: %s", err, out, r.logText())
+	}
+}
+
+// endsUnasked waits for cmd's end, and fails if a question comes first.
+func (r *rig) endsUnasked(cmd *exec.Cmd) error {
+	r.t.Helper()
 	ended := make(chan error, 1)
 	go func() { ended <- cmd.Wait() }()
 	for end := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
 		select {
 		case err := <-ended:
-			if err == nil || out.Len() > 0 || !strings.Contains(r.logText(), "an expired token") {
-				t.Fatalf("an expired token asked: %v %q; logs: %s", err, out, r.logText())
-			}
-			return
+			return err
 		default:
 		}
-		if len(r.Pending()) > 0 || time.Now().After(end) {
+		if q := r.Pending(); len(q) > 0 || time.Now().After(end) {
 			cmd.Process.Kill()
-			t.Fatalf("an expired token asked; logs: %s", r.logText())
+			r.t.Fatalf("a question came (%+v), or the program did not end; logs: %s", q, r.logText())
 		}
+	}
+}
+
+// A token serves one secret: ssh's second password prompt with it is refused.
+func TestOneSecretPerToken(t *testing.T) {
+	r := newRig(t)
+	env, done := r.Env(Target{User: "jo", Host: "127.0.0.1"})
+	defer done(false)
+	fifo := filepath.Join(r.dir, "go-on")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd, out, _ := r.start(env, true, "/bin/sh", "-c", `"$SSH_ASKPASS" "Password: "; read x < "$1"; "$SSH_ASKPASS" "Password: "`, "sh", fifo)
+	r.post("/answer", r.waiting().ID, "pw")
+	for end := time.Now().Add(5 * time.Second); len(r.Pending()) > 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the answered question still waits")
+		}
+	}
+	os.WriteFile(fifo, []byte("\n"), 0o600)
+	if err := r.endsUnasked(cmd); err == nil || out.String() != "pw\n" {
+		t.Fatalf("a token served a second secret: %v %q; logs: %s", err, out, r.logText())
 	}
 }
