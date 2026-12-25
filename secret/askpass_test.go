@@ -108,3 +108,42 @@ func TestSecondQuestionWhileOneWaits(t *testing.T) {
 		t.Fatalf("%v: ssh read %q; logs: %s", err, out, r.logText())
 	}
 }
+
+// A bound token whose life is over is refused when it asks, even before the
+// reaper has taken it away.
+func TestExpiredTokenRefused(t *testing.T) {
+	r := newRig(t, func(o *Options) { o.TokenLife = time.Hour }) // the reaper looks only every 10 s
+	env, done := r.Env(Target{User: "ivy", Host: "127.0.0.1"})
+	defer done(false)
+	fifo := filepath.Join(r.dir, "go-on")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd, out, _ := r.start(env, true, "/bin/sh", "-c", `read x < "$1"; "$SSH_ASKPASS" "Password: "`, "sh", fifo)
+	r.Server.mu.Lock()
+	tk := r.tickets[envValue(env, tokenEnv)]
+	if tk != nil && tk.bind != nil {
+		tk.bind.until = time.Now().Add(-time.Second)
+	}
+	r.Server.mu.Unlock()
+	if tk == nil || tk.bind == nil {
+		t.Fatal("the token is not bound")
+	}
+	os.WriteFile(fifo, []byte("\n"), 0o600)
+	ended := make(chan error, 1)
+	go func() { ended <- cmd.Wait() }()
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		select {
+		case err := <-ended:
+			if err == nil || out.Len() > 0 || !strings.Contains(r.logText(), "an expired token") {
+				t.Fatalf("an expired token asked: %v %q; logs: %s", err, out, r.logText())
+			}
+			return
+		default:
+		}
+		if len(r.Pending()) > 0 || time.Now().After(end) {
+			cmd.Process.Kill()
+			t.Fatalf("an expired token asked; logs: %s", r.logText())
+		}
+	}
+}
