@@ -1,14 +1,18 @@
 // Package approve is approval mode: a host.Gate that holds each job until a
 // person approves it, edits it or rejects it, through the module's
-// http.Handler and its widget <bittle-approve session="N">. Each decision is
-// recorded in the session's approvals list. The agent has no door to it: no
-// command, nothing in a program's environment (ARCHITECTURE.md, principle 5).
+// http.Handler and its widget <bittle-approve session="N">. An edit is checked
+// with bash -n first. Each decision is recorded in the session's approvals
+// list. The agent has no door to it: no command, nothing in a program's
+// environment (ARCHITECTURE.md, principle 5).
 package approve
 
 import (
+	"bytes"
 	"context"
 	"embed"
 	"errors"
+	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +31,11 @@ type Options struct {
 	// job, off the loop, and may read settings. nil: Default for every session.
 	On      func(s *host.Session) bool
 	Default bool
+	// Bash is the bash that checks an edit of session s with bash -n, the one
+	// its programs run with; "" checks none, and the widget says so: for a
+	// run context with hops, whose bash is at the far end. Asked with On.
+	// nil: bash on PATH for every session.
+	Bash func(s *host.Session) string
 }
 
 // Pending is a job that waits for the person.
@@ -35,7 +44,9 @@ type Pending struct {
 	Prompt  int    `json:"prompt"`  // the prompt its reply answers, from 1: what a decision names
 	Program int    `json:"program"` // the number it gets if it runs
 	Text    string `json:"text"`
-	Since   int64  `json:"since"` // ms since 1970
+	Since   int64  `json:"since"`   // ms since 1970
+	Checked bool   `json:"checked"` // an edit is checked with bash -n
+	bash    string
 	answer  chan Decision
 }
 
@@ -44,6 +55,18 @@ type Decision struct {
 	Decision string `json:"decision"` // approve, edit or reject
 	Text     string `json:"text"`     // edit: what runs instead
 	Reason   string `json:"reason"`   // reject: told to the model
+}
+
+// Record is an item of the approvals list, as the module writes it and its
+// history endpoint reads it.
+type Record struct {
+	Prompt   int    `json:"prompt"`
+	Program  int    `json:"program"`
+	Proposed string `json:"proposed"`
+	Decision string `json:"decision"`
+	Ran      string `json:"ran"`
+	Reason   string `json:"reason"`
+	Time     int64  `json:"time"`
 }
 
 // MaxReason bounds a rejection's reason, which goes into a prompt.
@@ -90,9 +113,13 @@ func (a *Approve) Gate(ctx context.Context, s *host.Session, program string) (st
 	if !on {
 		return program, true, nil
 	}
+	bash := "bash"
+	if a.o.Bash != nil {
+		bash = a.o.Bash(s)
+	}
 	prompt, n := s.Held()
-	p := &Pending{Session: s.Number(), Prompt: prompt, Program: n, Text: program,
-		Since: time.Now().UnixMilli(), answer: make(chan Decision, 1)}
+	p := &Pending{Session: s.Number(), Prompt: prompt, Program: n, Text: program, Since: time.Now().UnixMilli(),
+		Checked: bash != "", bash: bash, answer: make(chan Decision, 1)}
 	a.mu.Lock()
 	a.pending[p.Session] = p
 	a.mu.Unlock()
@@ -112,8 +139,8 @@ func (a *Approve) Gate(ctx context.Context, s *host.Session, program string) (st
 		return "", false, ctx.Err() // stopped, which is no decision: the host tells the model
 	}
 	// Decide left Text only for an edit and Reason only for a rejection.
-	err := s.Append("approvals", map[string]any{"prompt": prompt, "program": n, "proposed": program,
-		"decision": d.Decision, "ran": d.Text, "reason": d.Reason, "time": time.Now().UnixMilli()})
+	err := s.Append("approvals", Record{Prompt: prompt, Program: n, Proposed: program,
+		Decision: d.Decision, Ran: d.Text, Reason: d.Reason, Time: time.Now().UnixMilli()})
 	switch {
 	case err != nil:
 		return "", false, err // nothing runs that the record does not show
@@ -137,8 +164,14 @@ func (a *Approve) Waiting(n int) (Pending, bool) {
 
 var errGone = errors.New("no such program waits for approval: it was decided, stopped, or never held")
 
+// SyntaxError refuses an edit that bash -n does not take; nothing ran.
+type SyntaxError struct{ Bash string } // what bash said
+
+func (e *SyntaxError) Error() string { return "the edit was not run: " + e.Bash }
+
 // Decide gives the person's decision for session n's job of prompt; a
-// decision for any other is refused. An edit that changes nothing is an
+// decision for any other is refused, as is an edit with a syntax error (a
+// *SyntaxError), and the job still waits. An edit that changes nothing is an
 // approval.
 func (a *Approve) Decide(n, prompt int, d Decision) error {
 	switch {
@@ -150,8 +183,8 @@ func (a *Approve) Decide(n, prompt int, d Decision) error {
 		return errors.New("the reason is too long")
 	}
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	p := a.pending[n]
+	a.mu.Unlock()
 	if p == nil || p.Prompt != prompt {
 		return errGone
 	}
@@ -160,11 +193,41 @@ func (a *Approve) Decide(n, prompt int, d Decision) error {
 	}
 	if d.Decision != "edit" {
 		d.Text = ""
+	} else if err := check(p.bash, d.Text); err != nil {
+		return err
 	}
 	if d.Decision != "reject" {
 		d.Reason = ""
 	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.pending[n] != p {
+		return errGone
+	}
 	p.answer <- d // buffered, and sent once: the job no longer waits
 	delete(a.pending, n)
+	return nil
+}
+
+// check reads program with bash -n, which runs none of it, from stdin, as
+// the runner's bash reads a script. BASH_ENV and ENV are emptied, so no
+// file runs either, and extglob is on, so a program that turns it on parses
+// as it will when it runs.
+func check(bash, program string) error {
+	if bash == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c := exec.CommandContext(ctx, bash, "-O", "extglob", "-n")
+	var out bytes.Buffer
+	c.Stdin, c.Stderr, c.Env = strings.NewReader(program), &out, append(os.Environ(), "BASH_ENV=", "ENV=")
+	if err := c.Run(); err != nil {
+		msg := strings.TrimSpace(out.String())
+		if ctx.Err() != nil || msg == "" {
+			msg = "bash -n could not check it: " + err.Error()
+		}
+		return &SyntaxError{Bash: msg[:min(len(msg), 4096)]}
+	}
 	return nil
 }
