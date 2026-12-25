@@ -8,10 +8,14 @@
 //
 // It builds the host and runs it on a free port, logs in through the printed
 // link, and for three messages sees the held program live in the widget:
-// it approves the first with the keyboard, edits the second and sees the
-// edited one run, and rejects the third with a reason, which the agent's
-// next program, also held, quotes. Then a fourth waits
-// across a restart of the host and is approved after it. Guard's CSP is
+// it approves the first with the keyboard once Approve is armed, a second
+// after the program came; edits the second, first with a syntax error that
+// is refused with bash's words and leaves the edit as it was, and sees the
+// edited one run; and rejects the third with a reason, which the agent's
+// next program, also held, quotes, and which a click right away does not
+// approve. A program that moves under the pointer disarms Approve again. The
+// past decisions are listed, folded. Then a fourth waits across a restart of
+// the host and is approved after it. Guard's CSP is
 // never broken and nothing is logged as an error, but the refused
 // connections while the host is down.
 
@@ -73,6 +77,7 @@ try {
   page.on('console', (m) => {
     if (m.type() !== 'error') return;
     if (down && /Failed to load resource|ERR_CONNECTION|ERR_EMPTY_RESPONSE|network/i.test(m.text())) return;
+    if (/status of 422/.test(m.text())) return; // the refused edit, which is checked
     errors.push(m.text());
   });
   page.on('pageerror', (e) => errors.push(String(e)));
@@ -97,6 +102,13 @@ try {
     await state.filter({ hasText: 'approval' }).waitFor();
   };
   const idle = () => state.filter({ hasText: 'idle' }).waitFor();
+  const approveButton = page.locator('bittle-approve button:text-is("Approve")');
+  // armed waits for Approve to work and says after how many ms it did.
+  const armed = async () => {
+    const t = Date.now();
+    await page.waitForFunction(() => !document.querySelector('bittle-approve .b-actions button').disabled);
+    return Date.now() - t;
+  };
 
   // 1. Approve, by the keyboard: Tab from the program reaches Approve.
   let t = Date.now();
@@ -108,12 +120,16 @@ try {
   check(await widget.getAttribute('role') === 'region' && !!(await widget.getAttribute('aria-label')), 'the widget is a labelled region');
   check(await page.locator('bittle-approve .b-program').evaluate((e) => getComputedStyle(e).fontFamily.includes('mono') && getComputedStyle(e).overflow === 'auto'),
     'the program is monospace and scrolls');
+  check(await approveButton.isDisabled(), 'Approve does nothing while the program is new');
+  const wait = await armed();
+  check(wait >= 600 && wait < 2000, `Approve is armed about a second after the program came (${wait} ms after the checks)`);
   await page.focus('bittle-approve .b-program');
   await page.keyboard.press('Tab');
   check(await page.evaluate(() => document.activeElement.textContent) === 'Approve', 'Tab goes from the program to Approve');
   await page.keyboard.press('Enter');
   await idle();
-  check(await widget.isHidden(), 'approved: the widget hides');
+  check(await page.locator('bittle-approve .b-job').isHidden() && await page.locator('bittle-approve summary').textContent() === 'Past decisions (1)',
+    'approved: the job hides, and the past shows one decision');
   check((await output(1)).includes('hello from the agent'), 'the approved program ran');
 
   // 2. Edit: the edited program runs, not the proposed one.
@@ -123,7 +139,15 @@ try {
   const box = page.locator('bittle-approve textarea');
   check(await box.inputValue() === 'echo "hello from the agent"\nbittle done "finished"' &&
     await page.evaluate(() => document.activeElement.tagName) === 'TEXTAREA', 'Edit opens the program in a focused textarea');
-  await box.fill('echo "edited by the person"\nbittle done "edited"');
+  const broken = 'echo "edited by the person"\nif true; then\nbittle done "edited"';
+  await box.fill(broken);
+  await page.keyboard.press('Control+Enter');
+  await page.locator('bittle-approve .bittle-error', { hasText: 'syntax error' }).waitFor();
+  const said = await page.textContent('bittle-approve .bittle-error');
+  check(/not run: .*line \d+: syntax error/.test(said), `a syntax error is refused with bash's words: ${said}`);
+  check(await box.inputValue() === broken && await box.isVisible() && (await state.textContent()).includes('approval'),
+    'the edit stays as the person wrote it, and the job still waits');
+  await box.fill('echo "edited by the person"\nif true; then :; fi\nbittle done "edited"');
   await page.keyboard.press('Control+Enter');
   await idle();
   const ran = await output(2);
@@ -137,9 +161,32 @@ try {
   await page.keyboard.press('Enter');
   await page.locator('bittle-approve .b-program', { hasText: 'You said: not now it s late' }).waitFor();
   check(await page.locator('bittle-approve .b-reason').inputValue() === '', 'rejected: the agent was told the reason, and its answer waits');
-  await page.click('bittle-approve button:text-is("Approve")');
+  // The new program came where the old one was: a click on Approve now is
+  // one aimed at the old one, and does nothing.
+  check(await approveButton.isDisabled(), 'Approve is disarmed when another program comes');
+  await approveButton.click({ force: true, timeout: 1000 }).catch(() => {});
+  await page.waitForTimeout(300);
+  check((await state.textContent()).includes('approval'), 'a click on Approve right after the program came approves nothing');
+  await armed();
+  // A program that moves disarms Approve again: Edit and Cancel move it.
+  await page.click('bittle-approve button:text-is("Edit")');
+  await page.click('bittle-approve button:text-is("Cancel edit")');
+  check(await approveButton.isDisabled(), 'Approve is disarmed when the program moves');
+  const again = await armed();
+  check(again >= 700, `and armed again once it stays put (${again} ms)`);
+  await approveButton.click();
   await idle();
-  check((await output(3)).length === 0 && await widget.isHidden(), 'program 3 is the answer, not the rejected one');
+  check((await output(3)).length === 0, 'program 3 is the answer, not the rejected one');
+
+  // The past decisions, folded until opened, the latest first.
+  const past = page.locator('bittle-approve details');
+  await page.locator('bittle-approve summary', { hasText: 'Past decisions (4)' }).waitFor();
+  check(!(await past.evaluate((d) => d.open)), 'the past is folded');
+  await page.click('bittle-approve summary');
+  await page.locator('bittle-approve .b-list li').nth(3).waitFor();
+  const rows = await page.locator('bittle-approve .b-list li').allTextContents();
+  check(rows.length === 4 && /^Program 3 approved/.test(rows[0]) && /^Program 3 rejected.*not now; it's late/.test(rows[1]) &&
+    /^Program 2 edited.*echo "edited by the person"/.test(rows[2]) && /^Program 1 approved/.test(rows[3]), `the past lists the decisions: ${rows.join(' | ')}`);
 
   // 4. A held program across a restart of the host.
   await send('fourth');
@@ -150,7 +197,7 @@ try {
   await held(4); // the event stream comes back and the widget reads again
   down = false;
   check(true, 'after a restart the program still waits, and the widget shows it');
-  await page.click('bittle-approve button:text-is("Approve")');
+  await approveButton.click();
   await idle();
   check((await output(4)).includes('hello from the agent'), 'approved after the restart, it ran');
   check(await page.textContent('#error') === '' && await page.textContent('bittle-approve .bittle-error') === '', 'no action failed');
