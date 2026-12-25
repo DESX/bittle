@@ -686,9 +686,7 @@ export class BittleChat extends HTMLElement {
   reveal(row) { return this.#jump(row.cells.turn, row.id); }
 
   end() {
-    this.#pinned = true;
-    this.#moving = false;
-    this.#hit = -1;
+    [this.#pinned, this.#moving, this.#hit] = [true, false, -1];
     this.#draw();
   }
 
@@ -715,17 +713,21 @@ export class BittleChat extends HTMLElement {
       if (epoch !== this.#epoch) return;
       id ??= p.rows[0]?.id;
       if (!id) { this.end(); return; }
-      if (!this.#ids.has(id)) {
-        const near = await this.#ask({ offset: Math.max(0, p.offset - PAGE / 2), limit: PAGE });
-        if (epoch !== this.#epoch) return;
-        this.#take(near);
-      }
-      const i = this.#shown(this.#ids.get(id) ?? Math.min(p.offset, this.#n - 1));
-      if (this.#dirty) this.#sums();
-      this.#pinned = this.#moving = false;
-      this.#hit = i;
-      this.#top = this.#tops[i];
-      this.#draw();
+      const go = (i) => {
+        if (this.#dirty) this.#sums();
+        [this.#pinned, this.#moving, this.#hit, this.#top] = [false, false, i, this.#tops[i]];
+        this.#draw();
+      };
+      // There first, so the rows held are those around it; then the page
+      // around it, even when the row is held, since its neighbours say how
+      // it is shown.
+      const at = Math.min(this.#ids.get(id) ?? p.offset, this.#n - 1);
+      go(at);
+      const near = await this.#ask({ offset: Math.max(0, at - PAGE / 2), limit: PAGE });
+      if (epoch !== this.#epoch) return;
+      this.#take(near);
+      const i = this.#shown(this.#ids.get(id) ?? at);
+      go(i);
       this.#els.get(i)?.focus({ preventScroll: true });
     } catch (err) {
       if (epoch === this.#epoch) this.#say(err.message);
