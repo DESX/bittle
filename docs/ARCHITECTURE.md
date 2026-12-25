@@ -269,7 +269,7 @@ The last column is the count on 2026-12-24, by the command in section 6: Go line
 | `tunnel` | host, for its commands. Its Host and Origin checks are its own, not guard's (DECISIONS.md) | 500 + 120 JS | 881 + 248 JS + 30 CSS |
 | `secret` | nothing | 350 + 120 JS | about 1,100 + 142 JS |
 | `frame` | nothing | 80 JS | 52 JS (and 3 Go that embed it) |
-| `approve` | host: it is a `Gate` | 150 + 100 JS | 196 + 113 JS + 13 CSS |
+| `approve` | host: it is a `Gate` | 150 + 100 JS | 276 + 162 JS + 18 CSS |
 | `settings` | host: it supplies `Spec`; shell, for run contexts and the default runner | 350 + 240 JS, with the new-session form | 571 + 285 JS |
 | `connections` | host; backend, because a login becomes the headers its HTTP adapter sends | 550 + 200 JS | 920 + 160 JS |
 | `web` | host | 350 + 250 JS (client.js) | 710 + 226 JS (client.js 149, status.js 77) |
@@ -363,8 +363,11 @@ In Go: `secret.Main()`, first in `main`, is the askpass side. `secret.New(Option
 type Options struct {
 	On      func(s *host.Session) bool // approval mode for s, asked for each job, off the loop; nil: Default
 	Default bool
+	Bash    func(s *host.Session) string // the bash that checks an edit with bash -n; "": none; nil: bash on PATH
 }
-type Pending struct{ Session, Prompt, Program int; Text string; Since int64 } // Prompt names it; Since in ms
+type Pending struct{ Session, Prompt, Program int; Text string; Since int64; Checked bool } // Prompt names it; Since in ms
+type Record struct{ Prompt, Program int; Proposed, Decision, Ran, Reason string; Time int64 } // an approvals item
+type SyntaxError struct{ Bash string } // an edit bash -n refused, with bash's words; nothing ran
 type Decision struct{ Decision, Text, Reason string } // approve, edit (Text runs) or reject (Reason is told)
 const MaxReason = 4096
 var Widgets embed.FS // approve.js and approve.css, for widgets.Handler
@@ -379,6 +382,7 @@ func (a *Approve) Decide(session, prompt int, d Decision) error
 
 - **The two doors.** The person decides only through `Handler`, behind guard. The agent has no word, no prompt fragment and nothing in its environment that reaches a decision, and `Decide` is for the application's own code, never for a module's command.
 - **What waits.** One job a session at most, named by `Prompt`, the prompt its reply answers (`host.Session.Held`), since the same text may be proposed again and a rejected job's number goes to the next one. A decision that names any other prompt, or a job no longer waiting, is refused, so a stale page never decides the next job.
+- **An edit is syntax-checked.** Before an edit runs, `Options.Bash` reads it with `bash -O extglob -n` from stdin, with `BASH_ENV` and `ENV` emptied: bash parses it and runs none of it, nor any file. A syntax error (or a bash that can't check it within 10 s) is refused as a `*SyntaxError` with bash's words, nothing is recorded and the job still waits, so the person fixes the edit. For a run context with hops the bash is at the far end, so `bittle serve` checks nothing there and `Pending.Checked` is false; the widget says so under the edit. (Added 2026-12-24, as the old engine did.)
 - **The record.** Each decision appends to `approvals` an item with `prompt`, `program` (the number it ran as, or would have), `proposed`, `decision` (`approve`, `edit`, `reject`), `ran` (an edit's text), `reason` and `time` (ms since 1970). If the append fails, nothing runs. An edit equal to the proposed text is an approval. Stop is no decision: nothing is recorded, the gate ends with its context, and the host tells the model the program was stopped while it waited. A rejection's reason is told to the model ("the user said no. REASON"); an edit runs as edited and the model is told what ran (section 3.2).
 - **A restart.** What waits is kept in memory only. On Open the host asks the gate again for the job that waited, with the same `Held`, so the widget shows it again and an open page's decision still applies.
 - **Watchdog and monitor programs are never held.** The gate sees only jobs. A watchdog program exists only while a job the person approved runs, its time is short and the kernel needs its answer (rule 3.3.3); holding it would leave the approved job unwatched, and a session in approval needs no look. A monitor program is the host's own. So approval mode is a check on each job the agent starts, not a sandbox: a model can still run commands in its watchdog programs while an approved job runs, and Stop ends both.
@@ -387,10 +391,11 @@ Its endpoints, under the mount (beside web's, as `api/approve/`):
 
 | Endpoint | Answer |
 |---|---|
-| `GET ?session=N` | `{session, state, pending}`: `pending` is `{session, prompt, program, text, since}` or null. The host's state says `approval` a moment before the gate is asked, so in that state with nothing waiting yet it waits up to 2 s |
-| `POST decide?session=N` `{prompt, decision, text?, reason?}` | `{decision}`, as recorded; 409 for a prompt that does not wait, 400 for a bad decision, an empty edit or a reason past 4096 bytes, 404 for no such session |
+| `GET ?session=N` | `{session, state, pending, decided}`: `pending` is `{session, prompt, program, text, since, checked}` or null, and `decided` the number of approvals. The host's state says `approval` a moment before the gate is asked, so in that state with nothing waiting yet it waits up to 2 s |
+| `GET decisions?session=N&offset=O&limit=L` | a table page `{total, rows: [{id, cells}]}` of the session's approvals, the latest first; `id` is the item's place in the list, from 1, and `cells` a `Record`; `limit` is at most 200 |
+| `POST decide?session=N` `{prompt, decision, text?, reason?}` | `{decision}`, as recorded; 409 for a prompt that does not wait, 422 for an edit with a syntax error, 400 for a bad decision, an empty edit or a reason past 4096 bytes, 404 for no such session |
 
-A POST needs `X-Bittle: 1` (403 without) and a body of at most 1 MiB; an error is `{"error": ...}`. `<bittle-approve session="N" src="approve/">` reads `src` through `client.js`, under web's base, again on the session's `state` and `approvals` events and after a reset. It shows the program as text only, in monospace, scrollable and at most 40% of the window high (past 100,000 characters only Edit shows the rest), with Approve, Edit (a textarea: Ctrl+Enter runs it, Escape leaves it) and Reject with a reason (Enter rejects). It is a labelled region, every control is reached with Tab, a new job is announced politely, and an edit under way is kept while the same job waits. It needs nothing inline; the page links `approve.css` after `bittle.css`.
+A POST needs `X-Bittle: 1` (403 without) and a body of at most 1 MiB; an error is `{"error": ...}`. `<bittle-approve session="N" src="approve/">` reads `src` through `client.js`, under web's base, again on the session's `state` and `approvals` events and after a reset. It shows the program as text only, in monospace, scrollable and at most 40% of the window high (past 100,000 characters only Edit shows the rest), with Approve, Edit (a textarea: Ctrl+Enter runs it, Escape leaves it) and Reject with a reason (Enter rejects). Approve does nothing until the program and the button have stayed put on a visible page for a second, as tunnel's Allow, so a job that comes or moves under the pointer is not approved by a click aimed at the one before; Edit and Reject work at once, since the person's own text or a refusal is no theft. Each decision names the prompt of the job shown. A refused edit's error is shown and the edit stays. Below, folded, "Past decisions (N)" lists the latest 10 from `decisions`, each with its program, decision, time, reason and the first line of what ran or was proposed. The widget is hidden while nothing waits and nothing was decided. It is a labelled region, every control is reached with Tab, a new job is announced politely, and an edit under way is kept while the same job waits. It needs nothing inline; the page links `approve.css` after `bittle.css`.
 
 **settings.** Typed, named values kept in trak, in three scopes:
 
@@ -658,7 +663,7 @@ The old engine and the minimal harness were deleted on 2026-12-24 (`511b21f` and
 | internal/store, clock | 183 | deleted: trak's structs and bool, and the host's clock | deleted |
 | web/, cli/, cmd/ | 590 | web, cli, the `bittle` command | deleted (`legacy/web`, `legacy/cli` with them); `cmd/bittle` 314 |
 | rig/ (scenario, generate) | 572 | deleted | deleted |
-| new: messaging, tunnel, guard, approve, frame, widgets | | | 555, 881, 296, 196, 3, 28 |
+| new: messaging, tunnel, guard, approve, frame, widgets | | | 555, 881, 296, 276, 3, 28 |
 | **Go total** | **11,167** | **about 7,600**, with five new modules | **10,122** (12,210 with blank and comment lines); 9,766 without the kernel |
 | JS and CSS | 2,532 | about 2,600, with three new widgets | **2,731** (3,276 with blank and comment lines) |
 
@@ -677,7 +682,7 @@ The counts below are Go lines without tests, blank lines and `//` lines, and Jav
 | tunnel | 881 | 1,080 | 278 | 329 |
 | secret | 591 | 733 | 97 | 114 |
 | frame | 3 | 10 | 52 | 74 |
-| approve | 196 | 253 | 126 | 145 |
+| approve | 276 | 359 | 180 | 210 |
 | settings | 571 | 679 | 285 | 337 |
 | connections | 920 | 1,118 | 160 | 188 |
 | web | 710 | 853 | 226 | 297 |
