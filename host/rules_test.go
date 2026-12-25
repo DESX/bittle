@@ -863,3 +863,20 @@ func TestBrokenRecordsNothing(t *testing.T) {
 		t.Errorf("a broken session recorded: %v, %d items", err, count(h, "probe"))
 	}
 }
+
+// A Stop while nothing runs stops nothing, so the model is not told of one.
+func TestStopWhenIdleTellsNothing(t *testing.T) {
+	r := newRig(t, "echo one; bittle done", "echo two; bittle done")
+	h := r.open()
+	defer h.Close()
+	s, _ := h.Start("one")
+	s.Send("user", "first")
+	waitFor(t, "the first request", func() bool { return r.model.count() == 1 })
+	r.until(s, "idle")
+	s.Stop()
+	s.Send("user", "second")
+	waitFor(t, "the second request", func() bool { return r.model.count() == 2 })
+	if p := lastText(r.model.last()); strings.Contains(p, "interrupted") {
+		t.Errorf("told of a stop while idle: %q", p)
+	}
+}
