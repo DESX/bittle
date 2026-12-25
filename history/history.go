@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -89,12 +90,7 @@ func parse(args []string) (q query, session int, err error) {
 	if len(args) == 0 {
 		return q, 0, errors.New("which kind?")
 	}
-	q.Kind = args[0]
-	known := false
-	for _, k := range kinds {
-		known = known || k == q.Kind
-	}
-	if !known {
+	if q.Kind = args[0]; !slices.Contains(kinds, q.Kind) {
 		return q, 0, fmt.Errorf("unknown kind %q", q.Kind)
 	}
 	number := func(s string) (int, error) {
@@ -104,11 +100,9 @@ func parse(args []string) (q query, session int, err error) {
 		}
 		return n, nil
 	}
-	for i := 1; i < len(args); i++ {
-		flag, value := args[i], ""
-		if f, v, ok := strings.Cut(flag, "="); ok {
-			flag, value = f, v
-		} else if flag != "--full" && i+1 < len(args) {
+	for i := 1; i < len(args) && err == nil; i++ {
+		flag, value, ok := strings.Cut(args[i], "=")
+		if !ok && flag != "--full" && i+1 < len(args) {
 			i++
 			value = args[i]
 		}
@@ -119,30 +113,26 @@ func parse(args []string) (q query, session int, err error) {
 			q.Last, err = number(value)
 		case "--range":
 			a, b, ok := strings.Cut(value, ":")
-			if !ok {
-				return q, 0, fmt.Errorf("--range wants A:B, such as 3:10, 3: or :10")
-			}
-			if a != "" {
+			switch {
+			case !ok:
+				err = errors.New("--range wants A:B, such as 3:10, 3: or :10")
+			case a != "":
 				q.From, err = number(a)
 			}
 			if b != "" && err == nil {
 				q.To, err = number(b)
 			}
 		case "--grep":
-			if value == "" {
-				return q, 0, errors.New("--grep wants a text")
+			if q.Grep = value; value == "" {
+				err = errors.New("--grep wants a text")
 			}
-			q.Grep = value
 		case "--session":
 			session, err = number(value)
 		default:
-			return q, 0, fmt.Errorf("unknown flag %q", flag)
-		}
-		if err != nil {
-			return q, 0, err
+			err = fmt.Errorf("unknown flag %q", flag)
 		}
 	}
-	return q, session, nil
+	return q, session, err
 }
 
 // views: the lists each kind reads.
@@ -159,10 +149,7 @@ func views(kind string, s *session) []string {
 	case "compactions":
 		return []string{"replies"}
 	case "all":
-		if agent == "messages" {
-			return []string{"inbox", "messages", "replies", "programs"}
-		}
-		return []string{"inbox", "replies", "programs"}
+		return slices.Compact([]string{"inbox", agent, "replies", "programs"})
 	}
 	return []string{"programs"} // scripts, outputs, watchdog
 }
@@ -192,13 +179,15 @@ func lines(view string, it item, messages bool) []line {
 			return one("agent", it.Text)
 		}
 	case "replies":
-		// Without messaging the agent's messages are its replies. In all,
-		// a reply that ran shows as its script, so only the others show.
+		// Without messaging the agent's messages are its replies. In all, a
+		// reply that ran shows as its script, and one refused says so.
 		switch {
 		case it.Use == "notes":
 			if want("compactions") {
 				return one("compaction", it.Text)
 			}
+		case view == "all" && it.Use == "refused":
+			return one("refused", it.Text)
 		case messages || it.Use == "failed":
 		case view == "agent", view == "all" && it.Use != "run":
 			return one("agent", it.Text)
@@ -262,9 +251,6 @@ func oneLine(text string) string {
 	return fmt.Sprintf("%s… (%d bytes more: --full shows all)", text[:cut], len(text)-cut)
 }
 
-// timeFormat is how a line shows its time: UTC, to the second.
-const timeFormat = "2006-01-02T15:04:05Z"
-
 // write writes session n's items of one kind to w as the command prints
 // them, as it reads them, and says how many it wrote.
 func write(f *trak.File, n int, q query, w io.Writer) (found int, err error) {
@@ -273,31 +259,31 @@ func write(f *trak.File, n int, q query, w io.Writer) (found int, err error) {
 		return 0, err
 	}
 	a, b := max(q.From, 1), q.To
-	if b == 0 {
+	if b == 0 || q.Last > 0 {
 		b = math.MaxInt - 1 // and the messages no prompt has told yet
 	}
 	if q.Last > 0 {
-		a, b = max(s.turns()-q.Last+1, 1), math.MaxInt-1
+		a = max(s.turns()-q.Last+1, 1)
 	}
 	s.ends = q.Kind == "outputs" || q.Kind == "all"
-	t := &turner{s: s}
 	var cs []*cursor
 	for _, list := range views(q.Kind, s) {
-		lo, hi, err := s.bounds(list, a, b)
-		if err != nil {
+		lo, err := s.start(list, a)
+		hi, herr := s.start(list, b+1)
+		if err = errors.Join(err, herr); err != nil {
 			return 0, err
 		}
-		cs = append(cs, &cursor{s: s, t: t, list: list, row: lo, hi: hi})
+		cs = append(cs, &cursor{s: s, list: list, row: min(lo, hi), hi: hi})
 	}
 	grep := strings.ToLower(q.Grep)
 	messages := s.lists["messages"] != nil
-	err = merge(cs, func(it item) (bool, error) {
+	err = s.merge(cs, func(it item) (bool, error) {
 		for _, l := range lines(q.Kind, it, messages) {
-			if grep != "" && !strings.Contains(strings.ToLower(l.text), grep) {
+			if !strings.Contains(strings.ToLower(l.text), grep) {
 				continue
 			}
 			found++
-			head := fmt.Sprintf("%d %s %s", l.turn, l.time.UTC().Format(timeFormat), l.kind)
+			head := fmt.Sprintf("%d %s %s", l.turn, l.time.UTC().Format("2006-01-02T15:04:05Z"), l.kind)
 			if q.Full {
 				_, err = fmt.Fprintf(w, "=== %s\n%s\n", head, strings.TrimRight(l.text, "\n"))
 			} else {

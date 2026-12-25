@@ -2,10 +2,12 @@ package history
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -23,9 +25,13 @@ type Page struct {
 	Total  uint64 `json:"total"`  // the items of those lists, or with q the matches
 	Offset uint64 `json:"offset"` // of the first row
 	// Version is the next ?after=: the file's version as read, or, when
-	// More, the last row's, so a page that follows skips nothing.
-	Version uint64   `json:"version"`
-	More    bool     `json:"more"`  // rows after these were left out by limit
+	// More, the last row's, so a page that follows skips nothing. A search
+	// with before= and More gives the first row's: the next ?before=.
+	Version uint64 `json:"version"`
+	// More: rows after these were left out by limit; in a search with
+	// before=, older matches. Such a search counts no further: its Total
+	// is its rows.
+	More    bool     `json:"more"`
 	Turns   int      `json:"turns"` // prompts so far
 	Columns []Column `json:"columns"`
 	Rows    []Row    `json:"rows"`
@@ -82,8 +88,12 @@ func Handler(f *trak.File) http.Handler {
 //	turn=T               the page from the first item of turn T on
 //	after=V              the items after version V, as they come; wait=S
 //	                     waits up to S seconds (60 at most) for one
-//	q=TEXT               only items whose text or output holds TEXT, in
-//	                     any case, with offset and limit: it reads them all
+//	q=TEXT               only items whose text holds TEXT, in any case of a
+//	                     to z, or for a program its file, how it ended or
+//	                     its output's head or tail; with offset and limit
+//	                     it counts them all, with before=V instead it gives
+//	                     the newest limit matches before version V (0: of
+//	                     all) and reads no further back than it needs
 //	text=KIND            plain text instead, as `history KIND` prints it,
 //	                     with last=N, range=A:B, grep=TEXT and full=1
 //
@@ -105,45 +115,46 @@ func (o Options) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		if r.Method != http.MethodGet {
-			fail(w, http.StatusMethodNotAllowed, errors.New("GET only"))
-			return
+		var p *Page
+		var err error
+		switch get := r.URL.Query().Get; {
+		case r.Method != http.MethodGet:
+			err = errMethod
+		case r.URL.Query().Has("text"):
+			err = text(w, o.File(), get)
+		default:
+			if p, err = serve(r.Context(), o.File(), get, gate); err == nil {
+				json.NewEncoder(w).Encode(p)
+			}
 		}
-		if r.URL.Query().Has("text") {
-			text(w, o.File(), r.URL.Query().Get)
-			return
-		}
-		p, err := serve(r.Context(), o.File(), r.URL.Query().Get, gate)
+		code := http.StatusInternalServerError
 		switch {
+		case err == nil:
+			return
 		case errors.Is(err, errNoSession):
-			fail(w, http.StatusNotFound, err)
+			code = http.StatusNotFound
 		case errors.Is(err, errAsk):
-			fail(w, http.StatusBadRequest, err)
+			code = http.StatusBadRequest
+		case errors.Is(err, errMethod):
+			code = http.StatusMethodNotAllowed
 		case errors.Is(err, errBusy):
 			w.Header().Set("Retry-After", "2")
-			fail(w, http.StatusServiceUnavailable, err)
-		case err != nil:
-			fail(w, http.StatusInternalServerError, err)
-		default:
-			json.NewEncoder(w).Encode(p)
+			code = http.StatusServiceUnavailable
 		}
+		w.WriteHeader(code) // {"error": ...}, as web's
+		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 	})
 }
 
-// fail answers {"error": ...}, as web does.
-func fail(w http.ResponseWriter, code int, err error) {
-	w.WriteHeader(code)
-	json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
-}
-
 var (
-	errAsk  = errors.New("bad request")
-	errBusy = errors.New("too many requests wait for the record; try again")
+	errAsk    = errors.New("bad request")
+	errMethod = errors.New("GET only")
+	errBusy   = errors.New("too many requests wait for the record; try again")
 )
 
 // text answers text=KIND with the command's lines, as they are read. Nothing
 // found is an empty answer.
-func text(w http.ResponseWriter, f *trak.File, get func(string) string) {
+func text(w http.ResponseWriter, f *trak.File, get func(string) string) error {
 	args := []string{get("text")}
 	for _, flag := range []string{"last", "range", "grep"} {
 		if v := get(flag); v != "" {
@@ -155,35 +166,26 @@ func text(w http.ResponseWriter, f *trak.File, get func(string) string) {
 	}
 	q, _, err := parse(args)
 	n, nerr := strconv.Atoi(get("session"))
-	if err == nil && nerr != nil {
-		err = errors.New("session is not a number")
-	}
-	if err != nil {
-		fail(w, http.StatusBadRequest, err)
-		return
+	if err = errors.Join(err, nerr); err != nil {
+		return fmt.Errorf("%w: %v", errAsk, err)
 	}
 	if _, err := open(f, n); err != nil {
-		code := http.StatusInternalServerError
-		if errors.Is(err, errNoSession) {
-			code = http.StatusNotFound
-		}
-		fail(w, code, err)
-		return
+		return err
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
 	b := bufio.NewWriterSize(w, 16<<10)
 	if _, err := write(f, n, q, b); err != nil {
 		fmt.Fprintf(b, "history: %v\n", err)
 	}
-	b.Flush()
+	b.Flush() // a client gone is no error to answer
+	return nil
 }
 
 // ask is a request's numbers.
 type ask struct {
-	session, turn       int
-	offset, after, wait int64
-	limit               uint64
+	session, turn               int
+	offset, after, before, wait int64
+	limit                       uint64
 }
 
 func parseAsk(get func(string) string) (a ask, err error) {
@@ -198,10 +200,14 @@ func parseAsk(get func(string) string) (a ask, err error) {
 		return n
 	}
 	a.session, a.turn = int(num("session", 0)), int(num("turn", 0))
-	a.offset, a.after, a.wait = min(max(num("offset", 0), -1<<53), 1<<53), num("after", -1), min(max(num("wait", 0), 0), 60)
-	a.limit = uint64(min(max(num("limit", 100), 1), 1000))
-	if get("q") != "" && (a.turn != 0 || a.after >= 0) && err == nil {
-		err = fmt.Errorf("%w: q goes with offset and limit only", errAsk)
+	a.offset, a.after, a.before = min(max(num("offset", 0), -1<<53), 1<<53), num("after", -1), num("before", -1)
+	a.wait, a.limit = min(max(num("wait", 0), 0), 60), uint64(min(max(num("limit", 100), 1), 1000))
+	switch {
+	case err != nil:
+	case get("q") != "" && (a.turn != 0 || a.after >= 0):
+		err = fmt.Errorf("%w: q goes with offset and limit, or before, only", errAsk)
+	case a.before >= 0 && (get("q") == "" || get("offset") != ""):
+		err = fmt.Errorf("%w: before goes with q and limit only", errAsk)
 	}
 	return a, err
 }
@@ -215,8 +221,7 @@ func serve(ctx context.Context, f *trak.File, get func(string) string, gate func
 		return nil, err
 	}
 	deadline := time.Now().Add(time.Duration(a.wait) * time.Second)
-	waited := false
-	for {
+	for waited := false; ; {
 		s, err := open(f, a.session)
 		if err != nil {
 			return nil, err
@@ -228,7 +233,7 @@ func serve(ctx context.Context, f *trak.File, get func(string) string, gate func
 		}
 		p := &Page{Version: s.v.Version(), Turns: s.turns(), Columns: columns, Rows: []Row{}}
 		if q := get("q"); q != "" {
-			err = s.search(p, names, strings.ToLower(q), a)
+			err = s.search(ctx, f, p, names, q, a)
 		} else {
 			err = s.page(p, names, a)
 		}
@@ -276,22 +281,12 @@ func chosen(s *session, ask string) ([]string, error) {
 	var names []string
 	for _, name := range strings.Split(ask, ",") {
 		if name == "agent" {
-			name = "replies"
-			if s.lists["messages"] != nil {
-				name = "messages"
-			}
+			name = views("agent", s)[0]
 		}
-		if _, known := map[string]bool{"inbox": true, "messages": true, "replies": true, "programs": true}[name]; !known {
+		switch {
+		case !slices.Contains([]string{"inbox", "messages", "replies", "programs"}, name):
 			return nil, fmt.Errorf("%w: unknown list %q", errAsk, name)
-		}
-		if s.lists[name] == nil {
-			continue // messaging's, in a host without it
-		}
-		dup := false
-		for _, n := range names {
-			dup = dup || n == name
-		}
-		if !dup {
+		case s.lists[name] != nil && !slices.Contains(names, name): // messages is missing without messaging
 			names = append(names, name)
 		}
 	}
@@ -300,12 +295,11 @@ func chosen(s *session, ask string) ([]string, error) {
 
 // page answers without q: the rows to start at come from the index, so any
 // page costs about the same.
-func (s *session) page(p *Page, names []string, a ask) error {
+func (s *session) page(p *Page, names []string, a ask) (err error) {
 	rows := make([]uint64, len(names))
 	for _, name := range names {
 		p.Total += s.lists[name].Len()
 	}
-	var err error
 	for i, name := range names {
 		switch {
 		case err != nil:
@@ -324,20 +318,17 @@ func (s *session) page(p *Page, names []string, a ask) error {
 	if err != nil {
 		return err
 	}
-	t := &turner{s: s}
 	var cs []*cursor
 	for i, name := range names {
 		p.Offset += rows[i]
 		// One row more than the page, to learn whether there is more.
-		cs = append(cs, &cursor{s: s, t: t, list: name, row: rows[i], hi: min(s.lists[name].Len(), rows[i]+a.limit+1)})
+		cs = append(cs, &cursor{s: s, list: name, row: rows[i], hi: min(s.lists[name].Len(), rows[i]+a.limit+1)})
 	}
-	err = merge(cs, func(it item) (bool, error) {
-		if uint64(len(p.Rows)) == a.limit {
-			p.More = true
-			return false, nil
+	err = s.merge(cs, func(it item) (bool, error) {
+		if p.More = uint64(len(p.Rows)) == a.limit; !p.More {
+			p.Rows = append(p.Rows, row(it))
 		}
-		p.Rows = append(p.Rows, row(it))
-		return true, nil
+		return !p.More, nil
 	})
 	if p.More {
 		p.Version = p.Rows[len(p.Rows)-1].Cells.Version
@@ -345,56 +336,81 @@ func (s *session) page(p *Page, names []string, a ask) error {
 	return err
 }
 
-// search answers with q: it reads every item of the lists and counts the
-// matches. An offset below 0, -K, is the page from K matches before the
-// end: a ring of K rows when K is at most the limit, else a first read
-// that counts them.
-func (s *session) search(p *Page, names []string, q string, a ask) error {
-	match := func(fn func(Row)) error {
-		t := &turner{s: s}
-		var cs []*cursor
-		for _, name := range names {
-			cs = append(cs, &cursor{s: s, t: t, list: name, hi: s.lists[name].Len()})
-		}
-		return merge(cs, func(it item) (bool, error) {
-			if r := row(it); strings.Contains(strings.ToLower(r.Cells.Text), q) || strings.Contains(strings.ToLower(r.Cells.Output), q) {
-				fn(r)
-			}
-			return true, nil
-		})
+// search answers with q, from trak's Search of the session's appends,
+// newest first, which reads the file in large pieces and parses only those
+// that hold the text. A hit is in an item's own append, so its version is
+// the item's, or in a program's file or end, appended later; then the
+// program's version is read. Matches newer than the hit being read are all
+// known, so with before= the search stops once limit and one more are.
+func (s *session) search(ctx context.Context, f *trak.File, p *Page, names []string, q string, a ask) error {
+	type match struct {
+		list         string
+		row, version uint64
 	}
-	if k := uint64(-a.offset); a.offset < 0 && k <= a.limit {
-		ring := make([]Row, 0, k)
-		err := match(func(r Row) {
-			if uint64(len(ring)) < k {
-				ring = append(ring, r)
-			} else {
-				ring[p.Total%k] = r
+	var all []match
+	seen := map[string]bool{}
+	before := uint64(a.before)
+	if a.before <= 0 {
+		before = math.MaxUint64
+	}
+	settled := func(v uint64) (n uint64) { // the matches above v
+		for _, m := range all {
+			if m.version > v {
+				n++
 			}
-			p.Total++
-		})
-		if at := int(p.Total % k); uint64(len(ring)) == k {
-			p.Rows = append(ring[at:], ring[:at]...)
-		} else {
-			p.Rows = ring
 		}
-		p.Offset = p.Total - uint64(len(p.Rows))
+		return n
+	}
+	var err error
+	query := trak.Query{Text: q, Fold: true, Under: s.at, Before: s.v.Version() + 1}
+	serr := f.Search(ctx, query, func(h trak.Hit) bool {
+		list, rest, _ := strings.Cut(strings.TrimPrefix(h.Leaf, s.at+"."), ".")
+		number, field, _ := strings.Cut(rest, ".")
+		row, perr := strconv.ParseUint(number, 10, 64)
+		at := s.at + "." + list + "." + number
+		own := h.Path == at && (field == "" || field == "text")
+		output := list == "programs" && (strings.HasPrefix(field, "output.") ||
+			strings.HasPrefix(field, "end.") && slices.Contains([]string{"how", "head", "tail"}, field[strings.LastIndex(field, ".")+1:]))
+		if perr == nil && (own || output) && slices.Contains(names, list) && !seen[at] {
+			seen[at] = true
+			m := match{list, row, h.Version}
+			if !own {
+				m.version, err = version(s.lists[list], row)
+			}
+			if m.version < before {
+				all = append(all, m)
+			}
+		}
+		return err == nil && !(a.before >= 0 && uint64(len(all)) > a.limit && settled(h.Version) > a.limit)
+	})
+	if err = errors.Join(err, serr); err != nil {
 		return err
 	}
-	if a.offset < 0 {
-		var total int64
-		if err := match(func(Row) { total++ }); err != nil {
-			return err
+	slices.SortFunc(all, func(x, y match) int { return cmp.Compare(x.version, y.version) })
+	p.Total = uint64(len(all))
+	if a.before >= 0 { // the newest limit, and whether there are more
+		p.More = p.Total > a.limit
+		all = all[p.Total-min(p.Total, a.limit):]
+		p.Total = uint64(len(all))
+	} else {
+		if a.offset < 0 {
+			a.offset = max(int64(p.Total)+a.offset, 0)
 		}
-		a.offset = max(total+a.offset, 0)
+		p.Offset = min(uint64(a.offset), p.Total)
+		p.More = p.Offset+a.limit < p.Total
+		all = all[p.Offset:min(p.Offset+a.limit, p.Total)]
 	}
-	err := match(func(r Row) {
-		if p.Total++; p.Total > uint64(a.offset) && uint64(len(p.Rows)) < a.limit {
-			p.Rows = append(p.Rows, r)
-		}
+	var cs []*cursor
+	for _, m := range all {
+		cs = append(cs, &cursor{s: s, list: m.list, row: m.row, hi: m.row + 1})
+	}
+	err = s.merge(cs, func(it item) (bool, error) {
+		p.Rows = append(p.Rows, row(it))
+		return true, nil
 	})
-	p.Offset = min(uint64(a.offset), p.Total)
-	p.More = p.Offset+uint64(len(p.Rows)) < p.Total
+	if a.before >= 0 && p.More {
+		p.Version = p.Rows[0].Cells.Version
+	}
 	return err
 }
 

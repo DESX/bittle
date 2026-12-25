@@ -3,6 +3,7 @@ package history
 import (
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	trak "github.com/desx/trak/go"
@@ -33,15 +34,12 @@ type ending struct {
 	Head, Tail string
 }
 
-// The lists history reads. A session's other lists are the host's own.
-var lists = []string{"inbox", "messages", "replies", "programs"}
-
 // session reads one session of one view of the file.
 type session struct {
 	v       *trak.View
 	at      string // "sessions.N"
 	prompts *trak.List
-	lists   map[string]*trak.List // those the session has: messages is messaging's
+	lists   map[string]*trak.List // inbox, replies, programs, and messaging's messages if it is on
 	ends    bool                  // read each program's file and end, not only its text
 }
 
@@ -61,7 +59,7 @@ func open(f *trak.File, n int) (*session, error) {
 	if s.prompts, err = v.List(s.at + ".prompts"); err != nil {
 		return nil, err
 	}
-	for _, name := range lists {
+	for _, name := range []string{"inbox", "messages", "replies", "programs"} {
 		l, err := v.List(s.at + "." + name)
 		switch {
 		case err == nil:
@@ -79,8 +77,7 @@ func (s *session) turns() int { return int(s.prompts.Len()) }
 // version is the version of row r of l.
 func version(l *trak.List, r uint64) (uint64, error) {
 	var a trak.Append
-	err := l.Range(r, r+1, func(_ uint64, x any) error {
-		var err error
+	err := l.Range(r, r+1, func(_ uint64, x any) (err error) {
 		switch x := x.(type) {
 		case *trak.Object:
 			a, err = x.Created()
@@ -92,24 +89,66 @@ func version(l *trak.List, r uint64) (uint64, error) {
 	return a.Version, err
 }
 
-// after is the first row of l whose item came after version v, or its
-// length. It reads the items' own versions, from a guess of where v is:
-// List.After would read the stretch of the file around v, which costs more
-// where sessions interleave.
-func (s *session) after(l *trak.List, v uint64) (uint64, error) {
-	guess := float64(l.Len()) * float64(v) / float64(s.v.Version()+1)
-	return near(l, v, uint64(guess), 0, l.Len())
+// guess is where version v would be among l's rows: a list's versions grow
+// about evenly with its rows.
+func (s *session) guess(l *trak.List, v uint64) uint64 {
+	return uint64(float64(l.Len()) * float64(v) / float64(s.v.Version()+1))
 }
 
-// bisect is after for rows lo to hi.
-func bisect(l *trak.List, v, lo, hi uint64) (uint64, error) {
-	for lo < hi {
-		mid := lo + (hi-lo)/2
-		x, err := version(l, mid)
+// after is the first row of l whose item came after version v, or its
+// length, searched from a guess. (List.After reads the stretch of the file
+// around v, which costs more where sessions interleave.)
+func (s *session) after(l *trak.List, v uint64) (uint64, error) {
+	return near(l, v, s.guess(l, v), 0, l.Len())
+}
+
+// near is the first row of lo to hi whose version is above v, or hi. It
+// gallops away from hint, then bisects, so the rows it reads lie close
+// together, which costs far less than rows spread over the list: each
+// stretch of rows has index lines of its own.
+func near(l *trak.List, v, hint, lo, hi uint64) (uint64, error) {
+	above := func(r uint64) (bool, error) {
+		x, err := version(l, r)
+		return x > v, err
+	}
+	hint = min(max(hint, lo), hi)
+	forward := hint < hi
+	if forward {
+		up, err := above(hint)
 		if err != nil {
 			return 0, err
 		}
-		if x > v {
+		if forward = !up; up {
+			hi = hint
+		} else {
+			lo = hint + 1
+		}
+	}
+	for d := uint64(1); d <= hi-lo; d *= 2 {
+		r := hi - d // back from hint
+		if forward {
+			r = lo + d - 1
+		}
+		up, err := above(r)
+		switch {
+		case err != nil:
+			return 0, err
+		case up:
+			hi = r
+		default:
+			lo = r + 1
+		}
+		if up == forward {
+			break // the answer is bounded
+		}
+	}
+	for lo < hi {
+		mid := lo + (hi-lo)/2
+		up, err := above(mid)
+		if err != nil {
+			return 0, err
+		}
+		if up {
 			hi = mid
 		} else {
 			lo = mid + 1
@@ -123,78 +162,54 @@ func bisect(l *trak.List, v, lo, hi uint64) (uint64, error) {
 // prompt that tells it to the model: the next one. A message that no prompt
 // has told yet is in turn turns()+1.
 //
-// turner counts the prompts before each version it is asked about. Asked in
-// the file's order, as a read or a merge does, it moves forward by galloping,
-// so a read costs about one prompt's version per turn it passes.
+// turner counts the prompts before each version it is asked, which must
+// grow, as in a merge. It moves on from its last answer, so a read costs
+// about one prompt's version per turn it passes; a version a page or more
+// ahead, as a search's rows may be, it finds from a guess.
 type turner struct {
 	s    *session
-	n    uint64 // prompts known to be before the last version asked
-	next uint64 // the version of prompt row n, if known; 0: not known
-	last uint64 // the last version asked
+	n    uint64 // prompts before the last version asked
+	next uint64 // the version of prompt n; 0 before the first ask
 }
 
 func (t *turner) turn(list string, v uint64) (int, error) {
-	n, err := t.before(v)
+	if p := t.s.prompts; t.next == 0 || v > t.next {
+		hint := t.n
+		if g := t.s.guess(p, v); g > hint+16 {
+			hint = g
+		}
+		n, err := near(p, v, hint, t.n, p.Len())
+		if t.n, t.next = n, math.MaxUint64; err == nil && n < p.Len() {
+			t.next, err = version(p, n)
+		}
+		if err != nil {
+			return 0, err
+		}
+	}
 	if list == "inbox" {
-		n++
+		return int(t.n) + 1, nil
 	}
-	return int(n), err
+	return int(t.n), nil
 }
 
-func (t *turner) before(v uint64) (uint64, error) {
-	p, total := t.s.prompts, t.s.prompts.Len()
-	var n uint64
-	var err error
-	switch {
-	case t.last == 0 || v < t.last: // nothing known, or asked out of order
-		n, err = t.s.after(p, v)
-	case t.n == total || t.next > v:
-		t.last = v
-		return t.n, nil
-	default: // in order: on from the last answer
-		n, err = near(p, v, t.n, t.n, total)
-	}
-	t.last = v
-	if err != nil {
-		return 0, err
-	}
-	t.n, t.next = n, 0
-	if n < total {
-		t.next, err = version(p, n)
-	}
-	return n, err
-}
-
-// bounds gives the rows of a list whose items are in turns a to b.
-func (s *session) bounds(list string, a, b int) (lo, hi uint64, err error) {
-	if lo, err = s.start(list, a); err != nil {
-		return 0, 0, err
-	}
-	if hi, err = s.start(list, b+1); err != nil {
-		return 0, 0, err
-	}
-	return min(lo, hi), hi, nil
-}
-
-// start is the first row of a list in turn t or later.
+// start is the first row of a list in turn t or later: after the turn's
+// prompt, or for the inbox after the prompt before it.
 func (s *session) start(list string, t int) (uint64, error) {
-	l := s.lists[list]
-	// The turn's items come after its prompt, and its messages after the
-	// prompt before.
 	if list == "inbox" {
 		t--
 	}
-	switch {
+	switch l := s.lists[list]; {
 	case t < 1:
 		return 0, nil
 	case t > s.turns():
 		return l.Len(), nil
+	default:
+		v, err := version(s.prompts, uint64(t-1))
+		if err != nil {
+			return 0, err
+		}
+		return s.after(l, v)
 	}
-	v, err := version(s.prompts, uint64(t-1))
-	if err != nil {
-		return 0, err
-	}
-	return s.after(l, v)
 }
 
 // record is every field of the lists history reads; each has some of them.
@@ -212,81 +227,69 @@ type record struct {
 	End      *trak.List
 }
 
-// read gives the items of rows lo to hi of a list, in order.
-func (s *session) read(t *turner, list string, lo, hi uint64, fn func(item) error) error {
+// read gives the items of rows lo to hi of a list, in order. Only a reply
+// has its turn yet: merge gives the others theirs.
+func (s *session) read(list string, lo, hi uint64, fn func(item) error) error {
 	return s.lists[list].Range(lo, hi, func(m uint64, x any) error {
 		it := item{List: list}
-		switch x := x.(type) {
-		case trak.Leaf: // a list of texts, as messaging's may be
+		if x, ok := x.(trak.Leaf); ok { // a list of texts, as messaging's may be
 			a, err := x.Created()
+			it.ID, it.Version, it.Time, it.Text = x.Path, a.Version, a.Time, x.String()
 			if err != nil {
 				return err
 			}
-			it.ID, it.Version, it.Time, it.Text = x.Path, a.Version, a.Time, x.String()
-		case *trak.Object:
-			var r record
-			if err := x.Decode(&r); err != nil {
-				return err
-			}
-			it.ID, it.Version, it.Time = r.Path, r.Created.Version, r.Created.Time
-			it.Source, it.Kind, it.Use, it.Text = r.Source, r.Kind, r.Use, r.Text
-			if list == "messages" {
-				it.Program, it.Watchdog = r.Program, r.Watchdog
-			}
-			if list == "replies" {
-				it.Turn = r.Prompt + 1
-			}
-			if list == "programs" {
-				it.Program = int(m) + 1
-				if s.ends {
-					if err := program(&it, r); err != nil {
-						return err
-					}
-				}
-			}
+			return fn(it)
 		}
-		if it.Turn == 0 {
-			var err error
-			if it.Turn, err = t.turn(list, it.Version); err != nil {
+		var r record
+		if err := x.(*trak.Object).Decode(&r); err != nil {
+			return err
+		}
+		it.ID, it.Version, it.Time = r.Path, r.Created.Version, r.Created.Time
+		it.Source, it.Kind, it.Use, it.Text = r.Source, r.Kind, r.Use, r.Text
+		switch list {
+		case "messages":
+			it.Program, it.Watchdog = r.Program, r.Watchdog
+		case "replies":
+			it.Turn = r.Prompt + 1
+		case "programs":
+			it.Program = int(m) + 1
+			if !s.ends {
+				break
+			}
+			files, err := trak.Items[string](r.Output, 0, 1)
+			if err != nil {
 				return err
+			}
+			ends, err := trak.Items[ending](r.End, max(r.End.Len(), 1)-1, r.End.Len())
+			if err != nil {
+				return err
+			}
+			if len(files) > 0 {
+				it.File = files[0]
+			}
+			if len(ends) > 0 {
+				it.End = &ends[0]
 			}
 		}
 		return fn(it)
 	})
 }
 
-// program reads a program's file and end.
-func program(it *item, r record) error {
-	files, err := trak.Items[string](r.Output, 0, 1)
-	if err != nil {
-		return err
-	}
-	ends, err := trak.Items[ending](r.End, max(r.End.Len(), 1)-1, r.End.Len())
-	if len(files) > 0 {
-		it.File = files[0]
-	}
-	if len(ends) > 0 {
-		it.End = &ends[0]
-	}
-	return err
-}
-
 // cursor reads rows of one list in pieces, for a merge.
 type cursor struct {
 	s       *session
-	t       *turner
 	list    string
 	row, hi uint64
 	buf     []item
-	piece   uint64 // rows the next read takes: from 8, doubled to 64
+	piece   uint64 // rows the next read takes: from 4, doubled to 64
 }
 
 // peek is the cursor's next item, or nil at its end.
 func (c *cursor) peek() (*item, error) {
 	if len(c.buf) == 0 && c.row < c.hi {
-		c.piece = min(max(c.piece*2, 8), 64)
+		c.piece = min(max(c.piece*2, 4), 64)
 		end := min(c.row+c.piece, c.hi)
-		if err := c.s.read(c.t, c.list, c.row, end, func(it item) error {
+		if err := c.s.read(c.list, c.row, end, func(it item) error {
 			c.buf = append(c.buf, it)
 			return nil
 		}); err != nil {
@@ -300,128 +303,76 @@ func (c *cursor) peek() (*item, error) {
 	return &c.buf[0], nil
 }
 
-// merge gives the items of the cursors in the file's order, until fn says
-// stop or they end.
-func merge(cs []*cursor, fn func(item) (more bool, err error)) error {
+// merge gives the items of the cursors in the file's order, each with its
+// turn, until fn says stop or they end.
+func (s *session) merge(cs []*cursor, fn func(item) (more bool, err error)) error {
+	t := &turner{s: s}
 	for {
 		var next *cursor
-		var first *item
 		for _, c := range cs {
 			it, err := c.peek()
 			if err != nil {
 				return err
 			}
-			if it != nil && (first == nil || it.Version < first.Version) {
-				next, first = c, it
+			if it != nil && (next == nil || it.Version < next.buf[0].Version) {
+				next = c
 			}
 		}
 		if next == nil {
 			return nil
 		}
-		it := *first
+		it := next.buf[0]
 		next.buf = next.buf[1:]
-		more, err := fn(it)
-		if err != nil || !more {
+		var err error
+		if it.Turn == 0 {
+			if it.Turn, err = t.turn(it.List, it.Version); err != nil {
+				return err
+			}
+		}
+		if more, err := fn(it); err != nil || !more {
 			return err
 		}
 	}
 }
 
-// near is after for rows lo to hi, searched from a row close to the answer:
-// it gallops from hint, so what it reads lies close together, which costs
-// far less than rows spread over the list.
-func near(l *trak.List, v, hint, lo, hi uint64) (uint64, error) {
-	hint = min(max(hint, lo), hi)
-	if hint < hi {
-		x, err := version(l, hint)
-		if err != nil {
-			return 0, err
-		}
-		if x <= v { // further on
-			lo = hint + 1
-			for d := uint64(1); lo+d-1 < hi; d *= 2 {
-				r := lo + d - 1
-				if x, err = version(l, r); err != nil {
-					return 0, err
-				}
-				if x > v {
-					hi = r
-					break
-				}
-				lo = r + 1
-			}
-			return bisect(l, v, lo, hi)
-		}
-		hi = hint
-	}
-	for d := uint64(1); hi >= lo+d; d *= 2 { // further back
-		r := hi - d
-		x, err := version(l, r)
-		if err != nil {
-			return 0, err
-		}
-		if x <= v {
-			lo = r + 1
-			break
-		}
-		hi = r
-	}
-	return bisect(l, v, lo, hi)
-}
-
 // locate gives the rows of the lists at which the items from offset o of
-// their merge begin: the rows that hold the o-th item's version. A first
-// guess gives each list its share of o; versions are tried near it, wider
-// each time, until two of them bound the o-th item's; then their interval is
-// bisected. Each list's rows are searched from where the last version tried
-// left them, so what is read lies close together.
+// their merge begin: the rows of a version up to which they hold o items.
+// The first version tried is that of the largest list's share of o; the
+// next ones move out from it, wider each time, until the answer is bounded
+// on both sides, then each step guesses where o would be if the items came
+// evenly, and every other step halves. Each list is searched from where the
+// last version tried left it, so what is read lies close together.
 func (s *session) locate(names []string, o uint64) ([]uint64, error) {
-	k := len(names)
-	lo, hi, guess, rows := make([]uint64, k), make([]uint64, k), make([]uint64, k), make([]uint64, k)
+	lo, hi, rows := make([]uint64, len(names)), make([]uint64, len(names)), make([]uint64, len(names))
 	var total uint64
-	for i, name := range names {
-		hi[i] = s.lists[name].Len()
-		total += hi[i]
-	}
-	if o == 0 {
-		return lo, nil
-	}
-	if o >= total {
-		return hi, nil
-	}
 	largest := 0
-	for i := range names {
-		guess[i] = o * hi[i] / total
-		if hi[i] > hi[largest] {
+	for i, name := range names {
+		if hi[i] = s.lists[name].Len(); hi[i] > hi[largest] {
 			largest = i
 		}
+		total += hi[i]
 	}
-	count := func(v uint64) (uint64, error) {
-		var n uint64
-		for i, name := range names {
-			r, err := near(s.lists[name], v, guess[i], lo[i], hi[i])
-			if err != nil {
-				return 0, err
-			}
-			rows[i], guess[i] = r, r
-			n += r
-		}
-		return n, nil
+	switch {
+	case o == 0:
+		return lo, nil
+	case o >= total:
+		return hi, nil
 	}
-	// The o-th item's version is in (vlo, vhi]; lo and hi count the items
-	// up to vlo and vhi. Once the items up to a version are o, those rows
-	// are the answer.
+	for i := range rows {
+		rows[i] = o * hi[i] / total
+	}
+	v, err := version(s.lists[names[largest]], max(rows[largest], 1)-1)
 	vlo, vhi, nlo, nhi := uint64(0), s.v.Version(), uint64(0), total
 	gap := max(vhi/total, 1) // versions per item, about
-	v, err := version(s.lists[names[largest]], max(guess[largest], 1)-1)
-	if err != nil {
-		return nil, err
-	}
-	for step := 0; vhi-vlo > 1; step++ {
-		n, err := count(v)
+	for step := 0; err == nil; step++ {
+		var n uint64
+		for i, name := range names {
+			if rows[i], err = near(s.lists[name], v, rows[i], lo[i], hi[i]); err != nil {
+				return nil, err
+			}
+			n += rows[i]
+		}
 		switch {
-		case err != nil:
-			return nil, err
 		case n == o:
 			return rows, nil
 		case n < o:
@@ -432,18 +383,20 @@ func (s *session) locate(names []string, o uint64) ([]uint64, error) {
 			copy(hi, rows)
 		}
 		switch {
-		case step < 8 && (nlo == 0 || nhi == total): // widen until bounded
+		case step < 8 && (nlo == 0 || nhi == total): // not bounded yet
 			if n < o {
 				v += (o-n)*gap<<step + 1
 			} else {
 				v -= min(v, (n-o)*gap<<step+1)
 			}
-		case step%2 == 0: // where the o-th item would be if they came evenly
+		case step%2 == 0:
 			v = vlo + 1 + uint64(float64(vhi-vlo-1)*float64(o-nlo)/float64(nhi-nlo))
 		default:
 			v = vlo + (vhi-vlo)/2
 		}
+		// The o-th item's version is in (vlo, vhi], and a version holds one
+		// item at most, so this interval never closes before n is o.
 		v = min(max(v, vlo+1), vhi-1)
 	}
-	return hi, nil
+	return nil, err
 }
