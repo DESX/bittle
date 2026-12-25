@@ -58,7 +58,7 @@ The message tells the user in one line what this program does. It is read before
 
 More messages:
   {P} chat TEXT     a message to the user from the middle of a program; any number. A TEXT of - is read from standard input, such as a heredoc.
-  {P} done TEXT     you are finished: TEXT is your last message, the result.
+  {P} done TEXT     you are finished: TEXT is your last message, with the result itself in it, never "see above".
   {P} blocked TEXT  you can't go on without the user: TEXT is your question. The task ends with it, as with done.
 A reply that is only {P} done TEXT or {P} blocked TEXT needs no start call. To "how many files are here?" a whole reply would be:
 
