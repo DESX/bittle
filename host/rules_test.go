@@ -798,3 +798,39 @@ func TestHooksAndVersions(t *testing.T) {
 		t.Errorf("the last event's version is %d, the record's %d", last, v)
 	}
 }
+
+// hook is a model that calls each before its reply, by request number.
+type hook struct {
+	*script
+	n    atomic.Int64
+	each func(n int)
+}
+
+func (m *hook) Chat(ctx context.Context, r Request, part func(string)) (Reply, error) {
+	m.each(int(m.n.Add(1)))
+	return m.script.Chat(ctx, r, part)
+}
+
+// A module's message is not the user's: it does not reset the count of the
+// same program, so the stop still comes at Limits.Same.
+func TestModuleMessageKeepsLimits(t *testing.T) {
+	r := newRig(t, "echo same", "echo same", "echo same", "echo same", "echo same")
+	r.lim.Same = 3
+	var s *Session
+	r.chat = &hook{script: r.model, each: func(n int) {
+		if n == 2 {
+			s.Send("watcher", "a module's note")
+			r.h.call(func() {}) // the message is in before the reply
+		}
+	}}
+	h := r.open()
+	defer h.Close()
+	ev := listen(h)
+	s, _ = h.Start("one")
+	s.Send("user", "go")
+	waitFor(t, "the stop", func() bool { return ev.has("note", "same program") })
+	r.until(s, "idle")
+	if n := count(h, "programs"); n != 2 {
+		t.Errorf("%d programs ran before the stop, want 2", n)
+	}
+}
