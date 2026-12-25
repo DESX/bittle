@@ -114,7 +114,8 @@ try {
   await page.locator('#status .b-what', { hasText: 'idle' }).waitFor();
   const toIdle = Date.now() - t;
   check(await page.locator('#status .b-doing').textContent() === '', `stopped from the widget: idle after ${toIdle} ms`);
-  check(await w('.b-stop').isDisabled(), 'Stop is off while the session is idle');
+  await w('.b-stop[disabled]').waitFor();
+  check(true, 'Stop is off while the session is idle');
 
   // Rename, move, hide, show hidden, unhide: all in the widget.
   await w('.b-rename input').fill('renamed');
@@ -158,7 +159,9 @@ try {
   check(await page.evaluate(() => document.activeElement.textContent) === 'Rename', 'the actions are reached with Tab');
 
   // Another client renames the picked session: the list and the widget follow.
-  const other = await page.context().newPage();
+  const elsewhere = await browser.newContext(); // another client, with the same login
+  await elsewhere.addCookies(await page.context().cookies());
+  const other = await elsewhere.newPage();
   other.on('console', (m) => { if (m.type() === 'error') errors.push('other: ' + m.text()); });
   await other.goto(`http://${first.addr}/`);
   t = Date.now();
@@ -166,7 +169,7 @@ try {
   await row('from afar').waitFor();
   await w('legend', { hasText: 'from afar' }).waitFor();
   check(await w('.b-rename input').inputValue() === 'from afar', `another client's rename shown live, in ${Date.now() - t} ms`);
-  await other.close();
+  await elsewhere.close();
   check(await page.textContent('#error') === '' && await page.textContent('#sessions > .bittle-error') === '', 'no action failed');
   await row('renamed').click();
   await page.locator('#status .b-name', { hasText: 'renamed' }).waitFor();

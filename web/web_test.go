@@ -479,9 +479,9 @@ f=$(find . -path '*out/3.txt'); echo more >> "$f"; bittle done`)
 func TestOutputFileIsTheOneItStartedWith(t *testing.T) {
 	r := open(t, t.TempDir(),
 		"echo one; bittle done",
-		`f=$(find . -path '*out/1.txt'); echo mine > mine.txt; rm "$f"; ln mine.txt "$f"; bittle done`,
+		`f=$(find . -path '*out/1.txt'); echo MINE > mine.txt; rm "$f"; ln mine.txt "$f"; bittle done`,
 		"echo three; bittle done",
-		`f=$(find . -path '*out/3.txt'); echo other > o.txt; mv o.txt "$f"; bittle done`,
+		`f=$(find . -path '*out/3.txt'); echo OTHER > o.txt; mv o.txt "$f"; bittle done`,
 		"echo five; bittle done",
 		"for i in 1 2 3 4 5; do echo l$i; sleep 0.2; done; bittle done")
 	ch, stop := r.stream("")
@@ -499,7 +499,7 @@ func TestOutputFileIsTheOneItStartedWith(t *testing.T) {
 		body string
 	}{{1, 404, "another name"}, {3, 404, "not the file the program started with"}, {5, 200, "five\n"}} {
 		code, body, _ := r.do("GET", fmt.Sprintf("/sessions/1/programs/%d/output", c.p), "", false)
-		if code != c.code || !strings.Contains(body, c.body) || strings.Contains(body, "mine") || strings.Contains(body, "other") {
+		if code != c.code || !strings.Contains(body, c.body) || strings.Contains(body, "MINE") || strings.Contains(body, "OTHER") {
 			t.Errorf("program %d: %d %q", c.p, code, body)
 		}
 	}
