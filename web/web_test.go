@@ -608,7 +608,7 @@ func get(t *testing.T, srv *httptest.Server, path string) (int, string) {
 // the working folder.
 func TestOutputThroughALinkedFolder(t *testing.T) {
 	for _, c := range []struct{ folder, swap, file string }{
-		{"", "out", "1.txt"},
+		{"", ".bittle/s1/out", "1.txt"}, // no Folder: the runner's default, the session's own
 		{".bittle/s1", ".bittle/s1/out", "1.txt"},
 		{".bittle/s1", ".bittle/s1", "out/1.txt"},
 		{".bittle/s1", ".bittle", "s1/out/1.txt"},
