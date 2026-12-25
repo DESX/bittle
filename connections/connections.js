@@ -1,10 +1,17 @@
 // <bittle-connections>: the model connections, each with its state, and the
 // forms to add, edit and delete one, to log in, log out and check. It talks
 // to the connections handler under client.js's base (attribute path, default
-// "connections") and reads the list again every 3 s while the page is seen.
+// "connections"). It follows web's event stream: it reads the list again on
+// a change of the record's connections (from any client), after a reset, on
+// a session's state change (a failed request may change a connection's
+// state), when the page is seen again, and after each of its own actions
+// (a login, a logout, a check) ends. A login's state is held in memory and
+// has no event of its own, and the list is no longer read every 3 s: a
+// login or logout in another tab, or a token that expires, shows here on
+// the next event that reads the list or when this tab is seen again.
 // A typed secret goes in one POST, and its box is cleared at once.
 
-import { get, post } from './client.js';
+import { get, post, subscribe } from './client.js';
 
 const el = (tag, text = '', cls = '') => {
   const e = document.createElement(tag);
@@ -46,7 +53,7 @@ function buttons(...list) {
 }
 
 class BittleConnections extends HTMLElement {
-  #list; #panel; #error; #methods = {}; #seen = ''; #timer = 0;
+  #list; #panel; #error; #methods = {}; #seen = ''; #stop = null; #reading = null; #again = false;
 
   get path() { return (this.getAttribute('path') || 'connections').replace(/\/+$/, ''); }
 
@@ -63,13 +70,34 @@ class BittleConnections extends HTMLElement {
       this.#error.setAttribute('role', 'alert');
       this.append(add, this.#list, this.#panel, this.#error);
     }
-    this.#timer = setInterval(() => { if (document.visibilityState === 'visible') this.refresh(); }, 3000);
+    this.#stop = subscribe((e) => {
+      if (e.kind === 'root.connections' || e.kind === 'reset' || e.kind === 'state') this.refresh();
+    });
+    document.addEventListener('visibilitychange', this.#seenAgain);
     this.refresh();
   }
 
-  disconnectedCallback() { clearInterval(this.#timer); this.#close(); }
+  disconnectedCallback() {
+    this.#stop?.();
+    this.#stop = null;
+    document.removeEventListener('visibilitychange', this.#seenAgain);
+    this.#close();
+  }
 
-  async refresh() {
+  #seenAgain = () => { if (document.visibilityState === 'visible') this.refresh(); };
+
+  // refresh reads the list; asked while a read is under way, it reads once
+  // more after it, so a burst of events is two reads.
+  refresh() {
+    if (this.#reading) { this.#again = true; return this.#reading; }
+    this.#reading = (async () => {
+      do { this.#again = false; await this.#read(); } while (this.#again);
+      this.#reading = null;
+    })();
+    return this.#reading;
+  }
+
+  async #read() {
     try {
       const page = await get(this.path, { limit: 1000 });
       this.#methods = page.methods || {};

@@ -104,11 +104,12 @@ type Call struct {
 // from 1, and the record's paths from 0: Program n is the item programs.(n-1),
 // and Prompt n is prompts.(n-1), whose replies have prompt n-1.
 type Event struct {
-	Session int
+	Session int // 0 for an item of a root list, which belongs to no session
 	// Kind is a record list ("prompts", "replies", "programs", "programs.N.end",
 	// ...), or one of: "part" of a reply, "output" of a program, "state", "done"
 	// (STOP was asked: the program may still run), "note" (for the person, not
-	// the model), and for a subscriber only "lost".
+	// the model), and for a subscriber only "lost". An item that Host.Append
+	// recorded in a module's root list is "root." and the list's name.
 	Kind    string
 	Path    string // the record item, if there is one
 	Text    string // a reply's part, a program's output, done's text, the new state, the note

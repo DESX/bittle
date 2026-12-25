@@ -106,7 +106,7 @@ func open(data, addr, token string) error {
 		return fmt.Errorf("cannot open %s (is bittle serve already running?): %w", data, err)
 	}
 	defer h.Close()
-	if err := conns.Load(h.File()); err != nil {
+	if err := conns.Attach(h); err != nil {
 		return err
 	}
 	w := web.New(h, web.Options{Open: func(s *host.Session, file string) (*os.File, error) {
