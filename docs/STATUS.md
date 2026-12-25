@@ -6,7 +6,7 @@ The state of Bittle on the day the old engine was deleted (`511b21f`). Four part
 
 * **The kernel**, `kernel/kernel.go` (253 lines, unchanged since it was given, sha256 `cc8669e8…`) and `machine.go`, which exports it as `kernel.Machine`. Its contract is [KERNEL.md](KERNEL.md).
 * **The host**, `host`: many sessions in one trak file, each on its own `Machine`, one loop, resume after a crash. It replaced both earlier hosts, the minimal harness and the engine.
-* **The modules**, each its own package with a tiny example host under `examples/`: `shell`, `backend`, `messaging`, `history`, `tunnel`, `secret`, `frame`, `approve`, `settings`, `connections`, `web`, `guard`, `cli`, and in `widgets` the table, the chat and the compose box.
+* **The modules**, each its own package with a tiny example host under `examples/`: `shell`, `backend`, `messaging`, `history`, `tunnel`, `secret`, `sshwire` (secret wired into shell and tunnel), `frame`, `approve`, `settings`, `connections`, `web`, `guard`, `cli`, and in `widgets` the table, the chat and the compose box.
 * **The applications** in `cmd/bittle`: `bittle serve` (the page and its API behind guard, with every module but `term`), `bittle term` (the terminal harness), the cli (`bittle list`, `start`, `send`, `show`, `follow`, `stop`, `link`) and `bittle askpass` (secret's helper).
 * **Deleted**: the old engine (the top-level package, `legacy/web`, `legacy/cli`, `rig`, `scenarios`, `clock`, `internal`, backend's engine code) and the minimal harness (`cmd/bittle-min` and its files in `kernel/`). What they decided that still applies is in the host and its tests; see the history note at the end.
 * **Sophie** uses the modules now, not the engine.
@@ -36,6 +36,7 @@ Never stuck; ABORT always reaches idle; no job runs past the maximum without a l
 * `history`: kinds, outputs, pages, streaming, live waits, and the review's probes; the timings below.
 * `secret`: the token rules, the question kinds, token life, hop depth, and a real ssh login against a user-level sshd with a passphrase, an unknown and then a changed host key, after which logs, events, environment, stderr and the test's folders hold no byte of the secret (`TestRealLogin`).
 * `connections`: definitions, methods, the record, the scrub, the handler, and each attack of its review (`review_test.go`); `examples/connections`' leak test (below).
+* `sshwire`: the targets of hops (users, ports, a port that is no number, a hop past a container) and of tunnels, the options and askpass environment per hop, `Bind` given the started pid and the env (a second bind and a pid not ours are logged).
 * `tunnel`, `guard` (with a fuzz target), `approve`, `settings` (20,000 `Spec`s write nothing, about 36 µs each with `-race`), `web`, `cli`, `term`, `widgets`, and `cmd/bittle`'s flags and page.
 
 **The browser tests** (headless browsers driven from node; not part of `go test`):

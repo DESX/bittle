@@ -97,6 +97,14 @@ done | awk '{print; for (i = 2; i <= 5; i++) t[i] += $i} END {print "total", t[2
 * `AskReplaceKey` removes ssh-keygen's `known_hosts.old`, which holds the old key.
 * The tests set `TMPDIR` to a folder of their own and search only their own folders, file by file in pieces, for the secret. An earlier version read all of the system's temporary folder into memory.
 
+## sshwire
+
+* The wiring of secret into shell and tunnel is a package of its own, not methods on `secret.Server` such as `ForShell` and `ForTunnel`. A hop's target needs shell's `Hop` and `LocalSSH`, and the whole options are shell's and tunnel's types; in secret, the methods would take bare strings and ints, and every application would still split targets and count the local hops itself. So secret still imports nothing, shell and tunnel still don't import secret, and the one package that knows all three is small (57 lines) and is imported only by applications.
+* `Shell` and `Tunnel` take the options and give them back with the ssh fields set, overwriting what was there: a caller sets the rest in one literal and can't mix in a known-hosts file that differs from `SSHOptions`' (ssh takes the first value of an option, so tunnel's `KnownHosts` and secret's would have to agree anyway).
+* Every target carries `KnownHosts`: `bittle serve` and Sophie had left it empty, so with an OpenSSH before 8.4 every host-key question was refused.
+* A failed `Bind` is logged as secret words it; the tokens are void already, so the login fails without asking.
+* tunnel's `Prompt` says `{P} tunnel`, not `bittle tunnel`: the host replaces `{P}` with its prefix in every module's prompt, as history's and messaging's do.
+
 ## tunnel
 
 * Over its budget: 881 lines of Go without comments or blank lines against 500, and 248 of JavaScript against 120, with 31 of CSS. The second hostile review added about 75 lines of Go (the policy, the cookies set twice, the rate, the target check, the agent's own view, `SSHFor`) and the widget's move to web's client.js (it had used the old engine's helpers) with the click's guards: the blocks, rows updated in place, the arming and the dialog, about 170 of the JavaScript. Before that review: 805 lines of Go and 74 of JavaScript. Before its hostile review it was 609. The contract made the first part so: one-time login codes, the far end's own cookies tracked by name, the `Sec-Fetch-Site` check, and the cookie rewrite that frames need. The review added about 200: ids, the agent's limits and pending expiry, the retry rules, the run numbers, the folder checks, the header allowlist and the 1xx filter. Trimming further would cut a check or readability.
