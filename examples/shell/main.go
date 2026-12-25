@@ -43,7 +43,7 @@ func main() {
 	}
 	defer os.RemoveAll(dir)
 	model := &scripted{replies: []string{`echo "hello from $(uname -s), in $PWD"; env | sort | cut -d= -f1 | tr '\n' ' '; echo; bittle done "said hello"`}}
-	runner := shell.Runner(shell.Options{Workdir: dir, Folder: ".bittle/1"}) // shell.Local() runs in the home directory
+	runner := shell.Runner(shell.Options{Workdir: dir}) // shell.Local() runs in the home directory
 	h, err := host.Open(host.Options{File: filepath.Join(dir, "record.trak"),
 		Spec: func(*host.Session) (host.Spec, error) { return host.Spec{Model: model, Runner: runner}, nil }})
 	if err != nil {
