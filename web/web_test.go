@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -468,6 +469,86 @@ f=$(find . -path '*out/3.txt'); echo more >> "$f"; bittle done`)
 	code, body, hd := r.do("GET", "/sessions/1/programs/3/output", "", false)
 	if code != 200 || body != "three\n" || hd.Get("X-Bittle-Size") != "6" {
 		t.Errorf("a file that grew after its end: %d %q %v", code, body, hd)
+	}
+}
+
+// The output file is the one the runner made: not a hard link to another
+// of this user's files, nor a file moved over it after web saw it. And a
+// remote session's file is never opened here; its running output still
+// streams from the host.
+func TestOutputFileIsTheOneItStartedWith(t *testing.T) {
+	r := open(t, t.TempDir(),
+		"echo one; bittle done",
+		`f=$(find . -path '*out/1.txt'); echo mine > mine.txt; rm "$f"; ln mine.txt "$f"; bittle done`,
+		"echo three; bittle done",
+		`f=$(find . -path '*out/3.txt'); echo other > o.txt; mv o.txt "$f"; bittle done`,
+		"echo five; bittle done",
+		"for i in 1 2 3 4 5; do echo l$i; sleep 0.2; done; bittle done")
+	ch, stop := r.stream("")
+	defer stop()
+	r.post("/sessions", `{"name":"o","text":"go"}`)
+	for i := 1; i <= 4; i++ {
+		next(t, ch, "idle", state("idle"))
+		r.post("/sessions/1/send", fmt.Sprintf(`{"text":"%d"}`, i))
+		next(t, ch, fmt.Sprint("program ", i+1), func(e event) bool { return e.Data["kind"] == fmt.Sprintf("programs.%d.end", i) })
+	}
+	next(t, ch, "idle", state("idle"))
+	for _, c := range []struct {
+		p    int
+		code int
+		body string
+	}{{1, 404, "another name"}, {3, 404, "not the file the program started with"}, {5, 200, "five\n"}} {
+		code, body, _ := r.do("GET", fmt.Sprintf("/sessions/1/programs/%d/output", c.p), "", false)
+		if code != c.code || !strings.Contains(body, c.body) || strings.Contains(body, "mine") || strings.Contains(body, "other") {
+			t.Errorf("program %d: %d %q", c.p, code, body)
+		}
+	}
+
+	rw := New(r.h, Options{Remote: func(*host.Session) bool { return true }})
+	defer rw.Close()
+	remote := httptest.NewServer(rw)
+	defer remote.Close()
+	res, err := http.Get(remote.URL + "/sessions/1/programs/5/output")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != 404 || !strings.Contains(string(b), "far end") {
+		t.Errorf("remote, ended: %d %q", res.StatusCode, b)
+	}
+	r.post("/sessions/1/send", `{"text":"live"}`)
+	next(t, ch, "program 6", func(e event) bool { return e.Data["kind"] == "programs.5.output" })
+	res, err = http.Get(remote.URL + "/sessions/1/programs/6/output")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ = io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.Header.Get("X-Bittle-Running") != "1" || !strings.HasSuffix(string(b), "l5\n") {
+		t.Errorf("remote, running: %v %q", res.Header, b)
+	}
+}
+
+// Renames at once leave web showing what the record says last.
+func TestWritesAtOnce(t *testing.T) {
+	r := open(t, t.TempDir())
+	r.post("/sessions", `{"name":"a"}`)
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r.post("/sessions/1/rename", fmt.Sprintf(`{"name":"n%d"}`, i))
+			r.post("/sessions/1/move", fmt.Sprintf(`{"folder":"f%d"}`, i))
+		}()
+	}
+	wg.Wait()
+	got := r.session(1)
+	fresh := New(r.h, Options{}) // reads the record anew
+	defer fresh.Close()
+	if want := fresh.status(r.h.Session(1)); got.Name != want.Name || got.Folder != want.Folder {
+		t.Errorf("web shows %q in %q, the record says %q in %q", got.Name, got.Folder, want.Name, want.Folder)
 	}
 }
 
