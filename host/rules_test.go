@@ -261,28 +261,31 @@ func TestMessageDuringApproval(t *testing.T) {
 	})
 }
 
-// Rule 4: a full context is replaced by the model's notes, once.
+// Rule 4: a full context is replaced by the model's notes, once. Full is
+// at the limit itself: the script says 100 tokens.
 func TestCompaction(t *testing.T) {
-	r := newRig(t, "echo one; bittle done", "NOTES: the user wants one", "echo two; bittle done")
-	r.lim.Context = 50 // the script says 100 tokens
-	h := r.open()
-	defer h.Close()
-	s, _ := h.Start("one")
-	s.Send("user", "first")
-	waitFor(t, "first answer", func() bool { return r.model.count() == 1 && s.State() == "idle" })
-	s.Send("user", "second")
-	waitFor(t, "the turn after the notes", func() bool { return r.model.count() == 3 && s.State() == "idle" })
-	r.model.mu.Lock()
-	asked := append([]Request(nil), r.model.asked...)
-	r.model.mu.Unlock()
-	if asked[1].Kind != "compaction" || asked[2].Kind != "operational" {
-		t.Fatalf("kinds: %s, %s", asked[1].Kind, asked[2].Kind)
-	}
-	if !strings.Contains(lastText(asked[1]), "user: second") {
-		t.Errorf("the compaction prompt lacks the message: %q", lastText(asked[1]))
-	}
-	if p := asked[2]; len(p.Messages) != 1 || !strings.Contains(lastText(p), "the user wants one") || !strings.Contains(lastText(p), "user: second") {
-		t.Errorf("after the notes: %d messages, %q", len(p.Messages), lastText(p))
+	for _, limit := range []int{50, 100} {
+		r := newRig(t, "echo one; bittle done", "NOTES: the user wants one", "echo two; bittle done")
+		r.lim.Context = limit
+		h := r.open()
+		defer h.Close()
+		s, _ := h.Start("one")
+		s.Send("user", "first")
+		waitFor(t, "first answer", func() bool { return r.model.count() == 1 && s.State() == "idle" })
+		s.Send("user", "second")
+		waitFor(t, "the turn after the notes", func() bool { return r.model.count() == 3 && s.State() == "idle" })
+		r.model.mu.Lock()
+		asked := append([]Request(nil), r.model.asked...)
+		r.model.mu.Unlock()
+		if asked[1].Kind != "compaction" || asked[2].Kind != "operational" {
+			t.Fatalf("Context %d: kinds: %s, %s", limit, asked[1].Kind, asked[2].Kind)
+		}
+		if !strings.Contains(lastText(asked[1]), "user: second") {
+			t.Errorf("the compaction prompt lacks the message: %q", lastText(asked[1]))
+		}
+		if p := asked[2]; len(p.Messages) != 1 || !strings.Contains(lastText(p), "the user wants one") || !strings.Contains(lastText(p), "user: second") {
+			t.Errorf("after the notes: %d messages, %q", len(p.Messages), lastText(p))
+		}
 	}
 }
 
