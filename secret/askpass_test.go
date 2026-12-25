@@ -5,6 +5,7 @@ package secret
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -215,5 +216,24 @@ func TestBoundOnce(t *testing.T) {
 	r.post("/answer", r.waiting().ID, "pw")
 	if err := <-ended; err != nil || out.String() != "pw\n" {
 		t.Errorf("the first ssh: %v %q; logs: %s", err, out, r.logText())
+	}
+}
+
+// Again counts the same target's questions of the last hour, not older ones.
+func TestAgainCountsTheLastHour(t *testing.T) {
+	r := newRig(t)
+	target := Target{User: "lee", Host: "127.0.0.1"}
+	now := time.Now()
+	r.Server.mu.Lock()
+	r.asked[fmt.Sprintf("%s %+v", KindSecret, target)] = []time.Time{now.Add(-2 * time.Hour), now.Add(-30 * time.Minute)}
+	r.Server.mu.Unlock()
+	env, done := r.Env(target)
+	defer done(false)
+	cmd, _, _ := r.fakeSSH(env, "Password: ")
+	q := r.waiting()
+	r.post("/cancel", q.ID, "")
+	cmd.Wait()
+	if q.Again != 1 {
+		t.Errorf("Again is %d, want 1: the question of half an hour ago", q.Again)
 	}
 }
