@@ -270,15 +270,34 @@ func indent(s string) string {
 	return "  " + strings.ReplaceAll(strings.TrimRight(s, "\n"), "\n", "\n  ")
 }
 
+// result is what the model is told of a program's end. A program lost with
+// the host or its runner may have written more than the host saw: the model
+// is pointed to its file, and shown its tail if the host could read it.
 func result(kind string, n int, how string, seconds int, file, tail string, size int64) string {
 	var b bytes.Buffer
 	switch kind {
 	case "monitor":
 		b.WriteString("The end of the running program's output so far")
 	case "watchdog":
-		fmt.Fprintf(&b, "Watchdog program %d ended after %d s, %s. Its output", n, seconds, how)
+		fmt.Fprintf(&b, "Watchdog program %d ended after %d s, %s.", n, seconds, how)
 	default:
-		fmt.Fprintf(&b, "Program %d ended after %d s, %s. Its output", n, seconds, how)
+		fmt.Fprintf(&b, "Program %d ended after %d s, %s.", n, seconds, how)
+	}
+	if kind != "monitor" && strings.HasPrefix(how, "lost") && file != "" {
+		fmt.Fprintf(&b, " What it wrote before that is in %s.", file)
+		switch {
+		case tail == "":
+			return b.String()
+		case int64(len(tail)) < size:
+			fmt.Fprintf(&b, " It is %d bytes. The end", size)
+		default:
+			b.WriteString(" It is")
+		}
+		b.WriteString(":\n" + indent(tail))
+		return b.String()
+	}
+	if kind != "monitor" {
+		b.WriteString(" Its output")
 	}
 	if size == 0 && tail == "" {
 		b.WriteString(" is empty.")
