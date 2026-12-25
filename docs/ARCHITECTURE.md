@@ -167,7 +167,8 @@ func Open(o Options) (*Host, error)
 func (h *Host) Start(name string) (*Session, error)
 func (h *Host) Session(n int) *Session
 func (h *Host) Sessions() []*Session
-func (h *Host) File() *trak.Writer // for reading; a module appends only through Session.Append (settings' root list is the one exception, section 4)
+func (h *Host) File() *trak.Writer // for reading; a module appends only through Session.Append, or Host.Append for a root list of its own
+func (h *Host) Append(list string, items ...any) (version uint64, err error) // a Module.Root list: the items in one group, each with its event
 func (h *Host) Subscribe(fn func(Event)) (cancel func())
 func (h *Host) Close() error
 
@@ -189,8 +190,8 @@ func (s *Session) Append(list string, v any) error // from a hook: in the hook's
 func (s *Session) Output(program int, fn func(part []byte)) (file string, offset int64, cancel func(), ok bool)
 
 type Event struct {
-	Session int
-	Kind    string // a record list ("prompts", "replies", "programs.N.end", ...), or "part", "output", "state", "done", "note", "lost"
+	Session int    // 0 for an item of a root list
+	Kind    string // a record list ("prompts", "replies", "programs.N.end", ...), "root.LIST" for a root list's item, or "part", "output", "state", "done", "note", "lost"
 	Path    string // the record item, if there is one
 	Text    string // a reply's part, a program's output, done's TEXT, the state, a note for the person
 	Program int    // on "output", "done", "programs" and its lists: the program's number, from 1
@@ -204,13 +205,14 @@ type Event struct {
 - Numbers count from 1 and the record's paths from 0: `Program` n is the item `programs.(n-1)`, `Prompt` n is `prompts.(n-1)`, and the replies to it have `prompt` n-1.
 - `done` means the program asked for STOP: the session waits for the user once the program ends. The program may still run; its end is `programs.N.end`.
 - `output` holds the parts of a program's output that came since the last one: while the loop is behind, one task per program waits, and its event holds what came meanwhile, up to 1 MiB; the file and `Session.Output` have it all. `Session.Output`'s offset is approximate, by what the program wrote while it began to follow.
+- `root.LIST`, with `Session` 0 and the item's `Path`, is an item that `Host.Append` recorded in a module's root list (`Module.Root`), such as `settings` or `connections`: what belongs to the application and to no session. `Host.Append` puts its items in one record group and tells each once the group is written. Off the loop it waits for the loop, as `Start` does, and its events are told before it returns; from a hook it goes in the hook's group, as `Session.Append` does, and from `Events` in a group of its own. After `Close` it fails. Only a list a module declared in `Module.Root` is taken.
 - `Version` is trak's version: every record item up to it has had its event, this one or one before. A subscriber that got `lost` subscribes again and reads each list after its last `Version` (`List.After`); it may read items it was already told of. An item that `Session.Append` writes off the loop holds `Version` below it until its own event is told, which may come after events of later items.
 
 **Threads.** The loop never waits for a model, a runner or a subscriber.
 
 - The host calls `Spec.Runner`, `Run`, `Kill` and `Close` off its loop and posts what they answer back to it. A program that is killed is reported ended after `Limits.Kill`. A program that the runner has not started after `Limits.Start` (3 min: an SSH dial, with a password a person types, can take 2) is reported ended as lost; a job the runner starts later is killed.
 - A rule for any `Runner`: `Run`, `Kill` and `Close` must not wait for a command that a program has called, since a command may wait for the loop.
-- `Options.Spec`, `Check`, `Started` and `Events` run on the loop. They must be quick and must never wait. `Events` runs for every event, each piece of a reply and of output too, so it must return at once for what it ignores. `Check` runs inside its event's record group, and `Session.Append` from it goes in that group; `Started` and `Events` run after their group is written. From a hook, `Host.Start`, `Host.Close` and `Session.Done` return an error rather than wait for the loop that runs them. `Session.Append` from `Options.Spec` fails for a session not yet recorded. A module's `Commands` and the `Gate` run on their own goroutines and may block.
+- `Options.Spec`, `Check`, `Started` and `Events` run on the loop. They must be quick and must never wait. `Events` runs for every event, each piece of a reply and of output too, so it must return at once for what it ignores. `Check` runs inside its event's record group, and `Session.Append` and `Host.Append` from it go in that group; `Started` and `Events` run after their group is written. From a hook, `Host.Start`, `Host.Close` and `Session.Done` return an error rather than wait for the loop that runs them. `Session.Append` from `Options.Spec` fails for a session not yet recorded. A module's `Commands` and the `Gate` run on their own goroutines and may block.
 - Each subscriber has its own goroutine and a queue of 4096 events. A subscriber that falls that far behind is cut off: it gets one event of kind `lost` and no more, and it can subscribe again and read the record for what it missed.
 
 **Reconfigure** never acts in the middle of the kernel's step. The new `Spec` is asked for before the next prompt, also while a job runs: the model and the limits are the new ones from that prompt on, the kernel's own times from the event after it, and the runner from the next job, since a watchdog program must run where its job runs.
@@ -404,7 +406,7 @@ The application declares the settings it wants: `settings.BuiltIn(names...)`, wh
 
 | Setting | Kind | Default | Goes to |
 |---|---|---|---|
-| `model` | string | the application's | `Options.Model(name)` |
+| `model` | string | `""`: the default connection, the first ready one by name (`connections.Model("")`); an application may name one | `Options.Model(name)` |
 | `run_context` | context | `local` | the runner's hops |
 | `workdir` | string | `""`, the home directory | where programs start |
 | `compact_at` | number, -1 or more | 100000 | `Limits.Context` (-1: never) |
@@ -454,10 +456,10 @@ func (s *Settings) Reset(scope string, session int, name string) error
 func (s *Settings) Start(name string, values map[string]string) (*host.Session, error)
 func (s *Settings) Page(scope string, session int) (Page, error)
 func (s *Settings) Handler() http.Handler
-var Widgets embed.FS // settings.js, new-session.js
+var Widgets embed.FS // settings.js, new-session.js, settings.css
 ```
 
-- **The record.** One root list, `settings`, of changes `{scope, session, name, value, reset}`; the latest wins. It is the one list a module appends to through `Host.File()` rather than `Session.Append`, because the defaults and the global values belong to no session and a broken session's own value must be fixable; its items have no host events. `Open` reads it before it opens the host, since the host asks `Spec` of every session as it opens, and keeps every value in memory from then on. A value the record holds that is no longer valid, or of a setting no longer declared, is left out with a log line.
+- **The record.** One root list, `settings`, of changes `{scope, session, name, value, reset}`; the latest wins. It is written through `Host.Append`, since the defaults and the global values belong to no session and a broken session's own value must be fixable; each change is a host event, `root.settings`, which web's event stream passes on. A `Start`'s own values are one group. `Open` reads it before it opens the host, since the host asks `Spec` of every session as it opens, and keeps every value in memory from then on. A value the record holds that is no longer valid, or of a setting no longer declared, is left out with a log line.
 - **Spec** reads memory only: no I/O and no `Append`. It asks `Options.Model` for the `model` setting's connection and `Options.Runner` for a runner from the run context, `workdir` and the programs, and turns the rest into `Limits`.
 - **A change** reconfigures the sessions it reaches: a session's own value that session, a default every session that has none of its own, a global value every session. `Reconfigure` applies it as section 3.2 says: before the next prompt, the kernel's times after that step, the runner at the next job. A session whose `Spec` failed at load, such as for a model connection that is gone, is `broken`; a change that reaches it tries again and resumes it.
 - **Start** checks every value first, starts the session through `host.Start` and gives its first `Spec` the values, keeping as its own those that differ from the defaults.
@@ -474,9 +476,9 @@ var Widgets embed.FS // settings.js, new-session.js
 
 Every POST needs `X-Bittle: 1` and a body of at most 1 MiB; an error is `{"error": ...}`.
 
-The widgets, served by `widgets.Handler(web.Widgets, settings.Widgets)`, need nothing inline and write only text. `<bittle-settings scope="defaults|global|session" session="N">` is the editor: an input per kind (a checkbox, a select, the hops of a run context, a text input), each labelled and described by its help and its error; a value is sent when it is changed, a refused one keeps its text and is marked `aria-invalid` with the server's reason, and Reset takes the scope's own value away. `<bittle-new-session fields="model workdir">` is the form: name, folder, run context as hops (SSH with a port, container, WSL), and the settings it names, filled in from the defaults. It starts the session through `POST start`, then sets the folder through web's `POST sessions/N/move`, and fires `started`. The folder is web's `web_folder`, the sessions list's folder; settings writes no list of web's.
+The widgets, served by `widgets.Handler(web.Widgets, settings.Widgets)`, need nothing inline and write only text; a page links `settings.css`, their look, after `bittle.css`, and needs no CSS of its own for them. Both follow web's event stream: on `root.settings` or a reset they read again, so a change from another tab or client shows at once; an input with the focus keeps what is typed in it, and the form follows the defaults only until it is touched. `<bittle-settings scope="defaults|global|session" session="N">` is the editor: an input per kind (a checkbox, a select, the hops of a run context, a text input), each labelled and described by its help and its error; a value is sent when it is changed, a refused one keeps its text and is marked `aria-invalid` with the server's reason, and Reset takes the scope's own value away. `<bittle-new-session fields="model workdir">` is the form: name, folder, run context as hops (SSH with a port, container, WSL), and the settings it names, filled in from the defaults. It starts the session through `POST start`, then sets the folder through web's `POST sessions/N/move`, and fires `started`. The folder is web's `web_folder`, the sessions list's folder; settings writes no list of web's.
 
-**connections.** Named model connections, each with a state: `ready`, `needs login` or `failing`, with the last error. It also holds the login methods, which turn what a person types into the headers the HTTP adapter sends. Sophie's header, password and token methods moved here (principle 3). A credential is held in memory only: it never goes to trak, a log, an error, an event, a URL or a program's environment, and after a restart a connection that needs one is `needs login`. A definition is kept in trak, in the root list `connections` (type `connections_def`; the last item of a name wins, `removed` deletes), and holds no secret: name, URL, model, method, the method's header name, variable, file or token URL and scope, and `plain_http`. A URL with a login, a query or a fragment is refused, and `Load` skips, with a log line that names no value, any item of the record that `Put` would refuse. The host has no lists of the application's own, so the module declares its list through `Module.Root` and appends to it through the host's `trak.Writer` directly: a root list has no host events, so this is the one exception to "a module appends only through `Session.Append`".
+**connections.** Named model connections, each with a state: `ready`, `needs login` or `failing`, with the last error. It also holds the login methods, which turn what a person types into the headers the HTTP adapter sends. Sophie's header, password and token methods moved here (principle 3). A credential is held in memory only: it never goes to trak, a log, an error, an event, a URL or a program's environment, and after a restart a connection that needs one is `needs login`. A definition is kept in trak, in the root list `connections` (type `connections_def`; the last item of a name wins, `removed` deletes), and holds no secret: name, URL, model, method, the method's header name, variable, file or token URL and scope, and `plain_http`. A URL with a login, a query or a fragment is refused, and `Load` skips, with a log line that names no value, any item of the record that `Put` would refuse. The module declares its list through `Module.Root` and records each change through `Host.Append` (a rename is the `removed` item and the new one in one group), so each is a host event, `root.connections`.
 
 | Method | The person types | What is sent |
 |---|---|---|
@@ -490,8 +492,10 @@ The widgets, served by `widgets.Handler(web.Widgets, settings.Widgets)`, need no
 ```go
 func New(o Options) *Connections // Options{Client *http.Client; Changed func(Connection); Logf func(string, ...any)}
 func (c *Connections) Module() host.Module      // for host.Options.Modules; no commands
-func (c *Connections) Load(w *trak.Writer) error // after host.Open: c.Load(h.File())
-func (c *Connections) Model(name string) (host.Model, error)
+func (c *Connections) Attach(h *host.Host) error // after host.Open: reads the record, then writes through h.Append
+func (c *Connections) Load(w *trak.Writer) error // deprecated: Attach; its changes have no host events
+func (c *Connections) Model(name string) (host.Model, error) // "": the default connection
+func (c *Connections) Default() string                      // the name Model("") would ask now
 func (c *Connections) List() []Connection
 func (c *Connections) Get(name string) (Connection, error)
 func (c *Connections) Put(old string, d Def) (Connection, error) // old "": add; else edit, a rename too
@@ -515,7 +519,7 @@ type Connection struct {
 }
 ```
 
-`Model(name)` is what `settings` or the application puts in a `Spec`. It reads the connection again at each request, so an edit or a login counts at once, and builds `backend.NewHTTP` with `Headers` from the held login. Before `Load` it takes any name, since the host asks `Spec` for the sessions it resumes while it opens; after it, an unknown name is an error. State follows each request: a `LoginError` turns the connection to `needs login` and forgets the login it used; a `QuotaError`, a network failure or any other error to `failing`; a success to `ready`. Every error it returns, which the host records, has each piece of 4 bytes or more of every secret it knows taken out, in any case and in each form an endpoint may echo it in (plain, URL-encoded, JSON-escaped, base64), since an endpoint may echo a key or its end. A reply, streamed parts too, that holds a piece of 8 bytes of a secret is refused with an error, never passed on or altered. An edit that changes the URL, the method, the header, the token URL or `plain_http` forgets the login, so a key never goes to a new endpoint. A login is set only on the definition it was made for: an edit, a delete or a logout while it is under way drops it, and a login body's `url`, which the widget sends, must be the URL now. A typed secret is at least 8 characters, and a login over plain `http://` to a host that is not loopback needs `plain_http`. A redirect to another scheme, host or port is never followed, whatever the application's `Client`. Its endpoints, under the mount, behind `guard`:
+`Model(name)` is what `settings` or the application puts in a `Spec`. It reads the connection again at each request, so an edit or a login counts at once, and builds `backend.NewHTTP` with `Headers` from the held login. Before `Attach` it takes any name, since the host asks `Spec` for the sessions it resumes while it opens; after it, an unknown name is an error. The name `""` is the default connection, looked up at each request: the first by name that is ready, else the first by name, so one added or logged in later counts; it is taken with no connection too, and a request then fails with "no model connection: add one". `Default()` names it. State follows each request: a `LoginError` turns the connection to `needs login` and forgets the login it used; a `QuotaError`, a network failure or any other error to `failing`; a success to `ready`. Every error it returns, which the host records, has each piece of 4 bytes or more of every secret it knows taken out, in any case and in each form an endpoint may echo it in (plain, URL-encoded, JSON-escaped, base64), since an endpoint may echo a key or its end. A reply, streamed parts too, that holds a piece of 8 bytes of a secret is refused with an error, never passed on or altered. An edit that changes the URL, the method, the header, the token URL or `plain_http` forgets the login, so a key never goes to a new endpoint. A login is set only on the definition it was made for: an edit, a delete or a logout while it is under way drops it, and a login body's `url`, which the widget sends, must be the URL now. A typed secret is at least 8 characters, and a login over plain `http://` to a host that is not loopback needs `plain_http`. A redirect to another scheme, host or port is never followed, whatever the application's `Client`. Its endpoints, under the mount, behind `guard`:
 
 | Endpoint | Answer |
 |---|---|
@@ -528,7 +532,7 @@ type Connection struct {
 | `POST connections/NAME/logout` | the `Connection` |
 | `POST connections/NAME/check` | the `Connection` after a tiny request |
 
-Every POST needs `X-Bittle: 1` and a body of at most 64 KiB; an error is `{"error": ...}`. A login comes only in a POST body. `<bittle-connections path="connections">`, served by `widgets.Handler(web.Widgets, connections.Widgets)`, lists the connections with their states and last errors, and has the add and edit form and each method's login form, which shows the URL and sends it: password boxes, `autocomplete=new-password` (password managers ignore `off` there), cleared at the send, all by keyboard, with labels, `textContent` only and nothing inline. It reads the list every 3 s while the page is seen.
+Every POST needs `X-Bittle: 1` and a body of at most 64 KiB; an error is `{"error": ...}`. A login comes only in a POST body. `<bittle-connections path="connections">`, served by `widgets.Handler(web.Widgets, connections.Widgets)`, lists the connections with their states and last errors, and has the add and edit form and each method's login form, which shows the URL and sends it: password boxes, `autocomplete=new-password` (password managers ignore `off` there), cleared at the send, all by keyboard, with labels, `textContent` only and nothing inline. It follows web's event stream, so the page mounts web too: it reads the list again on `root.connections`, a reset, a session's `state` (a failed request may change a connection's state), and when the page is seen again, since a login is held in memory and has no event. It never polls.
 
 **web.** The HTTP face of a host:
 
@@ -549,7 +553,7 @@ Every POST needs `X-Bittle: 1` and a body of at most 64 KiB; an error is `{"erro
 | `POST sessions/N/stop` | the session |
 | `POST sessions/N/rename` `{name}`, `move` `{folder}`, `hide` `{hidden}` | the session |
 | `GET sessions/N/programs/P/output?offset=&limit=` | at most `limit` bytes (default 1 MiB, at most 4 MiB) from `offset`, with `X-Bittle-Offset` and `X-Bittle-Running`. Running: what the file has, then live output, until the end, `limit`, or 5 minutes. Ended: a range of the file, with `X-Bittle-Size`, the size its recorded end gives; the answer is streamed, without `Content-Length` |
-| `GET events` | the event stream (SSE): `hello {resumed, beat, version}`, then each host event but `output` as `{session, kind, path?, text?, program?, prompt?, version}` with the id `epoch-seq-version`, and a `beat` event every 15 s |
+| `GET events` | the event stream (SSE): `hello {resumed, beat, version}`, then each host event but `output` as `{session, kind, path?, text?, program?, prompt?, version}` (an item of a root list: `session` 0, `kind` `root.LIST`) with the id `epoch-seq-version`, and a `beat` event every 15 s |
 
 Every POST needs `X-Bittle: 1`, a header a form can't send, and a body of at most 1 MiB; an error is `{"error": ...}`. The stream resumes after `Last-Event-ID` from the last 4096 events; a stream that can't (a restart, or the host cut web off) opens with `resumed: false` and the `version` its Last-Event-ID held (0 without one), and the client reads again what it shows, or history's items `after=` that version; client.js tells it as `{kind: "reset", version}`. A stream that falls 1024 events behind, or whose host subscription got `lost`, ends, and the client comes back. `client.js` exports `setBase`, `url`, `request`, `get`, `post`, `subscribe` and `connection`, and is every table's `BittleTable.request`. `<bittle-status session="N">` shows a session's state, the program that runs, and for how long. Web decides nothing about who may reach it: the application mounts it behind `guard`, and its pages need nothing inline.
 
@@ -650,7 +654,7 @@ The old engine and the minimal harness were deleted on 2026-12-24 (`511b21f` and
 | engine.go, schema.go, commands.go | 1,628 | host, web, cli | deleted; `web` 710, `cli` 322 |
 | backends.go | 423 | connections | deleted; `connections` 920 |
 | ask.go | 249 | secret | deleted; `secret` 591 |
-| settings.go | 249 | settings | deleted; `settings` 571 |
+| settings.go | 249 | settings | deleted; `settings` 584 |
 | view.go, index.go, timeline.go, search.go | 1,079 | history and web's sessions page; the rest deleted | deleted; `history` 1,012 |
 | task.go | 229 | deleted | deleted |
 | backend/ | 926 | backend 800; replay.go deleted | `backend` 507 |
@@ -659,8 +663,8 @@ The old engine and the minimal harness were deleted on 2026-12-24 (`511b21f` and
 | web/, cli/, cmd/ | 590 | web, cli, the `bittle` command | deleted (`legacy/web`, `legacy/cli` with them); `cmd/bittle` 314 |
 | rig/ (scenario, generate) | 572 | deleted | deleted |
 | new: messaging, tunnel, guard, approve, frame, widgets | | | 555, 881, 296, 196, 3, 28 |
-| **Go total** | **11,167** | **about 7,600**, with five new modules | **10,122** (12,210 with blank and comment lines); 9,766 without the kernel |
-| JS and CSS | 2,532 | about 2,600, with three new widgets | **2,731** (3,276 with blank and comment lines) |
+| **Go total** | **11,167** | **about 7,600**, with five new modules | **10,269** (12,406 with blank and comment lines); 9,913 without the kernel |
+| JS and CSS | 2,532 | about 2,600, with three new widgets | **2,790** (3,355 with blank and comment lines) |
 
 The Go total is a third over the plan. Every module past its budget says why in [DECISIONS.md](DECISIONS.md); most of the overrun came from the hostile reviews' fixes. Tests (9,388 lines) and the example hosts (1,047) are not counted.
 
@@ -669,7 +673,7 @@ The counts below are Go lines without tests, blank lines and `//` lines, and Jav
 | Module | Go | with blank and comment lines | JS and CSS | with blank and comment lines |
 |---|---:|---:|---:|---:|
 | kernel | 356 | 419 | | |
-| host | 1,872 | 2,283 | | |
+| host | 1,958 | 2,398 | | |
 | shell | 724 | 863 | | |
 | backend | 507 | 621 | | |
 | messaging | 555 | 654 | | |
@@ -678,15 +682,15 @@ The counts below are Go lines without tests, blank lines and `//` lines, and Jav
 | secret | 591 | 733 | 97 | 114 |
 | frame | 3 | 10 | 52 | 74 |
 | approve | 196 | 253 | 126 | 145 |
-| settings | 571 | 679 | 285 | 337 |
-| connections | 920 | 1,118 | 160 | 188 |
+| settings | 584 | 693 | 327 | 391 |
+| connections | 968 | 1,185 | 177 | 213 |
 | web | 710 | 853 | 226 | 297 |
 | guard | 296 | 373 | | |
 | cli | 322 | 370 | | |
 | term | 264 | 304 | | |
 | widgets (table, chat, compose, bittle.css) | 28 | 41 | 1,428 | 1,706 |
 | cmd/bittle (serve, term's flags, the cli's entry, the page) | 314 | 365 | 79 | 86 |
-| **total** | **10,122** | **12,210** | **2,731** | **3,276** |
+| **total** | **10,269** | **12,406** | **2,790** | **3,355** |
 
 shell's `runner.sh` is 256 lines without blank and comment lines (315 in all), against 330. Some figures in DECISIONS.md were counted other ways (with comment lines, or before later fixes); this table is the one to compare.
 
