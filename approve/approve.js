@@ -46,6 +46,10 @@ export class BittleApprove extends HTMLElement {
 
   connectedCallback() {
     if (!this.#e) this.#build();
+    // Moved in the page: Approve waits a second again, watched anew.
+    this.#e.approve.disabled = true;
+    this.#at = '';
+    if (this.#p && !this.#frame) this.#watch();
     this.#off = subscribe((e) => {
       if (e.kind === 'reset' || (e.session === this.session && /^(state|approvals)$/.test(e.kind))) this.refresh();
     });
@@ -60,7 +64,7 @@ export class BittleApprove extends HTMLElement {
     this.setAttribute('aria-label', 'Approval');
     this.hidden = true;
     const e = this.#e = { job: el('div', 'b-job'), head: el('h3', 'b-head'), program: el('pre', 'b-program'),
-      more: el('p', 'b-more'), unchecked: el('p', 'b-more', "An edit runs without a syntax check: this session's bash is at the far end of its run context."),
+      more: el('p', 'b-more'), unchecked: el('p', 'b-more', 'An edit is not checked: it runs without a syntax check.'),
       edit: el('textarea', 'b-edit'), reason: el('input', 'b-reason'), error: el('p', 'bittle-error'),
       past: el('details', 'b-past'), summary: el('summary'), list: el('ol', 'b-list') };
     e.head.setAttribute('aria-live', 'polite');

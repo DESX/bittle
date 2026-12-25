@@ -13,7 +13,8 @@
 // is refused with bash's words and leaves the edit as it was, and sees the
 // edited one run; and rejects the third with a reason, which the agent's
 // next program, also held, quotes, and which a click right away does not
-// approve. A program that moves under the pointer disarms Approve again. The
+// approve. A program that moves under the pointer disarms Approve again, as
+// does taking the widget out of the page and putting it back. The
 // past decisions are listed, folded. Then a fourth waits across a restart of
 // the host and is approved after it. Guard's CSP is
 // never broken and nothing is logged as an error, but the refused
@@ -174,6 +175,16 @@ try {
   check(await approveButton.isDisabled(), 'Approve is disarmed when the program moves');
   const again = await armed();
   check(again >= 700, `and armed again once it stays put (${again} ms)`);
+  // Moved in the page: the widget taken out and put back is watched anew.
+  await widget.evaluate((w) => { const at = w.parentNode, next = w.nextSibling; w.remove(); at.insertBefore(w, next); });
+  check(await approveButton.isDisabled(), 'Approve is disarmed when the widget is put back in the page');
+  const back = await armed();
+  check(back >= 700 && back < 2000, `and armed again about a second later (${back} ms)`);
+  await widget.evaluate((w) => { const d = document.createElement('div'); d.id = 'shift'; d.textContent = 'a line above'; w.before(d); });
+  await page.waitForTimeout(100);
+  check(await approveButton.isDisabled(), 'and still watched: a layout shift above it disarms Approve');
+  await widget.evaluate(() => document.getElementById('shift').remove());
+  await armed();
   await approveButton.click();
   await idle();
   check((await output(3)).length === 0, 'program 3 is the answer, not the rejected one');
