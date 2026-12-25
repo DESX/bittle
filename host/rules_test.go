@@ -261,28 +261,35 @@ func TestMessageDuringApproval(t *testing.T) {
 	})
 }
 
-// Rule 4: a full context is replaced by the model's notes, once.
+// Rule 4: a full context is replaced by the model's notes, once. Full is
+// at the limit itself: the script says 100 tokens.
 func TestCompaction(t *testing.T) {
-	r := newRig(t, "echo one; bittle done", "NOTES: the user wants one", "echo two; bittle done")
-	r.lim.Context = 50 // the script says 100 tokens
-	h := r.open()
-	defer h.Close()
-	s, _ := h.Start("one")
-	s.Send("user", "first")
-	waitFor(t, "first answer", func() bool { return r.model.count() == 1 && s.State() == "idle" })
-	s.Send("user", "second")
-	waitFor(t, "the turn after the notes", func() bool { return r.model.count() == 3 && s.State() == "idle" })
-	r.model.mu.Lock()
-	asked := append([]Request(nil), r.model.asked...)
-	r.model.mu.Unlock()
-	if asked[1].Kind != "compaction" || asked[2].Kind != "operational" {
-		t.Fatalf("kinds: %s, %s", asked[1].Kind, asked[2].Kind)
-	}
-	if !strings.Contains(lastText(asked[1]), "user: second") {
-		t.Errorf("the compaction prompt lacks the message: %q", lastText(asked[1]))
-	}
-	if p := asked[2]; len(p.Messages) != 1 || !strings.Contains(lastText(p), "the user wants one") || !strings.Contains(lastText(p), "user: second") {
-		t.Errorf("after the notes: %d messages, %q", len(p.Messages), lastText(p))
+	for _, limit := range []int{50, 100} {
+		r := newRig(t, "echo one; bittle done", "NOTES: the user wants one", "echo two; bittle done")
+		r.lim.Context = limit
+		h := r.open()
+		defer h.Close()
+		s, _ := h.Start("one")
+		s.Send("user", "first")
+		waitFor(t, "first answer", func() bool { return r.model.count() == 1 && s.State() == "idle" })
+		s.Send("user", "second")
+		waitFor(t, "the turn after the notes", func() bool { return r.model.count() == 3 && s.State() == "idle" })
+		r.model.mu.Lock()
+		asked := append([]Request(nil), r.model.asked...)
+		r.model.mu.Unlock()
+		if asked[1].Kind != "compaction" || asked[2].Kind != "operational" {
+			t.Fatalf("Context %d: kinds: %s, %s", limit, asked[1].Kind, asked[2].Kind)
+		}
+		if !strings.Contains(lastText(asked[1]), "user: second") {
+			t.Errorf("the compaction prompt lacks the message: %q", lastText(asked[1]))
+		}
+		if p := asked[2]; len(p.Messages) != 1 || !strings.Contains(lastText(p), "the user wants one") || !strings.Contains(lastText(p), "user: second") {
+			t.Errorf("after the notes: %d messages, %q", len(p.Messages), lastText(p))
+		}
+		// The notes answer no message: the prompt after them still holds one.
+		if v, err := h.File().Latest().Value("sessions.0.prompts.2.messages"); err != nil || v.String() != "true" {
+			t.Errorf("Context %d: the prompt after the notes holds a message: %v %v", limit, v, err)
+		}
 	}
 }
 
@@ -796,5 +803,80 @@ func TestHooksAndVersions(t *testing.T) {
 	}
 	if v := h.File().Latest().Version(); last != v {
 		t.Errorf("the last event's version is %d, the record's %d", last, v)
+	}
+}
+
+// hook is a model that calls each before its reply, by request number.
+type hook struct {
+	*script
+	n    atomic.Int64
+	each func(n int)
+}
+
+func (m *hook) Chat(ctx context.Context, r Request, part func(string)) (Reply, error) {
+	m.each(int(m.n.Add(1)))
+	return m.script.Chat(ctx, r, part)
+}
+
+// A module's message is not the user's: it does not reset the count of the
+// same program, so the stop still comes at Limits.Same.
+func TestModuleMessageKeepsLimits(t *testing.T) {
+	r := newRig(t, "echo same", "echo same", "echo same", "echo same", "echo same")
+	r.lim.Same = 3
+	var s *Session
+	r.chat = &hook{script: r.model, each: func(n int) {
+		if n == 2 {
+			s.Send("watcher", "a module's note")
+			r.h.call(func() {}) // the message is in before the reply
+		}
+	}}
+	h := r.open()
+	defer h.Close()
+	ev := listen(h)
+	s, _ = h.Start("one")
+	s.Send("user", "go")
+	waitFor(t, "the stop", func() bool { return ev.has("note", "same program") })
+	r.until(s, "idle")
+	if n := count(h, "programs"); n != 2 {
+		t.Errorf("%d programs ran before the stop, want 2", n)
+	}
+}
+
+// A broken session's record stays as its kernel last saw it: a module's
+// Append on the loop is refused and adds nothing, until Reconfigure mends it.
+func TestBrokenRecordsNothing(t *testing.T) {
+	r := newRig(t, "sleep 30")
+	r.mods = []Module{{Name: "probe", Session: "  probe: list(str),\n"}}
+	h := r.open()
+	s, _ := h.Start("one")
+	s.Send("user", "go")
+	r.until(s, "running")
+	h.Close()
+	r.spec = func(*Session) (Spec, error) { return Spec{}, errors.New("no settings") }
+	h = r.open()
+	defer h.Close()
+	s = h.Session(1)
+	r.until(s, "broken")
+	var err error
+	h.call(func() { err = s.Append("probe", "on the loop") })
+	if err == nil || count(h, "probe") != 0 {
+		t.Errorf("a broken session recorded: %v, %d items", err, count(h, "probe"))
+	}
+}
+
+// A Stop while nothing runs stops nothing, so the model is not told of one.
+func TestStopWhenIdleTellsNothing(t *testing.T) {
+	r := newRig(t, "echo one; bittle done", "echo two; bittle done")
+	h := r.open()
+	defer h.Close()
+	s, _ := h.Start("one")
+	s.Send("user", "first")
+	waitFor(t, "the first request", func() bool { return r.model.count() == 1 })
+	r.until(s, "idle")
+	s.Stop()
+	s.Send("user", "second")
+	waitFor(t, "the second request", func() bool { return r.model.count() == 2 })
+	if p := lastText(r.model.last()); strings.Contains(p, "interrupted") {
+		t.Errorf("told of a stop while idle: %q", p)
 	}
 }

@@ -312,6 +312,8 @@ func TestClassify(t *testing.T) {
 		{strings.TrimSuffix(unknownKey, " "), true, "", ""},
 		{unknownKey + "x", true, "", ""},
 		{"Are you sure (yes/no)? SHA256:abc", true, "", ""},
+		{"Are you sure (YES/NO)? ", true, "", ""}, // in any case
+		{strings.ToUpper(unknownKey), true, "", ""},
 		{"(alice@host) Verification code: ", true, KindSecret, ""},
 		{"alice@127.0.0.1's password: ", true, KindSecret, ""},
 	} {

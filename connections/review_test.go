@@ -221,6 +221,22 @@ func TestScrubForms(t *testing.T) {
 	}
 }
 
+// An endpoint that writes JSON with Go's defaults echoes <, > and & as
+// \u003c, \u003e and \u0026: that form, too, is hidden whole. (TestScrubForms
+// feeds its JSON forms through json.Marshal of strings with no such byte.)
+func TestScrubHTMLEscapedJSON(t *testing.T) {
+	for _, pw := range []string{"a+b/c d&e\"f\\g<h", "<<&&>>=<&>", "key-with>one"} {
+		f := secrets{strong: []string{pw}}.errorFinder()
+		j, _ := json.Marshal(pw)
+		if !strings.Contains(string(j), `\u00`) {
+			t.Fatalf("%q has no HTML escape: %s", pw, j)
+		}
+		if got := scrub(errors.New("bad request: "+string(j)), f).Error(); got != `bad request: "[hidden]"` {
+			t.Errorf("the HTML-escaped secret %s came out as %q", j, got)
+		}
+	}
+}
+
 // Finding 5: the application's own Client, which follows redirects, must
 // not carry a header or a token request's secret to another host.
 func TestRedirectsStayHome(t *testing.T) {

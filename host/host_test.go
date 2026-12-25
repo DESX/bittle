@@ -89,7 +89,9 @@ func newRunner(t *testing.T, dir string) func(RunnerConfig) (Runner, error) {
 				go func() {
 					defer conn.Close()
 					var args []string
-					json.NewDecoder(conn).Decode(&args)
+					if json.NewDecoder(conn).Decode(&args) != nil || len(args) == 0 {
+						return // a command killed before it asked
+					}
 					var n int
 					fmt.Sscan(args[0], &n)
 					var out strings.Builder
@@ -418,5 +420,31 @@ func TestResumeWatchdogRequest(t *testing.T) {
 			t.Errorf("spec fails %v: not told: %q", specFails, p)
 		}
 		h.Close()
+	}
+}
+
+// A prompt the model answered before a restart is not asked again after it:
+// the next prompt holds only what is new.
+func TestAnsweredNotAskedAgain(t *testing.T) {
+	r := newRig(t, "echo hello; bittle done")
+	h := r.open()
+	s, _ := h.Start("one")
+	s.Send("user", "the first ask")
+	waitFor(t, "the first request", func() bool { return r.model.count() == 1 })
+	r.until(s, "idle")
+	h.Close()
+
+	r.model = &script{replies: []string{"echo again; bittle done"}}
+	h = r.open()
+	defer h.Close()
+	s = h.Session(1)
+	s.Send("user", "the second ask")
+	waitFor(t, "a request", func() bool { return r.model.count() == 1 })
+	r.until(s, "idle")
+	if p := lastText(r.model.last()); !strings.Contains(p, "the second ask") || strings.Contains(p, "the first ask") {
+		t.Errorf("the prompt after the restart: %q", p)
+	}
+	if n := r.model.count(); n != 1 {
+		t.Errorf("the model was asked %d times after the restart", n)
 	}
 }

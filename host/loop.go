@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	trak "github.com/desx/trak/go"
@@ -504,7 +505,16 @@ func (h *Host) Close() error {
 			close(sb.ch)
 		}
 		h.mu.Unlock()
+		// A program may be starting still, off the loop (it is killed once its
+		// start sees the host closed). Its child, forked and not yet exec'd,
+		// holds a copy of the record's file, and so its lock: the record
+		// could not be opened again at once. A fork holds ForkLock until its
+		// child has exec'd, so the file closes after any such fork, and none
+		// copies it meanwhile. Unlike waiting for the start, this never waits
+		// for a runner that hangs.
+		syscall.ForkLock.RLock()
 		h.shutErr = h.file.Close()
+		syscall.ForkLock.RUnlock()
 	})
 	return h.shutErr
 }

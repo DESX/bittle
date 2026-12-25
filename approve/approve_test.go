@@ -3,6 +3,7 @@
 package approve
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -512,4 +513,75 @@ func TestHistory(t *testing.T) {
 	if code, _ := r.call("GET", "decisions?session=2", nil, false); code != 404 {
 		t.Errorf("another session: %d", code)
 	}
+}
+
+// What the record does not show does not run: when the approval can't be
+// recorded, the approved program is not run. Here the host has no
+// approvals list (approve's module is left out), so the Append fails.
+func TestNothingRunsUnrecorded(t *testing.T) {
+	dir := t.TempDir()
+	r := &rig{t: t, file: filepath.Join(dir, "record.trak"), model: backend.Replies("touch ran", "done")}
+	r.a = New(Options{Default: true})
+	h, err := host.Open(host.Options{File: r.file, Gate: r.a.Gate,
+		Spec: func(*host.Session) (host.Spec, error) {
+			return host.Spec{Model: r.model, Runner: shell.Runner(shell.Options{Workdir: dir})}, nil
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.h = h
+	r.srv = httptest.NewServer(http.StripPrefix("/approve/", r.a.Handler(h)))
+	t.Cleanup(func() { r.model.Close(); r.close() })
+	start(t, r)
+	p := r.pending()
+	r.decide(p["prompt"], map[string]any{"decision": "approve"})
+	if told := r.asked(2); !strings.Contains(told, "not run: can't record approvals") {
+		t.Errorf("the model was told %q", told)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "ran")); err == nil {
+		t.Error("the program ran although its approval was not recorded")
+	}
+}
+
+// A gate that ends (here, stopped) leaves alone a newer job that waits in
+// the same session: only its own entry is taken away.
+func TestEndKeepsNewerPending(t *testing.T) {
+	r := newRig(t)
+	s, err := r.h.Start("one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := func(ctx context.Context, text string) chan error {
+		end := make(chan error, 1)
+		go func() { _, _, err := r.a.Gate(ctx, s, text); end <- err }()
+		waitPending(t, r.a, text)
+		return end
+	}
+	ctx1, stop1 := context.WithCancel(context.Background())
+	end1 := gate(ctx1, "echo older")
+	ctx2, stop2 := context.WithCancel(context.Background())
+	defer stop2()
+	end2 := gate(ctx2, "echo newer")
+	stop1()
+	if err := <-end1; err == nil {
+		t.Fatal("the stopped gate gave no error")
+	}
+	if p, ok := r.a.Waiting(1); !ok || p.Text != "echo newer" {
+		t.Errorf("after the older gate ended: %+v %v, want the newer one still waiting", p, ok)
+	}
+	stop2()
+	<-end2
+	if _, ok := r.a.Waiting(1); ok {
+		t.Error("still waiting after both ended")
+	}
+}
+
+func waitPending(t *testing.T, a *Approve, text string) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+		if p, ok := a.Waiting(1); ok && p.Text == text {
+			return
+		}
+	}
+	t.Fatalf("%q does not wait", text)
 }

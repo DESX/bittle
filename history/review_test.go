@@ -72,6 +72,7 @@ func TestSearchFromTheEnd(t *testing.T) {
 			t.Errorf("offset %s: offset %d, %d rows, total %d", o, p.Offset, len(p.Rows), p.Total)
 		}
 	}
+	runtime.GC() // what the searches keep, not their garbage, which depends on when a collection ran
 	runtime.ReadMemStats(&b)
 	if grew := int64(b.HeapAlloc) - int64(a.HeapAlloc); grew > 32<<20 {
 		t.Errorf("the heap grew by %d MB", grew>>20)
