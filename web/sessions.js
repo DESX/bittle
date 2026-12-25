@@ -5,7 +5,10 @@
 // POSTs. It follows web's event stream: a session's state or one of web's
 // lists changing, from this page or another, reads the rows on screen and
 // the picked session again (at most a few times a second), and a reset
-// does too. An input the person is typing in keeps its text.
+// does too. An input the person changed keeps their text until they send
+// it, or pick another session; an answer that came back after a later one
+// is not shown. When a button they are on turns off (Stop, once the
+// session stopped), the focus goes to the group's legend, not the page.
 //
 // Picking a row, by click or by Enter, fires `select` with {n}, the
 // session's number; the application shows that session's chat and status.
@@ -44,6 +47,9 @@ export class BittleSessions extends HTMLElement {
   #e = null;        // the parts
   #n = 0;           // the picked session
   #data = null;     // it, as web last showed it
+  #shown = new Map(); // input -> the value web last put in it
+  #asked = 0;       // requests made, in order
+  #seen = 0;        // the latest of them whose answer is shown
   #off = null;
   #soon = 0;
 
@@ -99,6 +105,7 @@ export class BittleSessions extends HTMLElement {
     const box = e.box = el('fieldset', 'b-actions');
     box.disabled = true;
     e.legend = el('legend', '', 'No session picked');
+    e.legend.tabIndex = -1; // where the focus goes from a button that turned off
     const rename = field('b-rename', 'Name', 'Rename');
     const move = field('b-move', 'Folder', 'Move');
     e.name = rename.input;
@@ -114,11 +121,11 @@ export class BittleSessions extends HTMLElement {
 
     rename.form.addEventListener('submit', (ev) => {
       ev.preventDefault();
-      this.#act('rename', { name: e.name.value });
+      this.#act('rename', { name: e.name.value }, e.name);
     });
     move.form.addEventListener('submit', (ev) => {
       ev.preventDefault();
-      this.#act('move', { folder: e.folder.value });
+      this.#act('move', { folder: e.folder.value }, e.folder);
     });
     e.hide.addEventListener('click', () => this.#act('hide', { hidden: !this.#data?.hidden }));
     e.stop.addEventListener('click', () => this.#act('stop', {}));
@@ -137,6 +144,7 @@ export class BittleSessions extends HTMLElement {
       this.#data = null;
       this.#e.problem.textContent = '';
       this.#e.name.value = this.#e.folder.value = '';
+      this.#shown.clear();
     }
     this.#e.table.selected = n ? String(n) : null;
     this.#draw();
@@ -146,33 +154,44 @@ export class BittleSessions extends HTMLElement {
 
   async #read() {
     const n = this.#n;
+    const t = ++this.#asked;
     try {
       const s = await get(`sessions/${n}`);
-      if (n === this.#n) this.#show(s);
+      if (n === this.#n) this.#show(s, t);
     } catch (err) {
       if (n === this.#n) this.#e.problem.textContent = err.message;
     }
   }
 
-  async #act(what, body) {
+  // act POSTs what the person did; own is the input it sends, if one does.
+  async #act(what, body, own = null) {
     const n = this.#n;
     if (!n) return;
+    const t = ++this.#asked;
     this.#e.problem.textContent = '';
     try {
       const s = await post(`sessions/${n}/${what}`, body);
-      if (n === this.#n) this.#show(s, true);
+      if (n === this.#n) this.#show(s, t, own);
       this.#e.table.refresh();
     } catch (err) {
       if (n === this.#n) this.#e.problem.textContent = err.message;
     }
   }
 
-  // show takes the session as web gave it. An input keeps what the person
-  // is typing, unless the answer is to their own action.
-  #show(s, own = false) {
+  // show takes the session as web gave it, in answer to request t, unless
+  // a later one's answer is shown. An input the person changed (its value
+  // is not the one web last put there) keeps their text, but for own, the
+  // input they sent.
+  #show(s, t, own = null) {
+    if (t < this.#seen) return;
+    this.#seen = t;
     this.#data = s;
     for (const [input, v] of [[this.#e.name, s.name], [this.#e.folder, s.folder]]) {
-      if (own || document.activeElement !== input) input.value = v;
+      const changed = this.#shown.has(input) ? input.value !== this.#shown.get(input) : input.value !== '';
+      if (input === own || !changed || input.value === v) {
+        input.value = v;
+        this.#shown.set(input, v);
+      }
     }
     this.#draw();
   }
@@ -180,10 +199,12 @@ export class BittleSessions extends HTMLElement {
   #draw() {
     const e = this.#e;
     const s = this.#data;
+    const focus = document.activeElement;
     e.box.disabled = !this.#n;
     e.legend.textContent = !this.#n ? 'No session picked' : s ? `Session ${s.n}: ${s.name}` : `Session ${this.#n}`;
     e.hide.textContent = s?.hidden ? 'Unhide' : 'Hide';
     e.stop.disabled = !s || s.state === 'idle' || s.state === 'broken';
+    if (focus !== e.legend && e.box.contains(focus) && focus.matches(':disabled')) e.legend.focus();
   }
 }
 

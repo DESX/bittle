@@ -8,8 +8,10 @@
 // It builds the host and runs it on a free port, logs in through the printed
 // link, starts a session, sends, sees the state change live in the status
 // widget and the table; in the sessions widget stops, renames, moves, hides,
-// shows hidden and unhides, picks by click and by keyboard, and follows a
-// rename from another page; then restarts the
+// shows hidden and unhides, picks by click and by keyboard, keeps a name
+// typed and not sent through a live update and a Move, moves the focus
+// from Stop as it turns off, and follows a rename from another page; then
+// restarts the
 // host on the same port and checks that the page comes back by itself and
 // still follows. Guard's CSP is never broken and nothing is logged as an
 // error, but the refused connections while the host is down.
@@ -116,6 +118,8 @@ try {
   check(await page.locator('#status .b-doing').textContent() === '', `stopped from the widget: idle after ${toIdle} ms`);
   await w('.b-stop[disabled]').waitFor();
   check(true, 'Stop is off while the session is idle');
+  check(await page.evaluate(() => document.activeElement.matches('#sessions legend')),
+    'the focus went from Stop, as it turned off, to the legend, not the page');
 
   // Rename, move, hide, show hidden, unhide: all in the widget.
   await w('.b-rename input').fill('renamed');
@@ -157,6 +161,22 @@ try {
   await w('.b-rename input').focus();
   await page.keyboard.press('Tab');
   check(await page.evaluate(() => document.activeElement.textContent) === 'Rename', 'the actions are reached with Tab');
+
+  // A name typed but not sent survives a live update and a Move.
+  await w('.b-rename input').fill('typed');
+  await w('.b-move input').focus();
+  await page.evaluate(() => fetch('/api/sessions/2/move', { method: 'POST', headers: { 'X-Bittle': '1' }, body: '{"folder":"afar"}' }));
+  await row('afar').waitFor();
+  await page.waitForFunction(() => document.querySelector('#sessions .b-move input').value === 'afar');
+  check(await w('.b-rename input').inputValue() === 'typed', 'a live update keeps a name typed and not sent, and shows the new folder');
+  await w('.b-move input').fill('moved');
+  await w('.b-move input').press('Enter');
+  await row('moved').waitFor();
+  check(await w('.b-rename input').inputValue() === 'typed' && await w('.b-move input').inputValue() === 'moved',
+    'a Move keeps a name typed and not sent');
+  await w('.b-rename button').click();
+  await row('typed').waitFor();
+  check(true, 'and Rename sends it');
 
   // Another client renames the picked session: the list and the widget follow.
   const elsewhere = await browser.newContext(); // another client, with the same login
