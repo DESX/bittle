@@ -38,7 +38,7 @@ func parse(reply, p string) (st start, problem string) {
 		if c.only() {
 			return start{only: true}, ""
 		}
-		return st, fmt.Sprintf(`A reply without the start call may be only %s done TEXT or %s blocked TEXT, with a plain TEXT or a heredoc: no $(...) or backticks, no redirection, and no other command. Yours runs more, so open it with the start call, such as: %s`, p, p, example)
+		return st, fmt.Sprintf(`A reply without the start call may be only %s done TEXT or %s blocked TEXT, with a plain TEXT or a heredoc: no $(...), backticks or ${...}, no redirection, and no other command. Yours runs more, so open it with the start call, such as: %s`, p, p, example)
 	}
 	if len(c.words) < 2 || c.words[0] != p || c.words[1] != "start" {
 		for j := i + 1; j < len(lines); j++ {
@@ -49,14 +49,14 @@ func parse(reply, p string) (st start, problem string) {
 		return st, none
 	}
 	switch {
+	case c.expand:
+		return st, "Your start call has $(...), backticks, ${...} or $[...]. Its message is shown as written, before the program runs, so the user would read them as they are. Write it plainly and tell results with chat or done, such as: " + example
 	case !c.closed:
 		return st, "A quote in your start call is never closed, so bash would read the rest of the reply as its message. Close it, such as: " + example
 	case c.redirect || len(c.heredocs) > 0:
 		return st, "Your start call has a redirection (<, >, a heredoc, or <(...)), which bash would act on. Quote the message instead, such as: " + example
 	case c.paren:
 		return st, "Your start call has a ( or ) outside quotes, which bash fails on. Quote the message, such as: " + example
-	case c.param:
-		return st, "Your start call has ${...}, which bash may fail on, and the message is read before the program runs. Write it plainly, such as: " + example
 	}
 	if len(c.words) < 3 {
 		return st, fmt.Sprintf(`The start call needs LEVEL, 1 to 4, and a message, such as: %s. Yours is: %s`, example, first)
@@ -99,8 +99,7 @@ type cmd struct {
 	closed   bool     // every quote is closed
 	redirect bool     // a <, >, &> or |& outside quotes, but a heredoc
 	paren    bool     // a ( or ) outside quotes and substitutions
-	subst    bool     // a $(...) or `...`, quoted or not
-	param    bool     // a ${...}, quoted or not
+	expand   bool     // a $(...), `...`, ${...} or $[...], quoted or not: the reader stops there
 	heredocs []heredoc
 }
 
@@ -109,7 +108,7 @@ type cmd struct {
 // the lines after it and expand nothing, and then only blank lines and
 // comments.
 func (c cmd) only() bool {
-	if !c.closed || c.paren || c.subst || c.redirect {
+	if !c.closed || c.paren || c.expand || c.redirect {
 		return false
 	}
 	rest := c.rest
@@ -120,13 +119,27 @@ func (c cmd) only() bool {
 		return false
 	}
 	for _, h := range c.heredocs {
+		if !h.quoted && strings.Contains(rest, "\\\n") {
+			return false // bash joins the lines of the body: not read here
+		}
 		body, after, ok := cutBody(rest, h)
-		if !ok || !h.quoted && (strings.Contains(body, "$(") || strings.Contains(body, "`")) {
+		if !ok || !h.quoted && expands(body) {
 			return false
 		}
 		rest = after
 	}
 	return blank(rest)
+}
+
+// expands is whether an unquoted heredoc's body has a $(...), `...`, ${...}
+// or $[...].
+func expands(body string) bool {
+	for _, x := range []string{"$(", "`", "${", "$["} {
+		if strings.Contains(body, x) {
+			return true
+		}
+	}
+	return false
 }
 
 // cutBody splits off a heredoc's body from the lines of rest.
@@ -154,9 +167,10 @@ func blank(text string) bool {
 }
 
 // command splits the first command of src into words as bash would: quotes
-// '...', "..." and $'...' with its escapes, backslash escapes, and $(...)
-// and `...` kept as they are. It stops at an unquoted newline, ;, &, | or
-// comment. A heredoc operator and its word are not words; other
+// '...', "..." and $'...' with its escapes, and backslash escapes. It stops
+// at an unquoted newline, ;, &, | or comment, and at a $(...), `...`,
+// ${...} or $[...], which it does not read: bash may run or fail on what
+// they hold. A heredoc operator and its word are not words; other
 // redirections and parentheses are marked, not read.
 func command(src string) (c cmd) {
 	var w strings.Builder
@@ -178,7 +192,7 @@ func command(src string) (c cmd) {
 	}
 	for i := 0; i < len(src); i++ {
 		ch := src[i]
-		j := 0 // a quote's or a substitution's end, from i; -1: never closed
+		j := 0 // a quote's end, from i; -1: never closed
 		switch {
 		case ch == ' ' || ch == '\t':
 			if !doc || in {
@@ -229,25 +243,23 @@ func command(src string) (c cmd) {
 				j++
 			}
 			quoted = true
-		case strings.HasPrefix(src[i:], "$'"):
-			j = shift(ansiC(src[i+2:], &w), 2)
+		case ch == '`' || ch == '$' && strings.IndexByte("({[", at(src, i+1)) >= 0:
+			c.expand = true
+			return c
+		case ch == '$' && at(src, i+1) == '\'':
+			k := skip(src, i+1)
+			j = shift(ansiC(src[k+1:], &w), k+1-i)
 			quoted = true
-		case strings.HasPrefix(src[i:], `$"`): // a translated string: as "..."
-			j = shift(dquote(src[i+2:], &w, &c.subst), 2)
-			quoted, c.param = true, c.param || strings.Contains(src[i:i+max(j, 0)], "${")
-		case ch == '"':
-			j = shift(dquote(src[i+1:], &w, &c.subst), 1)
-			quoted, c.param = true, c.param || strings.Contains(src[i:i+max(j, 0)], "${")
-		case strings.HasPrefix(src[i:], "$(") || ch == '`':
-			c.subst = true
-			if j = subst(src[i:]); j >= 0 {
-				w.WriteString(src[i : i+j+1])
+		case ch == '"' || ch == '$' && at(src, i+1) == '"': // $"..." is translated: as "..."
+			k := i
+			if ch == '$' {
+				k = skip(src, i+1)
 			}
-		case strings.HasPrefix(src[i:], "${"):
-			c.param = true
-			if j = param(src[i:], &c.subst); j >= 0 {
-				w.WriteString(src[i : i+j+1])
+			if j = dquote(src[k+1:], &w); j == -2 {
+				c.expand = true
+				return c
 			}
+			j, quoted = shift(j, k+1-i), true
 		default:
 			w.WriteByte(ch)
 		}
@@ -270,11 +282,27 @@ func shift(j, n int) int {
 	return j + n
 }
 
+// skip is i, or past the backslash-newline pairs at i, which bash drops.
+func skip(s string, i int) int {
+	for strings.HasPrefix(s[i:], "\\\n") {
+		i += 2
+	}
+	return i
+}
+
+// at is the byte at skip(s, i), or 0 at the end.
+func at(s string, i int) byte {
+	if i = skip(s, i); i < len(s) {
+		return s[i]
+	}
+	return 0
+}
+
 // dquote copies the inside of "..." to w, s starting after the quote, and
-// returns the closing quote's place in s, or -1. A backslash escapes only
-// $ ` " \ and a newline; $(...) and `...` are kept as they are, and marked
-// in sub.
-func dquote(s string, w *strings.Builder, sub *bool) int {
+// returns the closing quote's place in s, -1 if there is none, or -2 at a
+// $(...), `...`, ${...} or $[...]. A backslash escapes only $ ` " \ and a
+// newline.
+func dquote(s string, w *strings.Builder) int {
 	for i := 0; i < len(s); i++ {
 		switch c := s[i]; {
 		case c == '"':
@@ -283,18 +311,8 @@ func dquote(s string, w *strings.Builder, sub *bool) int {
 			if i++; s[i] != '\n' {
 				w.WriteByte(s[i])
 			}
-		case strings.HasPrefix(s[i:], "$(") || c == '`' || strings.HasPrefix(s[i:], "${"):
-			var j int
-			if c == '$' && s[i+1] == '{' {
-				j = param(s[i:], sub)
-			} else {
-				*sub, j = true, subst(s[i:])
-			}
-			if j < 0 {
-				return -1
-			}
-			w.WriteString(s[i : i+j+1])
-			i += j
+		case c == '`' || c == '$' && strings.IndexByte("({[", at(s, i+1)) >= 0:
+			return -2
 		default:
 			w.WriteByte(c)
 		}
@@ -353,82 +371,6 @@ func ansiC(s string, w *strings.Builder) int {
 		} else {
 			w.WriteByte(byte(n))
 		}
-	}
-	return -1
-}
-
-// param finds the end of the ${...} that s starts with, as subst does, and
-// marks in sub a substitution inside it.
-func param(s string, sub *bool) int {
-	var discard strings.Builder
-	for i := 2; i < len(s); i++ {
-		j := 0
-		switch {
-		case s[i] == '}':
-			return i
-		case s[i] == '\\':
-			j = 1
-		case s[i] == '\'':
-			if j = strings.IndexByte(s[i+1:], '\''); j >= 0 {
-				j++
-			}
-		case s[i] == '"':
-			j = shift(dquote(s[i+1:], &discard, sub), 1)
-		case strings.HasPrefix(s[i:], "${"):
-			j = param(s[i:], sub)
-		case strings.HasPrefix(s[i:], "$(") || s[i] == '`':
-			*sub, j = true, subst(s[i:])
-		}
-		if j < 0 {
-			return -1
-		}
-		i += j
-	}
-	return -1
-}
-
-// subst finds the end of the $(...) or `...` that s starts with: the place
-// of its last byte, or -1. Inside $(...) parentheses are counted, and
-// quotes, escapes and nested substitutions are skipped whole, so $(echo ")")
-// is one; a case pattern's lone ) is not known.
-func subst(s string) int {
-	if s[0] == '`' {
-		for i := 1; i < len(s); i++ {
-			if s[i] == '\\' {
-				i++
-			} else if s[i] == '`' {
-				return i
-			}
-		}
-		return -1
-	}
-	depth := 0
-	var discard strings.Builder
-	var sub bool
-	for i := 1; i < len(s); i++ {
-		j := 0
-		switch s[i] {
-		case '\\':
-			j = 1
-		case '\'':
-			if j = strings.IndexByte(s[i+1:], '\''); j >= 0 {
-				j++
-			}
-		case '"':
-			j = shift(dquote(s[i+1:], &discard, &sub), 1)
-		case '`':
-			j = subst(s[i:])
-		case '(':
-			depth++
-		case ')':
-			if depth--; depth == 0 {
-				return i
-			}
-		}
-		if j < 0 {
-			return -1
-		}
-		i += j
 	}
 	return -1
 }

@@ -69,7 +69,7 @@ func against(t testing.TB, reply string) {
 		if c.sep != 0 {
 			first = first[:len(first)-1]
 		}
-		if _, ok, _ := bash(t, first); !ok && !c.subst { // what $(...) holds is not read
+		if _, ok, _ := bash(t, first); !ok {
 			t.Errorf("%q: bash can't read the start call %q", reply, first)
 		}
 		return // a mistake later in the program: the model's
@@ -91,9 +91,7 @@ func against(t testing.TB, reply string) {
 		}
 	}
 	if !ok {
-		if !c.subst { // a substitution bash fails on ends the run: what it holds is not read
-			t.Errorf("%q: bash did not run the start call first: %q", reply, said)
-		}
+		t.Errorf("%q: bash did not run the start call first: %q", reply, said)
 		return
 	}
 	if strings.ContainsAny(reply, "$`*?[~{") {
@@ -105,7 +103,9 @@ func against(t testing.TB, reply string) {
 }
 
 var alphabet = []string{" ", "a", "b", "x", "'", "\"", "\\", "$", "$'", "`", "$(", "(", ")", ";", "&", "|", "#",
-	"\n", "<", ">", "<<", "<<'E'", "<<E", "\nE\n", "E", "-", "{", "}", "*", "\t", "\\n", "\\x41", "~", "=", "&&", "2>"}
+	"\n", "<", ">", "<<", "<<'E'", "<<E", "\nE\n", "E", "-", "{", "}", "*", "\t", "\\n", "\\x41", "~", "=", "&&", "2>",
+	// Substitutions, arithmetic and case, which the reader stops at.
+	"$((", "))", "$[", "]", "${", "case ", " in ", "esac", ";;", "\\\n", "\"$(", "`a`", "$\\\n("}
 
 // A seeded run of random replies against bash. (A hostile review's probe,
 // with done-only replies too.)
@@ -114,7 +114,7 @@ func TestAgainstBash(t *testing.T) {
 		t.Skip("no bash")
 	}
 	rng := rand.New(rand.NewSource(1))
-	n := 1500
+	n := 3000
 	if testing.Short() {
 		n = 200
 	}
@@ -143,6 +143,9 @@ func FuzzParse(f *testing.F) {
 		"bittle done - <<'E O'\nE O\n", "bittle done <<EOF\nEOF\na", "bittle done x <<EOF <<FOO\nEOF\na\nFOO",
 		"bittle start 1 $(echo x \")\")", "bittle start 1 x\r\na", "bittle start 1 \"x\" &&a", "bittle start 1 x > >(a)",
 		"bittle start 1 x <(a)", "bittle start 1 $'it\\'s'", "bittle\tstart 1 x", "\\bittle start 1 x", "bittle st\\\nart 1 x",
+		"bittle start 1 $(case x in x) a;; esac) > f", "bittle start 1 \"$(echo \"$(a)\")\"; b", "bittle start 1 $((1+(2))) x",
+		"bittle start 1 `a` x", "bittle start 1 $[1+2]", "bittle done \"$\\\n(a)\"", "bittle done - <<E\nx\\\nE\n# $(a)",
+		"bittle start 1 $(echo x # )\n) ; a", "bittle done - <<E\n${x:?}\nE",
 	} {
 		f.Add(seed)
 	}
