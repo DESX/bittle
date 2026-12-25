@@ -51,6 +51,7 @@ func TestParse(t *testing.T) {
 		{"done, heredoc body over a joined line", "bittle done - <<E\nx\\\nE\n# $(a)", 0, "", false, "no other command"},
 		{"done, heredoc with ${...}", "bittle done - <<E\n${x:?}\nE", 0, "", false, "no other command"},
 		{"done with ${...}", "bittle done ${x:?}", 0, "", false, "backticks"},
+		{"done, heredoc on another descriptor", "bittle done 1027<<'E O'\nE O", 0, "", false, "no redirection"},
 		{"done with a subshell", "bittle done (a)", 0, "", false, "no other command"},
 		// The start call as bash reads it.
 		{"start, redirection", "bittle start 1 \"msg\" >x; a", 0, "", false, "redirection"},

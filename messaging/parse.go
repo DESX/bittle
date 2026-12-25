@@ -220,6 +220,7 @@ func command(src string) (c cmd) {
 			c.closed = true
 			return c
 		case ch == '<' && strings.HasPrefix(src[i:], "<<") && !strings.HasPrefix(src[i:], "<<<"):
+			c.redirect = c.redirect || in // 2<<E or {fd}<<E: on another file descriptor
 			end()
 			doc = true
 			if i++; i+1 < len(src) && src[i+1] == '-' {

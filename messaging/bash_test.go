@@ -145,7 +145,7 @@ func FuzzParse(f *testing.F) {
 		"bittle start 1 x <(a)", "bittle start 1 $'it\\'s'", "bittle\tstart 1 x", "\\bittle start 1 x", "bittle st\\\nart 1 x",
 		"bittle start 1 $(case x in x) a;; esac) > f", "bittle start 1 \"$(echo \"$(a)\")\"; b", "bittle start 1 $((1+(2))) x",
 		"bittle start 1 `a` x", "bittle start 1 $[1+2]", "bittle done \"$\\\n(a)\"", "bittle done - <<E\nx\\\nE\n# $(a)",
-		"bittle start 1 $(echo x # )\n) ; a", "bittle done - <<E\n${x:?}\nE", "bittle start 1 \\\r\n0",
+		"bittle start 1 $(echo x # )\n) ; a", "bittle done - <<E\n${x:?}\nE", "bittle start 1 \\\r\n0", "bittle done 1027<<'E O'\nE O",
 	} {
 		f.Add(seed)
 	}
