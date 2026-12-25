@@ -13,12 +13,10 @@ The toolkit has four layers:
 
 You need Linux, bash and Go 1.22 or newer.
 
-    git clone -b kernel https://github.com/DESX/bittle
+    git clone https://github.com/DESX/bittle
     cd bittle
     go build ./cmd/bittle
     ./bittle -h
-
-The toolkit described here is on the branch `kernel`; `main` still holds an older program.
 
 There are three ways in: `bittle serve` for a page in the browser, `bittle term` for a terminal, and [your own agent](#build-your-own-agent) in Go.
 
@@ -64,7 +62,7 @@ From a terminal, against the same server (if you gave serve `-data FILE`, give i
 An agent is a Go program that opens a host with a model, a runner and the modules it wants. This one answers a question about the files in a folder. It needs no model to try: without `-url`, a scripted one answers. You don't need the clone from above. In an empty folder:
 
     go mod init example.com/ask
-    go get github.com/desx/bittle@kernel
+    go get github.com/desx/bittle@main
 
 Save this as `main.go` (it is [`examples/ask`](examples/ask/main.go)):
 

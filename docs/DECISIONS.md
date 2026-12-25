@@ -432,7 +432,7 @@ done | awk '{print; for (i = 2; i <= 5; i++) t[i] += $i} END {print "total", t[2
 * The README shows `examples/ask/main.go` whole, and `TestREADME` there fails when the two differ, so what a reader copies is what the tests build and run.
 * `ask` keeps its record in the folder it is asked about, `.bittle/ask.trak`, not in a temporary one: trak's lock then stops two `ask`s in one folder, whose sessions would both be session 1 and want one runner's folder. A question left over from an interrupted run is stopped, so it does not go on beside the new one.
 * `restart` keeps its place in the output file itself (its number of lines), not in a second file: a kill between two writes would make the two disagree.
-* README's commands name the branch `kernel`, since GitHub's `main` still holds the older program. When `kernel` is merged, `-b kernel`, `@kernel` and the sentence that says so go.
+* README's commands named the branch `kernel` while GitHub's `main` held the older program. `kernel` was merged into `main` on 2026-12-24, and they name `main` now.
 
 ## The record is synced, 2026-12-25
 
