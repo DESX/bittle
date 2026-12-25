@@ -4,10 +4,10 @@ import (
 	"testing"
 )
 
-// Close returns only once nothing of the host holds the record: a program
-// start still in flight when Close is called has ended (its forked child
-// held a copy of the record's locked file), so the record opens again at
-// once.
+// Close returns only once nothing of the host holds the record, so it opens
+// again at once: a program start still in flight when Close is called may
+// have forked a child that holds a copy of the record's locked file until it
+// execs.
 func TestOpenAgainAtOnce(t *testing.T) {
 	for i := 0; i < 20; i++ {
 		r := newRig(t, "echo a; bittle done", "echo b; bittle done")

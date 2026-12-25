@@ -64,9 +64,7 @@ func (s *Session) start(kind, text string) *program {
 		})
 	})
 	pl := s.place
-	s.h.starting.Add(1)
 	go func() {
-		defer s.h.starting.Done()
 		var job Job
 		r, err := pl.get()
 		if err == nil {

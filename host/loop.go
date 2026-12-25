@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	trak "github.com/desx/trak/go"
@@ -51,7 +52,6 @@ type Host struct {
 	stopped  chan struct{}
 	shut     sync.Once
 	shutErr  error
-	starting sync.WaitGroup // Runner.Run calls in flight, off the loop: Close waits for them too
 }
 
 // task is one thing for the loop to do. A quick task appends nothing, so it
@@ -491,9 +491,7 @@ func (h *Host) Close() error {
 			go func() { defer wg.Done(); stop() }()
 		}
 		over := make(chan struct{})
-		// A start still in flight kills its job once it sees the host closed;
-		// until then its child may hold a copy of the record's locked file.
-		go func() { wg.Wait(); h.starting.Wait(); close(over) }()
+		go func() { wg.Wait(); close(over) }()
 		select {
 		case <-over:
 		case <-time.After(wait):
@@ -505,7 +503,16 @@ func (h *Host) Close() error {
 			close(sb.ch)
 		}
 		h.mu.Unlock()
+		// A program may be starting still, off the loop (it is killed once its
+		// start sees the host closed). Its child, forked and not yet exec'd,
+		// holds a copy of the record's file, and so its lock: the record
+		// could not be opened again at once. A fork holds ForkLock until its
+		// child has exec'd, so the file closes after any such fork, and none
+		// copies it meanwhile. Unlike waiting for the start, this never waits
+		// for a runner that hangs.
+		syscall.ForkLock.RLock()
 		h.shutErr = h.file.Close()
+		syscall.ForkLock.RUnlock()
 	})
 	return h.shutErr
 }
