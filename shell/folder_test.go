@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -98,5 +99,28 @@ func TestFolderLock(t *testing.T) {
 	case <-j.Done():
 		t.Errorf("the first one's job ended: %+v", j.Result())
 	default:
+	}
+}
+
+// A program that leaves a link where a later program's output goes, hard or
+// symbolic, can't make the runner empty or write the file it points to.
+func TestOutputLink(t *testing.T) {
+	dir := t.TempDir()
+	precious := filepath.Join(t.TempDir(), "precious.txt")
+	if err := os.WriteFile(precious, []byte("keep me\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := open(t, Options{Workdir: dir}, host.RunnerConfig{Session: 1})
+	plant := fmt.Sprintf("ln %q out/10.txt && ln -s %q out/11.txt", precious, precious)
+	if res := wait(t, r, 1, "cd .bittle/s1 && "+plant); res.Code != 0 {
+		t.Fatalf("planting: %+v", res)
+	}
+	for _, n := range []int{10, 11} {
+		if res := wait(t, r, n, "echo after"); res.Code != 0 || res.Head != "after\n" {
+			t.Errorf("job %d: %+v", n, res)
+		}
+	}
+	if b, _ := os.ReadFile(precious); string(b) != "keep me\n" {
+		t.Errorf("the linked file: %q", b)
 	}
 }

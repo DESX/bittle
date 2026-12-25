@@ -157,7 +157,10 @@ run() {
   dec "$5" && env=$V
   dec "$6"
   printf %s "$V" > "$script"
-  : > "${OUT[id]}"
+  # A fresh file: a link a program left at this name (hard or symbolic) is
+  # removed, not written through, and noclobber refuses one put back meanwhile.
+  rm -f -- "${OUT[id]}"
+  (set -C; : > "${OUT[id]}") 2>/dev/null || { reply "E $id the output file ${OUT[id]} can't be made"; return; }
   {
     set +m      # one process group for all of it
     trap : TERM # outlive a kill of the group, to report the program's exit code
