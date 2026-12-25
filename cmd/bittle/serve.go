@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"embed"
 	"errors"
 	"flag"
@@ -92,13 +91,11 @@ func open(data, addr, token string) error {
 		<-opened
 		return set == nil || set.Values(s.Number()).Bool("approve")
 	}, Bash: func(s *host.Session) string {
-		// An edit is checked by the bash it runs with, which for hops is at
-		// the far end: then it is not checked.
 		<-opened
-		if set == nil || len(set.Values(s.Number()).Hops("run_context")) > 0 {
+		if set == nil {
 			return ""
 		}
-		return cmp.Or(set.Values(s.Number())["bash"], "bash")
+		return checkBash(set.Values(s.Number()))
 	}})
 
 	defs := settings.BuiltIn()
@@ -214,6 +211,16 @@ func runner(sec *secret.Server, known string) func(settings.RunContext) func(hos
 			SSHStarted: bind(sec),
 		})
 	}
+}
+
+// checkBash is the bash that checks a session's edit: the one its runner
+// uses (shell.LocalBash), or "" for a run context with hops, whose bash is
+// at the far end: then an edit is not checked.
+func checkBash(v settings.Values) string {
+	if len(v.Hops("run_context")) > 0 {
+		return ""
+	}
+	return shell.LocalBash(shell.Programs{Bash: v["bash"]})
 }
 
 // bind ties the askpass tokens an ssh was started with to that process, so

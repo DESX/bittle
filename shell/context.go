@@ -54,14 +54,15 @@ func ParseContext(s string) ([]Hop, error) {
 
 // Programs names the programs that run here: SSH for every ssh hop at the
 // start of a chain, Docker or WSL for a first hop; "" finds them on PATH. With
-// no hops, Bash runs runner.sh here: see localBash.
+// no hops, Bash runs runner.sh here: see LocalBash.
 type Programs struct{ Bash, SSH, Docker, WSL string }
 
-// localBash is the bash for a run on this machine: Programs.Bash, else on
-// Windows Git for Windows' bash.exe, looked for where its installer puts it
-// (the bash.exe of System32, first on PATH, would run in WSL instead), else
-// bash on PATH.
-func localBash(p Programs) string {
+// LocalBash is the bash a run on this machine uses: p.Bash, else on Windows
+// Git for Windows' bash.exe, looked for where its installer puts it (the
+// bash.exe of System32, first on PATH, would run in WSL instead), else bash
+// on PATH. Only p.Bash is read. Use it to run something else with the bash
+// the runner would use, such as a syntax check.
+func LocalBash(p Programs) string {
 	if p.Bash != "" || runtime.GOOS != "windows" {
 		return cmp.Or(p.Bash, "bash")
 	}
@@ -87,7 +88,7 @@ const boot = `IFS= read -r -d "" s; eval "$s"`
 func command(hops []Hop, p Programs, sshOpts func(int) []string) []string {
 	argv := []string{"bash", "-c", boot}
 	if len(hops) == 0 {
-		argv[0] = localBash(p)
+		argv[0] = LocalBash(p)
 		return argv
 	}
 	local := LocalSSH(hops)
