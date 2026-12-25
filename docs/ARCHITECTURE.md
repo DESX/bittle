@@ -265,7 +265,7 @@ The last column is the count on 2026-12-24, by the command in section 6: Go line
 | `shell` | host: it is a `Runner` | 650 Go + 330 bash | about 910 + runner.sh 256 |
 | `backend` | host: it is a `Model` | 800 | 507 |
 | `messaging` | host | 200 | 555 |
-| `history` | host | 500 + 150 JS | 1,012, no JS |
+| `history` | host | 500 + 150 JS | 966, no JS |
 | `tunnel` | host, for its commands. Its Host and Origin checks are its own, not guard's (DECISIONS.md) | 500 + 120 JS | 881 + 248 JS + 30 CSS |
 | `secret` | nothing | 350 + 120 JS | about 1,100 + 142 JS |
 | `frame` | nothing | 80 JS | 52 JS (and 3 Go that embed it) |
@@ -298,7 +298,7 @@ $ bittle history all --range 3:5
 ```
 
 - **TURN** is the number of the prompt an item belongs to, from 1: what came after prompt N, and the messages that prompt N told the model (a message no prompt has told yet is in the next turn). **TIME** is when it was recorded, UTC, to the second.
-- **The kinds:** `user`, the person's messages (the inbox, from `user`); `agent`, messaging's `messages` list if the session has one, read by name, not imported, or else the replies; `scripts`, the jobs, and `watchdog`, the watchdog programs, each as `#N` and its text; `outputs`, each program's end with the head and tail the record keeps, and the file that holds all of it; `compactions`, the notes that replaced the conversation; and `all`, these in the record's order, with messages from programs and modules as `post`, an output right after its program, and without messaging only the replies that did not run.
+- **The kinds:** `user`, the person's messages (the inbox, from `user`); `agent`, messaging's `messages` list if the session has one, read by name, not imported, or else the replies; `scripts`, the jobs, and `watchdog`, the watchdog programs, each as `#N` and its text; `outputs`, each program's end with the head and tail the record keeps, and the file that holds all of it; `compactions`, the notes that replaced the conversation; and `all`, these in the record's order, with messages from programs and modules as `post`, an output right after its program, a reply that a module's check refused (messaging's start rule, say) as `refused`, and without messaging the other replies that did not run.
 - **One line:** a newline shows as `⏎`, and a text past 1,000 bytes is cut, saying how much more there is: the last line above ends `… (2611 bytes more: --full shows all)`.
 - **The flags:** `--full` prints each item whole, after a line `=== TURN TIME KIND`; `--range A:B` (or `A:`, `:B`) and `--last N` pick turns; `--grep TEXT` keeps items that hold TEXT, in any case; `--session N` reads another session, only if the application allows it (`Options.Others`), since sessions may belong to different people's projects.
 - Nothing found exits 1, as grep does. Output streams to the program as it is read, so 10,000 turns cost no more memory than one.
@@ -320,7 +320,8 @@ The same items are HTTP pages, from `history.Handler(file)`, or `history.Options
 - `turn=T` is the page from turn T's first item on, so a jump is one request.
 - `after=V` gives the items after version V, the answer's `version` or a host event's; `wait=S` waits up to 60 s for one. At most `Options.Waiters` requests (64 by default) wait at once; past that a request that would wait gets 503 with `Retry-After`. A waiter reads its page again only when one of its session's lists it asked for grew.
 - An error is `{"error": ...}`, as web's: 400, 404, 405, 503 or 500.
-- `q=TEXT` keeps items whose text or output holds TEXT, in any case, with `offset` and `limit`. It reads every item of those lists; an offset below 0 holds at most `limit` rows, or reads the lists twice.
+- `q=TEXT` keeps items whose text holds TEXT, or a program whose output file, how it ended, or output's head or tail does, in any case of the letters a to z (trak's `Search`, which reads the file in large pieces newest first and parses only what holds the text). With `offset` and `limit` it counts every match: `total` is their number. With `before=V` instead it gives the newest `limit` matches of items before version V (`before=0`: of all) and reads back only as far as it must to know them; `more` says older matches exist, `version` is then the first row's, the next `before=`, and `total` is the rows given, since it counts no further. A row is in the file's order either way.
+- For the chat: its search should ask `q=TEXT&before=0&limit=50` (with its `lists=`) instead of `offset=-50`, show the rows newest first as now, say "the newest 50" when `more` is true instead of a count of all, and offer older matches with `before=` the answer's `version`. Nothing else changes: the rows, ids, turns and kinds are the same.
 - `text=KIND` answers instead with the command's own lines, as plain text, streamed: `last=`, `range=`, `grep=` and `full=1` are its flags. Nothing found is an empty answer. The cli's `show` reads it.
 
 The chat widget reads these endpoints directly, so history has no JavaScript of its own. It is judged by these targets, on a 10,000-turn session in a large file, from a fresh process: the last 50 items in under 10 ms, any page of 100 in under 10 ms, and all of one kind, one line per item, in under a second. `history/timing_test.go` measures them, alone and among 49 other sessions, when run with `BITTLE_TIMING=1` on a quiet machine ([DECISIONS.md](DECISIONS.md)).
@@ -651,7 +652,7 @@ The old engine and the minimal harness were deleted on 2026-12-24 (`511b21f` and
 | backends.go | 423 | connections | deleted; `connections` 920 |
 | ask.go | 249 | secret | deleted; `secret` 591 |
 | settings.go | 249 | settings | deleted; `settings` 571 |
-| view.go, index.go, timeline.go, search.go | 1,079 | history and web's sessions page; the rest deleted | deleted; `history` 1,012 |
+| view.go, index.go, timeline.go, search.go | 1,079 | history and web's sessions page; the rest deleted | deleted; `history` 966 |
 | task.go | 229 | deleted | deleted |
 | backend/ | 926 | backend 800; replay.go deleted | `backend` 507 |
 | internal/shell | 545 | shell 650 | deleted; `shell` 724 |
@@ -659,7 +660,7 @@ The old engine and the minimal harness were deleted on 2026-12-24 (`511b21f` and
 | web/, cli/, cmd/ | 590 | web, cli, the `bittle` command | deleted (`legacy/web`, `legacy/cli` with them); `cmd/bittle` 314 |
 | rig/ (scenario, generate) | 572 | deleted | deleted |
 | new: messaging, tunnel, guard, approve, frame, widgets | | | 555, 881, 296, 196, 3, 28 |
-| **Go total** | **11,167** | **about 7,600**, with five new modules | **10,122** (12,210 with blank and comment lines); 9,766 without the kernel |
+| **Go total** | **11,167** | **about 7,600**, with five new modules | **10,076** (12,166 with blank and comment lines); 9,720 without the kernel |
 | JS and CSS | 2,532 | about 2,600, with three new widgets | **2,731** (3,276 with blank and comment lines) |
 
 The Go total is a third over the plan. Every module past its budget says why in [DECISIONS.md](DECISIONS.md); most of the overrun came from the hostile reviews' fixes. Tests (9,388 lines) and the example hosts (1,047) are not counted.
@@ -673,7 +674,7 @@ The counts below are Go lines without tests, blank lines and `//` lines, and Jav
 | shell | 724 | 863 | | |
 | backend | 507 | 621 | | |
 | messaging | 555 | 654 | | |
-| history | 1,012 | 1,191 | | |
+| history | 966 | 1,147 | | |
 | tunnel | 881 | 1,080 | 278 | 329 |
 | secret | 591 | 733 | 97 | 114 |
 | frame | 3 | 10 | 52 | 74 |
@@ -686,7 +687,7 @@ The counts below are Go lines without tests, blank lines and `//` lines, and Jav
 | term | 264 | 304 | | |
 | widgets (table, chat, compose, bittle.css) | 28 | 41 | 1,428 | 1,706 |
 | cmd/bittle (serve, term's flags, the cli's entry, the page) | 314 | 365 | 79 | 86 |
-| **total** | **10,122** | **12,210** | **2,731** | **3,276** |
+| **total** | **10,076** | **12,166** | **2,731** | **3,276** |
 
 shell's `runner.sh` is 256 lines without blank and comment lines (315 in all), against 330. Some figures in DECISIONS.md were counted other ways (with comment lines, or before later fixes); this table is the one to compare.
 

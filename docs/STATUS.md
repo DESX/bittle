@@ -51,7 +51,7 @@ Never stuck; ABORT always reaches idle; no job runs past the maximum without a l
 | `examples/tunnel/browser.mjs` | in Chromium, Firefox and WebKit, framed and in a tab: a hostile tunnel page can't read the application, its cookie, another tunnel or a CORS-* local server, its fetches, forms, frames and websockets to them are stopped, another site can't frame a tunnel, and a request the agent opens under the person's pointer can't be allowed by that click |
 | `cmd/bittle/browser.mjs` | `bittle serve` with a fake endpoint: log in by the printed link, add a connection, start a session, send, see the answer and its program in the chat, refuse the tunnel that program asked for, then `bittle list`, `show` and `link`; no CSP violation or console error (about 5 s) |
 
-**The 10,000-turn timings.** history, from a fresh open, median of three (DECISIONS.md, history): the last 50 items 0.2 to 0.6 ms, a page of 100 anywhere 1.4 to 7.6 ms, the page at a turn 1.8 ms alone and 8 to 10 ms among 49 other sessions (14 ms once on a busy machine, past the 10 ms target), all of one kind 53 to 642 ms against 1 s. The chat in Chromium on a loaded 4-core machine: open in 76 to 126 ms (target 1 s), scrolling back median 16.7 ms and p99 16.8 ms a frame (20 / 50 ms), a jump by the scrollbar 70 to 75 ms, by the turn box 16 to 61 ms, to a search result 16 to 26 ms (100 ms), at most 17 row elements. `BITTLE_TIMING=1 go test -run TestTiming ./history` repeats the first.
+**The 10,000-turn timings.** history, from a fresh open, median of three (DECISIONS.md, history): the last 50 items 0.2 to 0.6 ms, a page of 100 anywhere 1.4 to 7.6 ms, the page at a turn 1.8 ms alone and 8 to 10 ms among 49 other sessions (14 ms once on a busy machine, past the 10 ms target), all of one kind 53 to 642 ms against 1 s. On 2026-12-24, after history's rewrite, on a loaded build machine: a search's newest 50 (`before=0`) 2 to 71 ms alone (it was 0.4 to 0.5 s), 8 ms to 0.7 s among 49 sessions, where a rare text still reads the whole file (trak's `Search`, NEEDS.md); the page at a turn among 49 sessions about 15% cheaper than before in runs taken in turn, still near 10 ms, trak's index lines being the rest (DECISIONS.md, history). The chat in Chromium on a loaded 4-core machine: open in 76 to 126 ms (target 1 s), scrolling back median 16.7 ms and p99 16.8 ms a frame (20 / 50 ms), a jump by the scrollbar 70 to 75 ms, by the turn box 16 to 61 ms, to a search result 16 to 26 ms (100 ms), at most 17 row elements. `BITTLE_TIMING=1 go test -run TestTiming ./history` repeats the first.
 
 **The connections leak test** (`examples/connections`): a known key through the page's login, echoed by the endpoint URL-encoded, in base64, JSON-escaped and inside replies (one streamed in 3-byte pieces), refused and its end echoed, `env` run through the connection, a logout. No 4 bytes of it, nor 8 of an encoded form, in the record, the folder's files, the logs, the events, any HTTP answer or the environment. With the scrubbing and the reply check switched off by hand, the same search found the echoes.
 
@@ -97,7 +97,7 @@ Reviewed, or compiled, but never run:
 | Module | Lines | Budget |
 |---|---:|---:|
 | host | 1,872 | 1,800 |
-| history | 1,012 | 500 |
+| history | 966 | 500 |
 | connections | 920 | 550 |
 | tunnel | 881 (and 278 JS and CSS) | 500 (and 120 JS) |
 | web | 710 | 350 |
@@ -110,7 +110,7 @@ Reviewed, or compiled, but never run:
 | approve | 196 (and 126 JS and CSS) | 150 (and 100 JS) |
 | chat | 677 JS | 600 JS |
 
-The Go total is 10,122 lines against the plan's "about 7,600". DECISIONS.md says, module by module, what the overrun is for.
+The Go total is 10,076 lines against the plan's "about 7,600". DECISIONS.md says, module by module, what the overrun is for.
 
 **Untested areas.**
 
