@@ -12,3 +12,8 @@
 .bittle-approve .b-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .bittle-approve .b-reason { flex: 1; min-width: 12em; font: inherit; }
 .bittle-approve :focus-visible { outline: 2px solid var(--bittle-accent); outline-offset: 1px; }
+.bittle-approve .b-past { margin-top: 8px; color: var(--bittle-dim); }
+.bittle-approve .b-job[hidden] ~ .b-past { margin-top: 0; }
+.bittle-approve .b-list { margin: 4px 0 0; padding-left: 1.5em; }
+.bittle-approve .b-list li { margin: 2px 0; }
+.bittle-approve .b-line { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--bittle-mono); color: var(--bittle-fg); }

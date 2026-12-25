@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strconv"
 	"sync/atomic"
 	"time"
@@ -32,12 +33,7 @@ func (w *Web) output(rw http.ResponseWriter, r *http.Request) {
 	n, _ := strconv.Atoi(r.PathValue("n"))
 	p, _ := strconv.Atoi(r.PathValue("p"))
 	s := w.h.Session(n)
-	offset, _ := strconv.ParseInt(r.URL.Query().Get("offset"), 10, 64)
-	limit, err := strconv.ParseInt(r.URL.Query().Get("limit"), 10, 64)
-	if err != nil || limit <= 0 {
-		limit = pageOut
-	}
-	limit, offset = min(limit, maxOut), max(offset, 0)
+	offset, limit := bounds(r, pageOut, maxOut)
 	fail := func(code int, err error) { answer(rw, code, nil, err) }
 	if s == nil || p < 1 {
 		fail(http.StatusNotFound, errors.New("no such session or program"))
@@ -56,18 +52,15 @@ func (w *Web) output(rw http.ResponseWriter, r *http.Request) {
 	})
 	defer cancel()
 	if !running {
-		file, _ = w.h.File().Latest().Text(fmt.Sprintf("%s.programs.%d.output", s.Path(), p-1))
+		file = w.file(s, p)
 	}
 	if file == "" {
 		fail(http.StatusNotFound, fmt.Errorf("program %d of session %d has no output file", p, n))
 		return
 	}
-	f, err := w.o.Open(s, file)
-	if err == nil {
+	f, err := w.open(s, p, file)
+	if f != nil {
 		defer f.Close()
-		if st, serr := f.Stat(); serr != nil || !st.Mode().IsRegular() {
-			f, err = nil, errors.New("not a regular file")
-		}
 	}
 	hd := rw.Header()
 	hd.Set("Content-Type", "text/plain; charset=utf-8")
@@ -130,6 +123,96 @@ func (w *Web) output(rw http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+}
+
+// open opens program p's output file through Options.Open, unless its
+// session is remote: only a regular file, and the one web first opened
+// under that name, if it opened one.
+func (w *Web) open(s *host.Session, p int, file string) (*os.File, error) {
+	if w.o.Remote != nil && w.o.Remote(s) {
+		return nil, errors.New("this session's output is at the far end of its run context")
+	}
+	f, err := w.o.Open(s, file)
+	if err != nil {
+		return nil, err
+	}
+	st, err := f.Stat()
+	key := [2]int{s.Number(), p}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	switch first := w.files[key]; {
+	case err != nil:
+	case !st.Mode().IsRegular():
+		err = errors.New("not a regular file")
+	case first != nil && !os.SameFile(first, st):
+		err = errors.New("not the file the program started with")
+	default:
+		w.files[key] = st
+		return f, nil
+	}
+	f.Close()
+	return nil, err
+}
+
+// noted is a program whose output file note is to open.
+type noted struct {
+	s *host.Session
+	p int
+}
+
+// queue asks note to open program p's output file, so open knows it: at
+// the event that names it, and at its first output (the runner may make
+// the file after it named it), so at most twice, whether or not it opened.
+// It is called on the hub's event goroutine, so it only queues: a slow
+// Options.Open holds note, never the event streams. If the queue is full,
+// the file is known at its first request.
+func (w *Web) queue(s *host.Session, p int, output bool) {
+	key, bit := [2]int{s.Number(), p}, int8(1)
+	if output {
+		bit = 2
+	}
+	w.mu.Lock()
+	ask := w.files[key] == nil && w.tried[key]&bit == 0
+	w.tried[key] |= bit
+	w.mu.Unlock()
+	if ask {
+		select {
+		case w.notes <- noted{s, p}:
+		default:
+		}
+	}
+}
+
+// noter opens the files queue asks for, one at a time, until Close.
+func (w *Web) noter() {
+	for {
+		select {
+		case n := <-w.notes:
+			w.note(n.s, n.p)
+		case <-w.done:
+			return
+		}
+	}
+}
+
+// note opens program p's output file once, unless open knows it already. A
+// program that swaps its file before that is not caught; one web did not
+// hear of is known at its first request.
+func (w *Web) note(s *host.Session, p int) {
+	w.mu.Lock()
+	_, seen := w.files[[2]int{s.Number(), p}]
+	w.mu.Unlock()
+	if !seen {
+		if f, err := w.open(s, p, w.file(s, p)); err == nil {
+			f.Close()
+		}
+	}
+}
+
+// file is the output file the record names for program p.
+func (w *Web) file(s *host.Session, p int) string {
+	f, _ := w.h.File().Latest().Text(fmt.Sprintf("%s.programs.%d.output", s.Path(), p-1))
+	return f
 }
 
 // ended is the size of program p's output, as its recorded end says.

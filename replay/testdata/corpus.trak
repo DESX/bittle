@@ -1,0 +1,1853 @@
+trak 2.0
+# Sessions of agents that work in bash: what the kernel was told, what it decided, and every text.
+
+root bittle {
+  sessions: list(session),
+}
+
+object session {
+  name: list(str) = "",
+  events: list(event),            # every event the kernel got, but pieces of replies
+  kernel: list(kernel),           # its state after an event that changed it, never for a piece of a reply; the last is the current one
+  inbox: list(message),
+  notes: list(text),              # lines from the host to the model
+  prompts: list(prompt),
+  replies: list(reply),
+  programs: list(program),
+}
+
+object event {
+  kind: enum(INBOX, ABORT, INFERENCE_DONE, INFERENCE_TIMEOUT, OPERATIONAL_DONE, OPERATIONAL_TIMEOUT, WATCHDOG_DONE, WATCHDOG_TIMEOUT, SET_WATCHDOG, STOP, KILL),
+  now: num,                       # ms since 1970
+}
+
+# The kernel's state (kernel.State). Times are ms since 1970, 0 is off. A
+# field that has its default is not written, so an item shows what is set.
+object kernel {
+  aborted: bool = false,
+  inference: enum(none, operational, watchdog, compaction) = none,
+  inference_timeout: num = 0,
+  retry_pending: bool = false,
+  operational_running: bool = false,
+  operational_start_time: num = 0,
+  operational_timeout: num = 0,
+  output_waiting: bool = false,
+  stop_requested: bool = false,
+  watchdog_running: bool = false,
+  watchdog_timeout: num = 0,
+  watchdog_chain_started: bool = false,
+  watchdog_next: num = 0,
+  watchdog_stop: bool = false,
+  watchdog_kill: bool = false,
+}
+
+object message {
+  source: str,                    # user, a program, or a module
+  text: text,
+}
+
+# What was new to the model. The system prompt and the answered prompts before it go along.
+object prompt {
+  kind: enum(operational, watchdog, compaction),
+  messages: bool,                 # it holds a message nobody has answered yet
+  text: text,
+}
+
+object reply {
+  prompt: num,                    # the prompt it answers
+  use: enum(run, not_run, refused, notes, dropped, failed),
+  tokens: num,                    # context size
+  text: text,                     # the reply, or for failed the reason
+}
+
+object program {
+  kind: enum(job, watchdog, monitor),
+  text: text,
+  output: list(str),              # the file with its full output, where the runner keeps it, once it started
+  end: list(end),
+}
+
+object end {
+  how: str,
+  code: num,
+  seconds: num,
+  bytes: num,                     # of output
+  head: text,                     # its first bytes
+  tail: text,                     # its last bytes
+}
+##[ schema ]##dsGA
+=&[ sessions.0 1 20261225T021455.908Z ]==A
+name: done
+==[ sessions.0.name.0 2 20261225T021455.908Z ]==LE
+source: user
+--[ text ]--
+please do "done"
+--[ /text ]--
+=&[ sessions.0.inbox.0 3 20261225T021455.908Z ]==cFEQ
+kind: INBOX
+now: 1798164895908
+=&[ sessions.0.events.0 4 20261225T021455.908Z ]==bFFN
+kind: operational
+messages: true
+--[ text ]--
+user: please do "done"
+--[ /text ]--
+=&[ sessions.0.prompts.0 5 20261225T021455.908Z ]==dFLEW
+inference: operational
+inference_timeout: 1798164897408
+==[ sessions.0.kernel.0 6 20261225T021455.908Z ]==cEAMOAAAAAAAAAAAA
+=&[ sessions.1 7 20261225T021455.908Z ]==A
+name: two turns
+==[ sessions.1.name.0 8 20261225T021455.908Z ]==QJ
+source: user
+--[ text ]--
+please do "two turns"
+--[ /text ]--
+=&[ sessions.1.inbox.0 9 20261225T021455.908Z ]==cKEV
+kind: INBOX
+now: 1798164895908
+=&[ sessions.1.events.0 10 20261225T021455.908Z ]==bFFN
+kind: operational
+messages: true
+--[ text ]--
+user: please do "two turns"
+--[ /text ]--
+=&[ sessions.1.prompts.0 11 20261225T021455.908Z ]==dKLEbB
+inference: operational
+inference_timeout: 1798164897408
+==[ sessions.1.kernel.0 12 20261225T021455.908Z ]==cEAMOAAAAAAAAAAAA
+=&[ sessions.2 13 20261225T021455.908Z ]==A
+name: watchdog sets the next look and lets it go on
+==[ sessions.2.name.0 14 20261225T021455.908Z ]==cAbT
+kind: INFERENCE_DONE
+now: 1798164895908
+=&[ sessions.0.events.1 15 20261225T021455.908Z ]==bOON
+prompt: 0
+use: run
+tokens: 0
+--[ text ]--
+echo hello
+bittle done
+--[ /text ]--
+=&[ sessions.0.replies.0 16 20261225T021455.908Z ]==dBBDBW
+kind: job
+--[ text ]--
+echo hello
+bittle done
+--[ /text ]--
+=&[ sessions.0.programs.0 17 20261225T021455.908Z ]==cIDW
+operational_running: true
+operational_start_time: 1798164895908
+operational_timeout: 1798164896308
+==[ sessions.0.kernel.1 18 20261225T021455.908Z ]==dVAAAAFOOAAAAAAAA
+kind: INFERENCE_DONE
+now: 1798164895908
+=&[ sessions.1.events.1 19 20261225T021455.908Z ]==bOON
+prompt: 0
+use: run
+tokens: 0
+--[ text ]--
+echo one
+--[ /text ]--
+=&[ sessions.1.replies.0 20 20261225T021455.908Z ]==cNBDBI
+kind: job
+--[ text ]--
+echo one
+--[ /text ]--
+=&[ sessions.1.programs.0 21 20261225T021455.908Z ]==bUDI
+operational_running: true
+operational_start_time: 1798164895908
+operational_timeout: 1798164896308
+==[ sessions.1.kernel.1 22 20261225T021455.908Z ]==dVAAAAFOOAAAAAAAA
+source: user
+--[ text ]--
+please do "watchdog sets the next look and lets it go on"
+--[ /text ]--
+=&[ sessions.2.inbox.0 23 20261225T021455.909Z ]==dUEcF
+kind: INBOX
+now: 1798164895909
+=&[ sessions.2.events.0 24 20261225T021455.909Z ]==bFFN
+kind: operational
+messages: true
+--[ text ]--
+user: please do "watchdog sets the next look and lets it go on"
+--[ /text ]--
+=&[ sessions.2.prompts.0 25 20261225T021455.909Z ]==eULEcL
+inference: operational
+inference_timeout: 1798164897409
+==[ sessions.2.kernel.0 26 20261225T021455.909Z ]==cEAMOAAAAAAAAAAAA
+=&[ sessions.3 27 20261225T021455.909Z ]==A
+name: a message during a job, the watchdog kills it
+==[ sessions.3.name.0 28 20261225T021455.909Z ]==cAbT
+output: /fake/output
+==[ sessions.0.programs.0.output.0 29 20261225T021455.909Z ]==VM
+kind: STOP
+now: 1798164895910
+=&[ sessions.0.events.2 30 20261225T021455.910Z ]==bEEN
+operational_running: true
+operational_start_time: 1798164895908
+operational_timeout: 1798164896308
+stop_requested: true
+==[ sessions.0.kernel.2 31 20261225T021455.910Z ]==eQAAAAFOOAFAAAAAA
+output: /fake/output
+==[ sessions.1.programs.0.output.0 32 20261225T021455.911Z ]==VM
+kind: INFERENCE_DONE
+now: 1798164895911
+=&[ sessions.2.events.1 33 20261225T021455.911Z ]==bOON
+prompt: 0
+use: run
+tokens: 0
+--[ text ]--
+sleep 1500
+bittle done
+--[ /text ]--
+=&[ sessions.2.replies.0 34 20261225T021455.911Z ]==dBBDBW
+kind: job
+--[ text ]--
+sleep 1500
+bittle done
+--[ /text ]--
+=&[ sessions.2.programs.0 35 20261225T021455.911Z ]==cIDW
+operational_running: true
+operational_start_time: 1798164895911
+operational_timeout: 1798164896311
+==[ sessions.2.kernel.1 36 20261225T021455.911Z ]==dVAAAAFOOAAAAAAAA
+source: user
+--[ text ]--
+please do "a message during a job, the watchdog kills it"
+--[ /text ]--
+=&[ sessions.3.inbox.0 37 20261225T021455.911Z ]==dUEcF
+kind: INBOX
+now: 1798164895911
+=&[ sessions.3.events.0 38 20261225T021455.911Z ]==bFFN
+kind: operational
+messages: true
+--[ text ]--
+user: please do "a message during a job, the watchdog kills it"
+--[ /text ]--
+=&[ sessions.3.prompts.0 39 20261225T021455.911Z ]==eULEcL
+inference: operational
+inference_timeout: 1798164897411
+==[ sessions.3.kernel.0 40 20261225T021455.911Z ]==cEAMOAAAAAAAAAAAA
+=&[ sessions.4 41 20261225T021455.911Z ]==A
+name: a failed request is sent again, the reply streams
+==[ sessions.4.name.0 42 20261225T021455.911Z ]==cEbX
+how: exit code 0
+code: 0
+seconds: 0
+bytes: 6
+--[ head ]--
+
+--[ /head ]--
+--[ tail ]--
+hello
+
+--[ /tail ]--
+=&[ sessions.0.programs.0.end.0 43 20261225T021455.911Z ]==eDLBBBAG
+kind: OPERATIONAL_DONE
+now: 1798164895911
+=&[ sessions.0.events.3 44 20261225T021455.911Z ]==bQQN
+operational_start_time: 1798164895908
+stop_requested: true
+==[ sessions.0.kernel.3 45 20261225T021455.911Z ]==cHAAAAAOAAFAAAAAA
+how: exit code 0
+code: 0
+seconds: 0
+bytes: 4
+--[ head ]--
+
+--[ /head ]--
+--[ tail ]--
+one
+
+--[ /tail ]--
+=&[ sessions.1.programs.0.end.0 46 20261225T021455.911Z ]==eBLBBBAE
+kind: OPERATIONAL_DONE
+now: 1798164895911
+=&[ sessions.1.events.2 47 20261225T021455.911Z ]==bQQN
+kind: operational
+messages: false
+--[ text ]--
+Program 1 ended after 0 s, exit code 0. Its output:
+  one
+--[ /text ]--
+=&[ sessions.1.prompts.1 48 20261225T021455.911Z ]==ePLFcF
+inference: operational
+inference_timeout: 1798164897411
+operational_start_time: 1798164895908
+==[ sessions.1.kernel.2 49 20261225T021455.911Z ]==dQAMOAAOAAAAAAAAA
+output: /fake/output
+==[ sessions.2.programs.0.output.0 50 20261225T021455.911Z ]==VM
+kind: INFERENCE_DONE
+now: 1798164895911
+=&[ sessions.3.events.1 51 20261225T021455.911Z ]==bOON
+prompt: 0
+use: run
+tokens: 0
+--[ text ]--
+sleep 3000
+bittle done
+--[ /text ]--
+=&[ sessions.3.replies.0 52 20261225T021455.911Z ]==dBBDBW
+kind: job
+--[ text ]--
+sleep 3000
+bittle done
+--[ /text ]--
+=&[ sessions.3.programs.0 53 20261225T021455.911Z ]==cIDW
+operational_running: true
+operational_start_time: 1798164895911
+operational_timeout: 1798164896311
+==[ sessions.3.kernel.1 54 20261225T021455.911Z ]==dVAAAAFOOAAAAAAAA
+source: user
+--[ text ]--
+please do "a failed request is sent again, the reply streams"
+--[ /text ]--
+=&[ sessions.4.inbox.0 55 20261225T021455.911Z ]==dYEcJ
+kind: INBOX
+now: 1798164895912
+=&[ sessions.4.events.0 56 20261225T021455.911Z ]==bFFN
+kind: operational
+messages: true
+--[ text ]--
+user: please do "a failed request is sent again, the reply streams"
+--[ /text ]--
+=&[ sessions.4.prompts.0 57 20261225T021455.911Z ]==eYLEcP
+inference: operational
+inference_timeout: 1798164897412
+==[ sessions.4.kernel.0 58 20261225T021455.911Z ]==cEAMOAAAAAAAAAAAA
+=&[ sessions.5 59 20261225T021455.912Z ]==A
+name: the user stops a job
+==[ sessions.5.name.0 60 20261225T021455.912Z ]==bBU
+kind: INFERENCE_DONE
+now: 1798164895912
+=&[ sessions.1.events.3 61 20261225T021455.912Z ]==bOON
+prompt: 1
+use: run
+tokens: 0
+--[ text ]--
+echo two
+bittle done
+--[ /text ]--
+=&[ sessions.1.replies.1 62 20261225T021455.912Z ]==cZBDBU
+kind: job
+--[ text ]--
+echo two
+bittle done
+--[ /text ]--
+=&[ sessions.1.programs.1 63 20261225T021455.912Z ]==cGDU
+operational_running: true
+operational_start_time: 1798164895912
+operational_timeout: 1798164896312
+==[ sessions.1.kernel.3 64 20261225T021455.912Z ]==dVAAAAFOOAAAAAAAA
+output: /fake/output
+==[ sessions.3.programs.0.output.0 65 20261225T021455.912Z ]==VM
+kind: INFERENCE_DONE
+now: 1798164895912
+=&[ sessions.4.events.1 66 20261225T021455.912Z ]==bOON
+prompt: 0
+use: failed
+tokens: 0
+--[ text ]--
+the model is down
+--[ /text ]--
+=&[ sessions.4.replies.0 67 20261225T021455.912Z ]==cZBGBR
+inference: operational
+inference_timeout: 1798164896012
+retry_pending: true
+==[ sessions.4.kernel.1 68 20261225T021455.912Z ]==cYAMOFAAAAAAAAAAA
+source: user
+--[ text ]--
+please do "the user stops a job"
+--[ /text ]--
+=&[ sessions.5.inbox.0 69 20261225T021455.912Z ]==cVEbG
+kind: INBOX
+now: 1798164895914
+=&[ sessions.5.events.0 70 20261225T021455.912Z ]==bFFN
+kind: operational
+messages: true
+--[ text ]--
+user: please do "the user stops a job"
+--[ /text ]--
+=&[ sessions.5.prompts.0 71 20261225T021455.912Z ]==dVLEbM
+inference: operational
+inference_timeout: 1798164897414
+==[ sessions.5.kernel.0 72 20261225T021455.912Z ]==cEAMOAAAAAAAAAAAA
+=&[ sessions.6 73 20261225T021455.914Z ]==A
+name: compaction
+==[ sessions.6.name.0 74 20261225T021455.914Z ]==RK
+output: /fake/output
+==[ sessions.1.programs.1.output.0 75 20261225T021455.914Z ]==VM
+kind: STOP
+now: 1798164895914
+=&[ sessions.1.events.4 76 20261225T021455.914Z ]==bEEN
+operational_running: true
+operational_start_time: 1798164895912
+operational_timeout: 1798164896312
+stop_requested: true
+==[ sessions.1.kernel.4 77 20261225T021455.914Z ]==eQAAAAFOOAFAAAAAA
+kind: INFERENCE_DONE
+now: 1798164895914
+=&[ sessions.5.events.1 78 20261225T021455.914Z ]==bOON
+prompt: 0
+use: run
+tokens: 0
+--[ text ]--
+sleep 3000
+bittle done
+--[ /text ]--
+=&[ sessions.5.replies.0 79 20261225T021455.914Z ]==dBBDBW
+kind: job
+--[ text ]--
+sleep 3000
+bittle done
+--[ /text ]--
+=&[ sessions.5.programs.0 80 20261225T021455.914Z ]==cIDW
+operational_running: true
+operational_start_time: 1798164895914
+operational_timeout: 1798164896314
+==[ sessions.5.kernel.1 81 20261225T021455.914Z ]==dVAAAAFOOAAAAAAAA
+source: user
+--[ text ]--
+please do "compaction"
+--[ /text ]--
+=&[ sessions.6.inbox.0 82 20261225T021455.915Z ]==cLEW
+kind: INBOX
+now: 1798164895915
+=&[ sessions.6.events.0 83 20261225T021455.915Z ]==bFFN
+kind: operational
+messages: true
+--[ text ]--
+user: please do "compaction"
+--[ /text ]--
+=&[ sessions.6.prompts.0 84 20261225T021455.915Z ]==dLLEbC
+inference: operational
+inference_timeout: 1798164897415
+==[ sessions.6.kernel.0 85 20261225T021455.915Z ]==cEAMOAAAAAAAAAAAA
+=&[ sessions.7 86 20261225T021455.915Z ]==A
+name: a silent model
+==[ sessions.7.name.0 87 20261225T021455.915Z ]==VO
+how: exit code 0
+code: 0
+seconds: 0
+bytes: 4
+--[ head ]--
+
+--[ /head ]--
+--[ tail ]--
+two
+
+--[ /tail ]--
+=&[ sessions.1.programs.1.end.0 88 20261225T021455.915Z ]==eBLBBBAE
+kind: OPERATIONAL_DONE
+now: 1798164895915
+=&[ sessions.1.events.5 89 20261225T021455.915Z ]==bQQN
+operational_start_time: 1798164895912
+stop_requested: true
+==[ sessions.1.kernel.5 90 20261225T021455.915Z ]==cHAAAAAOAAFAAAAAA
+output: /fake/output
+==[ sessions.5.programs.0.output.0 91 20261225T021455.915Z ]==VM
+kind: INFERENCE_DONE
+now: 1798164895915
+=&[ sessions.6.events.1 92 20261225T021455.915Z ]==bOON
+prompt: 0
+use: run
+tokens: 5000
+--[ text ]--
+echo big
+--[ /text ]--
+=&[ sessions.6.replies.0 93 20261225T021455.915Z ]==cQBDEI
+kind: job
+--[ text ]--
+echo big
+--[ /text ]--
+=&[ sessions.6.programs.0 94 20261225T021455.915Z ]==bUDI
+operational_running: true
+operational_start_time: 1798164895915
+operational_timeout: 1798164896315
+==[ sessions.6.kernel.1 95 20261225T021455.915Z ]==dVAAAAFOOAAAAAAAA
+output: /fake/output
+==[ sessions.6.programs.0.output.0 96 20261225T021455.915Z ]==VM
+source: user
+--[ text ]--
+please do "a silent model"
+--[ /text ]--
+=&[ sessions.7.inbox.0 97 20261225T021455.915Z ]==cPEbA
+kind: INBOX
+now: 1798164895915
+=&[ sessions.7.events.0 98 20261225T021455.915Z ]==bFFN
+kind: operational
+messages: true
+--[ text ]--
+user: please do "a silent model"
+--[ /text ]--
+=&[ sessions.7.prompts.0 99 20261225T021455.915Z ]==dPLEbG
+inference: operational
+inference_timeout: 1798164897415
+==[ sessions.7.kernel.0 100 20261225T021455.915Z ]==cEAMOAAAAAAAAAAAA
+=&[ sessions.8 101 20261225T021455.915Z ]==A
+name: a watchdog program that runs too long; the user sets the look
+==[ sessions.8.name.0 102 20261225T021455.915Z ]==cQcJ
+source: user
+--[ text ]--
+please do "a watchdog program that runs too long; the user sets the look"
+--[ /text ]--
+=&[ sessions.8.inbox.0 103 20261225T021455.915Z ]==eKEcV
+kind: INBOX
+now: 1798164895915
+=&[ sessions.8.events.0 104 20261225T021455.915Z ]==bFFN
+kind: operational
+messages: true
+--[ text ]--
+user: please do "a watchdog program that runs too long; the user sets the look"
+--[ /text ]--
+=&[ sessions.8.prompts.0 105 20261225T021455.915Z ]==fKLEdB
+inference: operational
+inference_timeout: 1798164897415
+==[ sessions.8.kernel.0 106 20261225T021455.915Z ]==cEAMOAAAAAAAAAAAA
+=&[ sessions.9 107 20261225T021455.915Z ]==A
+name: a reply that comes after its job ended
+==[ sessions.9.name.0 108 20261225T021455.915Z ]==bTbM
+how: exit code 0
+code: 0
+seconds: 0
+bytes: 4
+--[ head ]--
+
+--[ /head ]--
+--[ tail ]--
+big
+
+--[ /tail ]--
+=&[ sessions.6.programs.0.end.0 109 20261225T021455.915Z ]==eBLBBBAE
+kind: OPERATIONAL_DONE
+now: 1798164895915
+=&[ sessions.6.events.2 110 20261225T021455.915Z ]==bQQN
+kind: compaction
+messages: false
+--[ text ]--
+Program 1 ended after 0 s, exit code 0. Its output:
+  big
+--[ /text ]--
+=&[ sessions.6.prompts.1 111 20261225T021455.915Z ]==eOKFcF
+inference: compaction
+inference_timeout: 1798164897415
+operational_start_time: 1798164895915
+==[ sessions.6.kernel.2 112 20261225T021455.915Z ]==dPALOAAOAAAAAAAAA
+kind: INFERENCE_DONE
+now: 1798164895916
+=&[ sessions.6.events.3 113 20261225T021455.916Z ]==bOON
+prompt: 1
+use: notes
+tokens: 5000
+--[ text ]--
+notes: the user said hi
+--[ /text ]--
+=&[ sessions.6.replies.1 114 20261225T021455.916Z ]==dHBFEX
+kind: operational
+messages: false
+--[ text ]--
+Your context was full and was replaced by the notes you wrote:
+  notes: the user said hi
+
+Program 1 ended after 0 s, exit code 0. Its output:
+  big
+--[ /text ]--
+=&[ sessions.6.prompts.2 115 20261225T021455.916Z ]==iBLFfR
+inference: operational
+inference_timeout: 1798164897416
+operational_start_time: 1798164895915
+==[ sessions.6.kernel.3 116 20261225T021455.916Z ]==dQAMOAAOAAAAAAAAA
+kind: INFERENCE_DONE
+now: 1798164895916
+=&[ sessions.6.events.4 117 20261225T021455.916Z ]==bOON
+prompt: 2
+use: run
+tokens: 0
+--[ text ]--
+echo small
+bittle done
+--[ /text ]--
+=&[ sessions.6.replies.2 118 20261225T021455.916Z ]==dBBDBW
+kind: job
+--[ text ]--
+echo small
+bittle done
+--[ /text ]--
+=&[ sessions.6.programs.1 119 20261225T021455.916Z ]==cIDW
+operational_running: true
+operational_start_time: 1798164895916
+operational_timeout: 1798164896316
+==[ sessions.6.kernel.4 120 20261225T021455.916Z ]==dVAAAAFOOAAAAAAAA
+output: /fake/output
+==[ sessions.6.programs.1.output.0 121 20261225T021455.916Z ]==VM
+kind: INFERENCE_DONE
+now: 1798164895916
+=&[ sessions.8.events.1 122 20261225T021455.916Z ]==bOON
+prompt: 0
+use: run
+tokens: 0
+--[ text ]--
+sleep 2000
+bittle done
+--[ /text ]--
+=&[ sessions.8.replies.0 123 20261225T021455.916Z ]==dBBDBW
+kind: job
+--[ text ]--
+sleep 2000
+bittle done
+--[ /text ]--
+=&[ sessions.8.programs.0 124 20261225T021455.916Z ]==cIDW
+operational_running: true
+operational_start_time: 1798164895916
+operational_timeout: 1798164896316
+==[ sessions.8.kernel.1 125 20261225T021455.916Z ]==dVAAAAFOOAAAAAAAA
+output: /fake/output
+==[ sessions.8.programs.0.output.0 126 20261225T021455.916Z ]==VM
+source: user
+--[ text ]--
+please do "a reply that comes after its job ended"
+--[ /text ]--
+=&[ sessions.9.inbox.0 127 20261225T021455.916Z ]==dNEbY
+kind: INBOX
+now: 1798164895916
+=&[ sessions.9.events.0 128 20261225T021455.916Z ]==bFFN
+kind: operational
+messages: true
+--[ text ]--
+user: please do "a reply that comes after its job ended"
+--[ /text ]--
+=&[ sessions.9.prompts.0 129 20261225T021455.916Z ]==eNLEcE
+inference: operational
+inference_timeout: 1798164897416
+==[ sessions.9.kernel.0 130 20261225T021455.916Z ]==cEAMOAAAAAAAAAAAA
+=&[ sessions.10 131 20261225T021455.916Z ]==A
+name: the host stops during a job and starts again
+==[ sessions.10.name.0 132 20261225T021455.916Z ]==bZbS
+source: user
+--[ text ]--
+please do "the host stops during a job and starts again"
+--[ /text ]--
+=&[ sessions.10.inbox.0 133 20261225T021455.916Z ]==dTEcE
+kind: INBOX
+now: 1798164895916
+=&[ sessions.10.events.0 134 20261225T021455.916Z ]==bFFN
+kind: operational
+messages: true
+--[ text ]--
+user: please do "the host stops during a job and starts again"
+--[ /text ]--
+=&[ sessions.10.prompts.0 135 20261225T021455.916Z ]==eTLEcK
+inference: operational
+inference_timeout: 1798164897416
+==[ sessions.10.kernel.0 136 20261225T021455.916Z ]==cEAMOAAAAAAAAAAAA
+kind: INFERENCE_DONE
+now: 1798164895916
+=&[ sessions.10.events.1 137 20261225T021455.916Z ]==bOON
+prompt: 0
+use: run
+tokens: 0
+--[ text ]--
+sleep 5000
+bittle done
+--[ /text ]--
+=&[ sessions.10.replies.0 138 20261225T021455.916Z ]==dBBDBW
+kind: job
+--[ text ]--
+sleep 5000
+bittle done
+--[ /text ]--
+=&[ sessions.10.programs.0 139 20261225T021455.916Z ]==cIDW
+operational_running: true
+operational_start_time: 1798164895916
+operational_timeout: 1798164896316
+==[ sessions.10.kernel.1 140 20261225T021455.916Z ]==dVAAAAFOOAAAAAAAA
+output: /fake/output
+==[ sessions.10.programs.0.output.0 141 20261225T021455.916Z ]==VM
+kind: STOP
+now: 1798164895916
+=&[ sessions.6.events.5 142 20261225T021455.916Z ]==bEEN
+operational_running: true
+operational_start_time: 1798164895916
+operational_timeout: 1798164896316
+stop_requested: true
+==[ sessions.6.kernel.5 143 20261225T021455.916Z ]==eQAAAAFOOAFAAAAAA
+how: exit code 0
+code: 0
+seconds: 0
+bytes: 6
+--[ head ]--
+
+--[ /head ]--
+--[ tail ]--
+small
+
+--[ /tail ]--
+=&[ sessions.6.programs.1.end.0 144 20261225T021455.916Z ]==eDLBBBAG
+kind: OPERATIONAL_DONE
+now: 1798164895917
+=&[ sessions.6.events.6 145 20261225T021455.916Z ]==bQQN
+operational_start_time: 1798164895916
+stop_requested: true
+==[ sessions.6.kernel.6 146 20261225T021455.916Z ]==cHAAAAAOAAFAAAAAA
+kind: INFERENCE_DONE
+now: 1798164895917
+=&[ sessions.9.events.1 147 20261225T021455.917Z ]==bOON
+prompt: 0
+use: run
+tokens: 0
+--[ text ]--
+sleep 700
+bittle done
+--[ /text ]--
+=&[ sessions.9.replies.0 148 20261225T021455.917Z ]==dABDBV
+kind: job
+--[ text ]--
+sleep 700
+bittle done
+--[ /text ]--
+=&[ sessions.9.programs.0 149 20261225T021455.917Z ]==cHDV
+operational_running: true
+operational_start_time: 1798164895917
+operational_timeout: 1798164896317
+==[ sessions.9.kernel.1 150 20261225T021455.917Z ]==dVAAAAFOOAAAAAAAA
+output: /fake/output
+==[ sessions.9.programs.0.output.0 151 20261225T021455.917Z ]==VM
+kind: SET_WATCHDOG
+now: 1798164895965
+=&[ sessions.8.events.2 152 20261225T021455.965Z ]==bMMN
+operational_running: true
+operational_start_time: 1798164895916
+operational_timeout: 1798164896916
+==[ sessions.8.kernel.2 153 20261225T021455.965Z ]==dVAAAAFOOAAAAAAAA
+kind: INFERENCE_TIMEOUT
+now: 1798164896014
+=&[ sessions.4.events.2 154 20261225T021456.014Z ]==bRRN
+inference: operational
+inference_timeout: 1798164897514
+==[ sessions.4.kernel.2 155 20261225T021456.014Z ]==cEAMOAAAAAAAAAAAA
+source: user
+--[ text ]--
+stop that
+--[ /text ]--
+=&[ sessions.3.inbox.1 156 20261225T021456.113Z ]==bYEJ
+kind: INBOX
+now: 1798164896113
+=&[ sessions.3.events.2 157 20261225T021456.113Z ]==bFFN
+operational_running: true
+operational_start_time: 1798164895911
+operational_timeout: 1798164896061
+==[ sessions.3.kernel.2 158 20261225T021456.113Z ]==dVAAAAFOOAAAAAAAA
+kind: OPERATIONAL_TIMEOUT
+now: 1798164896113
+=&[ sessions.3.events.3 159 20261225T021456.113Z ]==bTTN
+kind: monitor
+--[ text ]--
+tail -c 4000 "$BITTLE_OUTPUT"
+--[ /text ]--
+=&[ sessions.3.programs.1 160 20261225T021456.113Z ]==cTHbD
+operational_running: true
+operational_start_time: 1798164895911
+watchdog_running: true
+watchdog_timeout: 1798164896413
+watchdog_chain_started: true
+watchdog_next: 400
+==[ sessions.3.kernel.3 161 20261225T021456.113Z ]==gLAAAAFOAAAFOFEAA
+output: /fake/output
+==[ sessions.3.programs.1.output.0 162 20261225T021456.113Z ]==VM
+--[ notes ]--
+The user interrupted. What was running was stopped.
+--[ /notes ]--
+=&[ sessions.5.notes.0 163 20261225T021456.113Z ]==dDbZ
+kind: ABORT
+now: 1798164896113
+=&[ sessions.5.events.2 164 20261225T021456.113Z ]==bFFN
+aborted: true
+operational_running: true
+operational_start_time: 1798164895914
+==[ sessions.5.kernel.2 165 20261225T021456.113Z ]==dAFAAAFOAAAAAAAAA
+how: killed
+code: 137
+seconds: 0
+bytes: 0
+--[ head ]--
+
+--[ /head ]--
+--[ tail ]--
+
+--[ /tail ]--
+=&[ sessions.5.programs.0.end.0 166 20261225T021456.114Z ]==dUGDBBAA
+kind: OPERATIONAL_DONE
+now: 1798164896114
+=&[ sessions.5.events.3 167 20261225T021456.114Z ]==bQQN
+operational_start_time: 1798164895914
+==[ sessions.5.kernel.3 168 20261225T021456.114Z ]==bMAAAAAOAAAAAAAAA
+how: exit code 0
+code: 0
+seconds: 0
+bytes: 30
+--[ head ]--
+
+--[ /head ]--
+--[ tail ]--
+tail -c 4000 "$BITTLE_OUTPUT"
+
+--[ /tail ]--
+=&[ sessions.3.programs.1.end.0 169 20261225T021456.114Z ]==fCLBBCAbE
+kind: WATCHDOG_DONE
+now: 1798164896114
+=&[ sessions.3.events.4 170 20261225T021456.114Z ]==bNNN
+kind: watchdog
+messages: true
+--[ text ]--
+The end of the running program's output so far:
+  tail -c 4000 "$BITTLE_OUTPUT"
+
+user: stop that
+
+Watchdog turn: program 1 has been running for 0 s and goes on. Reply with a short program that may run for 0 s. Call bittle ok in it to let program 1 go on, bittle kill to end it.
+For example: echo "It goes on."; bittle ok
+--[ /text ]--
+=&[ sessions.3.prompts.1 171 20261225T021456.114Z ]==oOIEmI
+inference: watchdog
+inference_timeout: 1798164897614
+operational_running: true
+operational_start_time: 1798164895911
+watchdog_chain_started: true
+watchdog_next: 400
+==[ sessions.3.kernel.4 172 20261225T021456.114Z ]==gJAJOAFOAAAAAFEAA
+kind: INFERENCE_DONE
+now: 1798164896114
+=&[ sessions.3.events.5 173 20261225T021456.114Z ]==bOON
+prompt: 1
+use: run
+tokens: 0
+--[ text ]--
+bittle kill
+--[ /text ]--
+=&[ sessions.3.replies.1 174 20261225T021456.114Z ]==cQBDBL
+kind: watchdog
+--[ text ]--
+bittle kill
+--[ /text ]--
+=&[ sessions.3.programs.2 175 20261225T021456.114Z ]==cCIL
+operational_running: true
+operational_start_time: 1798164895911
+watchdog_running: true
+watchdog_timeout: 1798164896414
+watchdog_chain_started: true
+watchdog_next: 400
+==[ sessions.3.kernel.5 176 20261225T021456.114Z ]==gLAAAAFOAAAFOFEAA
+output: /fake/output
+==[ sessions.3.programs.2.output.0 177 20261225T021456.114Z ]==VM
+kind: KILL
+now: 1798164896114
+=&[ sessions.3.events.6 178 20261225T021456.114Z ]==bEEN
+operational_running: true
+operational_start_time: 1798164895911
+watchdog_running: true
+watchdog_timeout: 1798164896414
+watchdog_chain_started: true
+watchdog_next: 400
+watchdog_kill: true
+==[ sessions.3.kernel.6 179 20261225T021456.114Z ]==hFAAAAFOAAAFOFEAF
+how: exit code 0
+code: 0
+seconds: 0
+bytes: 0
+--[ head ]--
+
+--[ /head ]--
+--[ tail ]--
+
+--[ /tail ]--
+=&[ sessions.3.programs.2.end.0 180 20261225T021456.114Z ]==dXLBBBAA
+kind: WATCHDOG_DONE
+now: 1798164896114
+=&[ sessions.3.events.7 181 20261225T021456.114Z ]==bNNN
+operational_running: true
+operational_start_time: 1798164895911
+watchdog_chain_started: true
+watchdog_next: 400
+watchdog_kill: true
+==[ sessions.3.kernel.7 182 20261225T021456.114Z ]==fCAAAAFOAAAAAFEAF
+how: killed
+code: 137
+seconds: 0
+bytes: 0
+--[ head ]--
+
+--[ /head ]--
+--[ tail ]--
+
+--[ /tail ]--
+=&[ sessions.3.programs.0.end.0 183 20261225T021456.115Z ]==dUGDBBAA
+kind: OPERATIONAL_DONE
+now: 1798164896116
+=&[ sessions.3.events.8 184 20261225T021456.115Z ]==bQQN
+kind: operational
+messages: false
+--[ text ]--
+Watchdog program 3 ended after 0 s, exit code 0. Its output is empty.
+
+Program 1 ended after 0 s, killed. Its output is empty.
+--[ /text ]--
+=&[ sessions.3.prompts.2 185 20261225T021456.115Z ]==hGLFeW
+inference: operational
+inference_timeout: 1798164897616
+operational_start_time: 1798164895911
+watchdog_chain_started: true
+watchdog_next: 400
+watchdog_kill: true
+==[ sessions.3.kernel.8 186 20261225T021456.115Z ]==gGAMOAAOAAAAAFEAF
+kind: INFERENCE_DONE
+now: 1798164896117
+=&[ sessions.3.events.9 187 20261225T021456.117Z ]==bOON
+prompt: 2
+use: run
+tokens: 0
+--[ text ]--
+echo as you said
+bittle done
+--[ /text ]--
+=&[ sessions.3.replies.2 188 20261225T021456.117Z ]==dHBDBbC
+kind: job
+--[ text ]--
+echo as you said
+bittle done
+--[ /text ]--
+=&[ sessions.3.programs.3 189 20261225T021456.117Z ]==cODbC
+operational_running: true
+operational_start_time: 1798164896117
+operational_timeout: 1798164896517
+watchdog_next: 400
+watchdog_kill: true
+==[ sessions.3.kernel.9 190 20261225T021456.117Z ]==fIAAAAFOOAAAAAEAF
+output: /fake/output
+==[ sessions.3.programs.3.output.0 191 20261225T021456.117Z ]==VM
+kind: STOP
+now: 1798164896117
+=&[ sessions.3.events.10 192 20261225T021456.117Z ]==bEEN
+operational_running: true
+operational_start_time: 1798164896117
+operational_timeout: 1798164896517
+stop_requested: true
+watchdog_next: 400
+watchdog_kill: true
+==[ sessions.3.kernel.10 193 20261225T021456.117Z ]==gDAAAAFOOAFAAAEAF
+how: exit code 0
+code: 0
+seconds: 0
+bytes: 12
+--[ head ]--
+
+--[ /head ]--
+--[ tail ]--
+as you said
+
+--[ /tail ]--
+=&[ sessions.3.programs.3.end.0 194 20261225T021456.135Z ]==eKLBBCAM
+kind: OPERATIONAL_DONE
+now: 1798164896135
+=&[ sessions.3.events.11 195 20261225T021456.135Z ]==bQQN
+operational_start_time: 1798164896117
+stop_requested: true
+watchdog_next: 400
+watchdog_kill: true
+==[ sessions.3.kernel.11 196 20261225T021456.135Z ]==dUAAAAAOAAFAAAEAF
+kind: INFERENCE_DONE
+now: 1798164896168
+=&[ sessions.4.events.3 197 20261225T021456.168Z ]==bOON
+prompt: 0
+use: run
+tokens: 0
+--[ text ]--
+echo ok
+bittle done
+--[ /text ]--
+=&[ sessions.4.replies.1 198 20261225T021456.168Z ]==cYBDBT
+kind: job
+--[ text ]--
+echo ok
+bittle done
+--[ /text ]--
+=&[ sessions.4.programs.0 199 20261225T021456.168Z ]==cFDT
+operational_running: true
+operational_start_time: 1798164896168
+operational_timeout: 1798164896568
+==[ sessions.4.kernel.3 200 20261225T021456.168Z ]==dVAAAAFOOAAAAAAAA
+output: /fake/output
+==[ sessions.4.programs.0.output.0 201 20261225T021456.169Z ]==VM
+kind: STOP
+now: 1798164896169
+=&[ sessions.4.events.4 202 20261225T021456.169Z ]==bEEN
+operational_running: true
+operational_start_time: 1798164896168
+operational_timeout: 1798164896568
+stop_requested: true
+==[ sessions.4.kernel.4 203 20261225T021456.169Z ]==eQAAAAFOOAFAAAAAA
+how: exit code 0
+code: 0
+seconds: 0
+bytes: 3
+--[ head ]--
+
+--[ /head ]--
+--[ tail ]--
+ok
+
+--[ /tail ]--
+=&[ sessions.4.programs.0.end.0 204 20261225T021456.169Z ]==eALBBBAD
+kind: OPERATIONAL_DONE
+now: 1798164896169
+=&[ sessions.4.events.5 205 20261225T021456.169Z ]==bQQN
+operational_start_time: 1798164896168
+stop_requested: true
+==[ sessions.4.kernel.5 206 20261225T021456.169Z ]==cHAAAAAOAAFAAAAAA
+kind: OPERATIONAL_TIMEOUT
+now: 1798164896313
+=&[ sessions.2.events.2 207 20261225T021456.313Z ]==bTTN
+kind: monitor
+--[ text ]--
+tail -c 4000 "$BITTLE_OUTPUT"
+--[ /text ]--
+=&[ sessions.2.programs.1 208 20261225T021456.313Z ]==cTHbD
+operational_running: true
+operational_start_time: 1798164895911
+watchdog_running: true
+watchdog_timeout: 1798164896613
+watchdog_chain_started: true
+watchdog_next: 400
+==[ sessions.2.kernel.2 209 20261225T021456.313Z ]==gLAAAAFOAAAFOFEAA
+output: /fake/output
+==[ sessions.2.programs.1.output.0 210 20261225T021456.313Z ]==VM
+how: exit code 0
+code: 0
+seconds: 0
+bytes: 30
+--[ head ]--
+
+--[ /head ]--
+--[ tail ]--
+tail -c 4000 "$BITTLE_OUTPUT"
+
+--[ /tail ]--
+=&[ sessions.2.programs.1.end.0 211 20261225T021456.313Z ]==fCLBBCAbE
+kind: WATCHDOG_DONE
+now: 1798164896313
+=&[ sessions.2.events.3 212 20261225T021456.313Z ]==bNNN
+kind: watchdog
+messages: false
+--[ text ]--
+The end of the running program's output so far:
+  tail -c 4000 "$BITTLE_OUTPUT"
+
+Watchdog turn: program 1 has been running for 0 s and goes on. Reply with a short program that may run for 0 s. Call bittle ok in it to let program 1 go on, bittle kill to end it.
+For example: echo "It goes on."; bittle ok
+--[ /text ]--
+=&[ sessions.2.prompts.1 213 20261225T021456.313Z ]==nYIFlR
+inference: watchdog
+inference_timeout: 1798164897813
+operational_running: true
+operational_start_time: 1798164895911
+watchdog_chain_started: true
+watchdog_next: 400
+==[ sessions.2.kernel.3 214 20261225T021456.313Z ]==gJAJOAFOAAAAAFEAA
+kind: INFERENCE_DONE
+now: 1798164896313
+=&[ sessions.2.events.4 215 20261225T021456.313Z ]==bOON
+prompt: 1
+use: run
+tokens: 0
+--[ text ]--
+bittle watchdog 1
+bittle ok
+--[ /text ]--
+=&[ sessions.2.replies.1 216 20261225T021456.313Z ]==dGBDBbB
+kind: watchdog
+--[ text ]--
+bittle watchdog 1
+bittle ok
+--[ /text ]--
+=&[ sessions.2.programs.2 217 20261225T021456.313Z ]==cSIbB
+operational_running: true
+operational_start_time: 1798164895911
+watchdog_running: true
+watchdog_timeout: 1798164896613
+watchdog_chain_started: true
+watchdog_next: 400
+==[ sessions.2.kernel.4 218 20261225T021456.313Z ]==gLAAAAFOAAAFOFEAA
+output: /fake/output
+==[ sessions.2.programs.2.output.0 219 20261225T021456.313Z ]==VM
+kind: SET_WATCHDOG
+now: 1798164896314
+=&[ sessions.2.events.5 220 20261225T021456.314Z ]==bMMN
+operational_running: true
+operational_start_time: 1798164895911
+watchdog_running: true
+watchdog_timeout: 1798164896613
+watchdog_chain_started: true
+watchdog_next: 1000
+==[ sessions.2.kernel.5 221 20261225T021456.314Z ]==gMAAAAFOAAAFOFFAA
+kind: STOP
+now: 1798164896314
+=&[ sessions.2.events.6 222 20261225T021456.314Z ]==bEEN
+operational_running: true
+operational_start_time: 1798164895911
+watchdog_running: true
+watchdog_timeout: 1798164896613
+watchdog_chain_started: true
+watchdog_next: 1000
+watchdog_stop: true
+==[ sessions.2.kernel.6 223 20261225T021456.314Z ]==hGAAAAFOAAAFOFFFA
+how: exit code 0
+code: 0
+seconds: 0
+bytes: 0
+--[ head ]--
+
+--[ /head ]--
+--[ tail ]--
+
+--[ /tail ]--
+=&[ sessions.2.programs.2.end.0 224 20261225T021456.314Z ]==dXLBBBAA
+kind: WATCHDOG_DONE
+now: 1798164896314
+=&[ sessions.2.events.7 225 20261225T021456.314Z ]==bNNN
+operational_running: true
+operational_start_time: 1798164895911
+operational_timeout: 1798164897314
+watchdog_chain_started: true
+watchdog_next: 1000
+watchdog_stop: true
+==[ sessions.2.kernel.7 226 20261225T021456.314Z ]==gMAAAAFOOAAAAFFFA
+kind: OPERATIONAL_TIMEOUT
+now: 1798164896317
+=&[ sessions.9.events.2 227 20261225T021456.317Z ]==bTTN
+kind: monitor
+--[ text ]--
+tail -c 4000 "$BITTLE_OUTPUT"
+--[ /text ]--
+=&[ sessions.9.programs.1 228 20261225T021456.317Z ]==cTHbD
+operational_running: true
+operational_start_time: 1798164895917
+watchdog_running: true
+watchdog_timeout: 1798164896617
+watchdog_chain_started: true
+watchdog_next: 400
+==[ sessions.9.kernel.2 229 20261225T021456.317Z ]==gLAAAAFOAAAFOFEAA
+kind: OPERATIONAL_TIMEOUT
+now: 1798164896317
+=&[ sessions.10.events.2 230 20261225T021456.317Z ]==bTTN
+kind: monitor
+--[ text ]--
+tail -c 4000 "$BITTLE_OUTPUT"
+--[ /text ]--
+=&[ sessions.10.programs.1 231 20261225T021456.317Z ]==cTHbD
+operational_running: true
+operational_start_time: 1798164895916
+watchdog_running: true
+watchdog_timeout: 1798164896617
+watchdog_chain_started: true
+watchdog_next: 400
+==[ sessions.10.kernel.2 232 20261225T021456.317Z ]==gLAAAAFOAAAFOFEAA
+output: /fake/output
+==[ sessions.10.programs.1.output.0 233 20261225T021456.317Z ]==VM
+output: /fake/output
+==[ sessions.9.programs.1.output.0 234 20261225T021456.318Z ]==VM
+how: exit code 0
+code: 0
+seconds: 0
+bytes: 30
+--[ head ]--
+
+--[ /head ]--
+--[ tail ]--
+tail -c 4000 "$BITTLE_OUTPUT"
+
+--[ /tail ]--
+=&[ sessions.10.programs.1.end.0 235 20261225T021456.318Z ]==fCLBBCAbE
+kind: WATCHDOG_DONE
+now: 1798164896318
+=&[ sessions.10.events.3 236 20261225T021456.318Z ]==bNNN
+kind: watchdog
+messages: false
+--[ text ]--
+The end of the running program's output so far:
+  tail -c 4000 "$BITTLE_OUTPUT"
+
+Watchdog turn: program 1 has been running for 0 s and goes on. Reply with a short program that may run for 0 s. Call bittle ok in it to let program 1 go on, bittle kill to end it.
+For example: echo "It goes on."; bittle ok
+--[ /text ]--
+=&[ sessions.10.prompts.1 237 20261225T021456.318Z ]==nYIFlR
+inference: watchdog
+inference_timeout: 1798164897818
+operational_running: true
+operational_start_time: 1798164895916
+watchdog_chain_started: true
+watchdog_next: 400
+==[ sessions.10.kernel.3 238 20261225T021456.318Z ]==gJAJOAFOAAAAAFEAA
+how: exit code 0
+code: 0
+seconds: 0
+bytes: 30
+--[ head ]--
+
+--[ /head ]--
+--[ tail ]--
+tail -c 4000 "$BITTLE_OUTPUT"
+
+--[ /tail ]--
+=&[ sessions.9.programs.1.end.0 239 20261225T021456.318Z ]==fCLBBCAbE
+kind: WATCHDOG_DONE
+now: 1798164896318
+=&[ sessions.9.events.3 240 20261225T021456.318Z ]==bNNN
+kind: watchdog
+messages: false
+--[ text ]--
+The end of the running program's output so far:
+  tail -c 4000 "$BITTLE_OUTPUT"
+
+Watchdog turn: program 1 has been running for 0 s and goes on. Reply with a short program that may run for 0 s. Call bittle ok in it to let program 1 go on, bittle kill to end it.
+For example: echo "It goes on."; bittle ok
+--[ /text ]--
+=&[ sessions.9.prompts.1 241 20261225T021456.318Z ]==nYIFlR
+inference: watchdog
+inference_timeout: 1798164897818
+operational_running: true
+operational_start_time: 1798164895917
+watchdog_chain_started: true
+watchdog_next: 400
+==[ sessions.9.kernel.3 242 20261225T021456.318Z ]==gJAJOAFOAAAAAFEAA
+kind: STOP
+now: 1798164896617
+=&[ sessions.9.events.4 243 20261225T021456.617Z ]==bEEN
+inference: watchdog
+inference_timeout: 1798164897818
+operational_running: true
+operational_start_time: 1798164895917
+stop_requested: true
+watchdog_chain_started: true
+watchdog_next: 400
+==[ sessions.9.kernel.4 244 20261225T021456.617Z ]==hEAJOAFOAAFAAFEAA
+how: exit code 0
+code: 0
+seconds: 0
+bytes: 0
+--[ head ]--
+
+--[ /head ]--
+--[ tail ]--
+
+--[ /tail ]--
+=&[ sessions.9.programs.0.end.0 245 20261225T021456.618Z ]==dXLBBBAA
+kind: OPERATIONAL_DONE
+now: 1798164896618
+=&[ sessions.9.events.5 246 20261225T021456.618Z ]==bQQN
+inference: watchdog
+inference_timeout: 1798164897818
+operational_start_time: 1798164895917
+output_waiting: true
+stop_requested: true
+watchdog_chain_started: true
+watchdog_next: 400
+==[ sessions.9.kernel.5 247 20261225T021456.618Z ]==gZAJOAAOAFFAAFEAA
+kind: INFERENCE_DONE
+now: 1798164896618
+=&[ sessions.9.events.6 248 20261225T021456.618Z ]==bOON
+prompt: 1
+use: failed
+tokens: 0
+--[ text ]--
+stopped, by the user or because nothing arrived any more
+--[ /text ]--
+=&[ sessions.9.replies.1 249 20261225T021456.618Z ]==eMBGBcE
+operational_start_time: 1798164895917
+stop_requested: true
+watchdog_chain_started: true
+watchdog_next: 400
+==[ sessions.9.kernel.6 250 20261225T021456.618Z ]==eDAAAAAOAAFAAFEAA
+kind: OPERATIONAL_TIMEOUT
+now: 1798164896917
+=&[ sessions.8.events.3 251 20261225T021456.917Z ]==bTTN
+kind: monitor
+--[ text ]--
+tail -c 4000 "$BITTLE_OUTPUT"
+--[ /text ]--
+=&[ sessions.8.programs.1 252 20261225T021456.917Z ]==cTHbD
+operational_running: true
+operational_start_time: 1798164895916
+watchdog_running: true
+watchdog_timeout: 1798164897217
+watchdog_chain_started: true
+watchdog_next: 400
+==[ sessions.8.kernel.3 253 20261225T021456.917Z ]==gLAAAAFOAAAFOFEAA
+output: /fake/output
+==[ sessions.8.programs.1.output.0 254 20261225T021456.918Z ]==VM
+how: exit code 0
+code: 0
+seconds: 0
+bytes: 30
+--[ head ]--
+
+--[ /head ]--
+--[ tail ]--
+tail -c 4000 "$BITTLE_OUTPUT"
+
+--[ /tail ]--
+=&[ sessions.8.programs.1.end.0 255 20261225T021456.919Z ]==fCLBBCAbE
+kind: WATCHDOG_DONE
+now: 1798164896919
+=&[ sessions.8.events.4 256 20261225T021456.919Z ]==bNNN
+kind: watchdog
+messages: false
+--[ text ]--
+The end of the running program's output so far:
+  tail -c 4000 "$BITTLE_OUTPUT"
+
+Watchdog turn: program 1 has been running for 1 s and goes on. Reply with a short program that may run for 0 s. Call bittle ok in it to let program 1 go on, bittle kill to end it.
+For example: echo "It goes on."; bittle ok
+--[ /text ]--
+=&[ sessions.8.prompts.1 257 20261225T021456.919Z ]==nYIFlR
+inference: watchdog
+inference_timeout: 1798164898419
+operational_running: true
+operational_start_time: 1798164895916
+watchdog_chain_started: true
+watchdog_next: 400
+==[ sessions.8.kernel.4 258 20261225T021456.919Z ]==gJAJOAFOAAAAAFEAA
+kind: INFERENCE_DONE
+now: 1798164896919
+=&[ sessions.8.events.5 259 20261225T021456.919Z ]==bOON
+prompt: 1
+use: run
+tokens: 0
+--[ text ]--
+sleep 1000
+--[ /text ]--
+=&[ sessions.8.replies.1 260 20261225T021456.919Z ]==cPBDBK
+kind: watchdog
+--[ text ]--
+sleep 1000
+--[ /text ]--
+=&[ sessions.8.programs.2 261 20261225T021456.919Z ]==cBIK
+operational_running: true
+operational_start_time: 1798164895916
+watchdog_running: true
+watchdog_timeout: 1798164897219
+watchdog_chain_started: true
+watchdog_next: 400
+==[ sessions.8.kernel.5 262 20261225T021456.919Z ]==gLAAAAFOAAAFOFEAA
+output: /fake/output
+==[ sessions.8.programs.2.output.0 263 20261225T021456.919Z ]==VM
+kind: WATCHDOG_TIMEOUT
+now: 1798164897220
+=&[ sessions.8.events.6 264 20261225T021457.220Z ]==bQQN
+operational_running: true
+operational_start_time: 1798164895916
+watchdog_running: true
+watchdog_chain_started: true
+watchdog_next: 400
+==[ sessions.8.kernel.6 265 20261225T021457.220Z ]==fFAAAAFOAAAFAFEAA
+how: killed
+code: 137
+seconds: 0
+bytes: 0
+--[ head ]--
+
+--[ /head ]--
+--[ tail ]--
+
+--[ /tail ]--
+=&[ sessions.8.programs.2.end.0 266 20261225T021457.220Z ]==dUGDBBAA
+kind: WATCHDOG_DONE
+now: 1798164897220
+=&[ sessions.8.events.7 267 20261225T021457.220Z ]==bNNN
+kind: watchdog
+messages: false
+--[ text ]--
+Watchdog program 3 ended after 0 s, killed. Its output is empty.
+
+Watchdog turn: program 1 has been running for 1 s and goes on. Reply with a short program that may run for 0 s. Call bittle ok in it to let program 1 go on, bittle kill to end it.
+For example: echo "It goes on."; bittle ok
+--[ /text ]--
+=&[ sessions.8.prompts.2 268 20261225T021457.220Z ]==nJIFlC
+inference: watchdog
+inference_timeout: 1798164898720
+operational_running: true
+operational_start_time: 1798164895916
+watchdog_chain_started: true
+watchdog_next: 400
+==[ sessions.8.kernel.7 269 20261225T021457.220Z ]==gJAJOAFOAAAAAFEAA
+kind: INFERENCE_DONE
+now: 1798164897220
+=&[ sessions.8.events.8 270 20261225T021457.220Z ]==bOON
+prompt: 2
+use: run
+tokens: 0
+--[ text ]--
+bittle ok
+--[ /text ]--
+=&[ sessions.8.replies.2 271 20261225T021457.220Z ]==cOBDBJ
+kind: watchdog
+--[ text ]--
+bittle ok
+--[ /text ]--
+=&[ sessions.8.programs.3 272 20261225T021457.220Z ]==cAIJ
+operational_running: true
+operational_start_time: 1798164895916
+watchdog_running: true
+watchdog_timeout: 1798164897520
+watchdog_chain_started: true
+watchdog_next: 400
+==[ sessions.8.kernel.8 273 20261225T021457.220Z ]==gLAAAAFOAAAFOFEAA
+output: /fake/output
+==[ sessions.8.programs.3.output.0 274 20261225T021457.220Z ]==VM
+kind: STOP
+now: 1798164897220
+=&[ sessions.8.events.9 275 20261225T021457.220Z ]==bEEN
+operational_running: true
+operational_start_time: 1798164895916
+watchdog_running: true
+watchdog_timeout: 1798164897520
+watchdog_chain_started: true
+watchdog_next: 400
+watchdog_stop: true
+==[ sessions.8.kernel.9 276 20261225T021457.220Z ]==hFAAAAFOAAAFOFEFA
+how: exit code 0
+code: 0
+seconds: 0
+bytes: 0
+--[ head ]--
+
+--[ /head ]--
+--[ tail ]--
+
+--[ /tail ]--
+=&[ sessions.8.programs.3.end.0 277 20261225T021457.220Z ]==dXLBBBAA
+kind: WATCHDOG_DONE
+now: 1798164897220
+=&[ sessions.8.events.10 278 20261225T021457.220Z ]==bNNN
+operational_running: true
+operational_start_time: 1798164895916
+operational_timeout: 1798164897620
+watchdog_chain_started: true
+watchdog_next: 400
+watchdog_stop: true
+==[ sessions.8.kernel.10 279 20261225T021457.220Z ]==gLAAAAFOOAAAAFEFA
+kind: OPERATIONAL_TIMEOUT
+now: 1798164897316
+=&[ sessions.2.events.8 280 20261225T021457.316Z ]==bTTN
+kind: monitor
+--[ text ]--
+tail -c 4000 "$BITTLE_OUTPUT"
+--[ /text ]--
+=&[ sessions.2.programs.3 281 20261225T021457.316Z ]==cTHbD
+operational_running: true
+operational_start_time: 1798164895911
+watchdog_running: true
+watchdog_timeout: 1798164897616
+watchdog_chain_started: true
+watchdog_next: 400
+==[ sessions.2.kernel.8 282 20261225T021457.316Z ]==gLAAAAFOAAAFOFEAA
+output: /fake/output
+==[ sessions.2.programs.3.output.0 283 20261225T021457.316Z ]==VM
+how: exit code 0
+code: 0
+seconds: 0
+bytes: 30
+--[ head ]--
+
+--[ /head ]--
+--[ tail ]--
+tail -c 4000 "$BITTLE_OUTPUT"
+
+--[ /tail ]--
+=&[ sessions.2.programs.3.end.0 284 20261225T021457.316Z ]==fCLBBCAbE
+kind: WATCHDOG_DONE
+now: 1798164897316
+=&[ sessions.2.events.9 285 20261225T021457.316Z ]==bNNN
+kind: watchdog
+messages: false
+--[ text ]--
+Watchdog program 3 ended after 0 s, exit code 0. Its output is empty.
+
+The end of the running program's output so far:
+  tail -c 4000 "$BITTLE_OUTPUT"
+
+Watchdog turn: program 1 has been running for 1 s and goes on. Reply with a short program that may run for 0 s. Call bittle ok in it to let program 1 go on, bittle kill to end it.
+For example: echo "It goes on."; bittle ok
+--[ /text ]--
+=&[ sessions.2.prompts.2 286 20261225T021457.316Z ]==qRIFoK
+inference: watchdog
+inference_timeout: 1798164898816
+operational_running: true
+operational_start_time: 1798164895911
+watchdog_chain_started: true
+watchdog_next: 400
+==[ sessions.2.kernel.9 287 20261225T021457.316Z ]==gJAJOAFOAAAAAFEAA
+kind: STOP
+now: 1798164897412
+=&[ sessions.2.events.10 288 20261225T021457.412Z ]==bEEN
+inference: watchdog
+inference_timeout: 1798164898816
+operational_running: true
+operational_start_time: 1798164895911
+stop_requested: true
+watchdog_chain_started: true
+watchdog_next: 400
+==[ sessions.2.kernel.10 289 20261225T021457.412Z ]==hEAJOAFOAAFAAFEAA
+kind: INFERENCE_TIMEOUT
+now: 1798164897417
+=&[ sessions.7.events.1 290 20261225T021457.417Z ]==bRRN
+inference: operational
+==[ sessions.7.kernel.1 291 20261225T021457.417Z ]==XAMAAAAAAAAAAAAA
+kind: INFERENCE_DONE
+now: 1798164897418
+=&[ sessions.7.events.2 292 20261225T021457.418Z ]==bOON
+prompt: 0
+use: failed
+tokens: 0
+--[ text ]--
+stopped, by the user or because nothing arrived any more
+--[ /text ]--
+=&[ sessions.7.replies.0 293 20261225T021457.418Z ]==eMBGBcE
+inference: operational
+inference_timeout: 1798164897518
+retry_pending: true
+==[ sessions.7.kernel.2 294 20261225T021457.418Z ]==cYAMOFAAAAAAAAAAA
+how: exit code 0
+code: 0
+seconds: 1
+bytes: 0
+--[ head ]--
+
+--[ /head ]--
+--[ tail ]--
+
+--[ /tail ]--
+=&[ sessions.2.programs.0.end.0 295 20261225T021457.420Z ]==dXLBBBAA
+kind: OPERATIONAL_DONE
+now: 1798164897420
+=&[ sessions.2.events.11 296 20261225T021457.420Z ]==bQQN
+inference: watchdog
+inference_timeout: 1798164898816
+operational_start_time: 1798164895911
+output_waiting: true
+stop_requested: true
+watchdog_chain_started: true
+watchdog_next: 400
+==[ sessions.2.kernel.11 297 20261225T021457.420Z ]==gZAJOAAOAFFAAFEAA
+kind: INFERENCE_DONE
+now: 1798164897420
+=&[ sessions.2.events.12 298 20261225T021457.420Z ]==bOON
+prompt: 2
+use: failed
+tokens: 0
+--[ text ]--
+stopped, by the user or because nothing arrived any more
+--[ /text ]--
+=&[ sessions.2.replies.2 299 20261225T021457.420Z ]==eMBGBcE
+operational_start_time: 1798164895911
+stop_requested: true
+watchdog_chain_started: true
+watchdog_next: 400
+==[ sessions.2.kernel.12 300 20261225T021457.420Z ]==eDAAAAAOAAFAAFEAA
+kind: INFERENCE_TIMEOUT
+now: 1798164897520
+=&[ sessions.7.events.3 301 20261225T021457.520Z ]==bRRN
+inference: operational
+inference_timeout: 1798164899020
+==[ sessions.7.kernel.3 302 20261225T021457.520Z ]==cEAMOAAAAAAAAAAAA
+kind: INFERENCE_DONE
+now: 1798164897520
+=&[ sessions.7.events.4 303 20261225T021457.520Z ]==bOON
+prompt: 0
+use: run
+tokens: 0
+--[ text ]--
+echo late
+bittle done
+--[ /text ]--
+=&[ sessions.7.replies.1 304 20261225T021457.520Z ]==dABDBV
+kind: job
+--[ text ]--
+echo late
+bittle done
+--[ /text ]--
+=&[ sessions.7.programs.0 305 20261225T021457.520Z ]==cHDV
+operational_running: true
+operational_start_time: 1798164897520
+operational_timeout: 1798164897920
+==[ sessions.7.kernel.4 306 20261225T021457.520Z ]==dVAAAAFOOAAAAAAAA
+output: /fake/output
+==[ sessions.7.programs.0.output.0 307 20261225T021457.520Z ]==VM
+kind: STOP
+now: 1798164897521
+=&[ sessions.7.events.5 308 20261225T021457.521Z ]==bEEN
+operational_running: true
+operational_start_time: 1798164897520
+operational_timeout: 1798164897920
+stop_requested: true
+==[ sessions.7.kernel.5 309 20261225T021457.521Z ]==eQAAAAFOOAFAAAAAA
+how: exit code 0
+code: 0
+seconds: 0
+bytes: 5
+--[ head ]--
+
+--[ /head ]--
+--[ tail ]--
+late
+
+--[ /tail ]--
+=&[ sessions.7.programs.0.end.0 310 20261225T021457.521Z ]==eCLBBBAF
+kind: OPERATIONAL_DONE
+now: 1798164897521
+=&[ sessions.7.events.6 311 20261225T021457.521Z ]==bQQN
+operational_start_time: 1798164897520
+stop_requested: true
+==[ sessions.7.kernel.6 312 20261225T021457.521Z ]==cHAAAAAOAAFAAAAAA
+kind: OPERATIONAL_TIMEOUT
+now: 1798164897621
+=&[ sessions.8.events.11 313 20261225T021457.621Z ]==bTTN
+kind: monitor
+--[ text ]--
+tail -c 4000 "$BITTLE_OUTPUT"
+--[ /text ]--
+=&[ sessions.8.programs.4 314 20261225T021457.621Z ]==cTHbD
+operational_running: true
+operational_start_time: 1798164895916
+watchdog_running: true
+watchdog_timeout: 1798164897921
+watchdog_chain_started: true
+watchdog_next: 400
+==[ sessions.8.kernel.11 315 20261225T021457.621Z ]==gLAAAAFOAAAFOFEAA
+output: /fake/output
+==[ sessions.8.programs.4.output.0 316 20261225T021457.621Z ]==VM
+how: exit code 0
+code: 0
+seconds: 0
+bytes: 30
+--[ head ]--
+
+--[ /head ]--
+--[ tail ]--
+tail -c 4000 "$BITTLE_OUTPUT"
+
+--[ /tail ]--
+=&[ sessions.8.programs.4.end.0 317 20261225T021457.621Z ]==fCLBBCAbE
+kind: WATCHDOG_DONE
+now: 1798164897621
+=&[ sessions.8.events.12 318 20261225T021457.621Z ]==bNNN
+kind: watchdog
+messages: false
+--[ text ]--
+Watchdog program 4 ended after 0 s, exit code 0. Its output is empty.
+
+The end of the running program's output so far:
+  tail -c 4000 "$BITTLE_OUTPUT"
+
+Watchdog turn: program 1 has been running for 1 s and goes on. Reply with a short program that may run for 0 s. Call bittle ok in it to let program 1 go on, bittle kill to end it.
+For example: echo "It goes on."; bittle ok
+--[ /text ]--
+=&[ sessions.8.prompts.3 319 20261225T021457.621Z ]==qRIFoK
+inference: watchdog
+inference_timeout: 1798164899121
+operational_running: true
+operational_start_time: 1798164895916
+watchdog_chain_started: true
+watchdog_next: 400
+==[ sessions.8.kernel.12 320 20261225T021457.621Z ]==gJAJOAFOAAAAAFEAA
+kind: INFERENCE_TIMEOUT
+now: 1798164897820
+=&[ sessions.10.events.4 321 20261225T021457.820Z ]==bRRN
+inference: watchdog
+operational_running: true
+operational_start_time: 1798164895916
+watchdog_chain_started: true
+watchdog_next: 400
+==[ sessions.10.kernel.4 322 20261225T021457.820Z ]==fCAJAAFOAAAAAFEAA
+kind: INFERENCE_DONE
+now: 1798164897820
+=&[ sessions.10.events.5 323 20261225T021457.820Z ]==bOON
+prompt: 1
+use: failed
+tokens: 0
+--[ text ]--
+stopped, by the user or because nothing arrived any more
+--[ /text ]--
+=&[ sessions.10.replies.1 324 20261225T021457.820Z ]==eMBGBcE
+inference: watchdog
+inference_timeout: 1798164897920
+retry_pending: true
+operational_running: true
+operational_start_time: 1798164895916
+watchdog_chain_started: true
+watchdog_next: 400
+==[ sessions.10.kernel.5 325 20261225T021457.820Z ]==hDAJOFFOAAAAAFEAA
+kind: STOP
+now: 1798164897917
+=&[ sessions.8.events.13 326 20261225T021457.917Z ]==bEEN
+inference: watchdog
+inference_timeout: 1798164899121
+operational_running: true
+operational_start_time: 1798164895916
+stop_requested: true
+watchdog_chain_started: true
+watchdog_next: 400
+==[ sessions.8.kernel.13 327 20261225T021457.917Z ]==hEAJOAFOAAFAAFEAA
+how: exit code 0
+code: 0
+seconds: 2
+bytes: 0
+--[ head ]--
+
+--[ /head ]--
+--[ tail ]--
+
+--[ /tail ]--
+=&[ sessions.8.programs.0.end.0 328 20261225T021457.917Z ]==dXLBBBAA
+kind: OPERATIONAL_DONE
+now: 1798164897917
+=&[ sessions.8.events.14 329 20261225T021457.917Z ]==bQQN
+inference: watchdog
+inference_timeout: 1798164899121
+operational_start_time: 1798164895916
+output_waiting: true
+stop_requested: true
+watchdog_chain_started: true
+watchdog_next: 400
+==[ sessions.8.kernel.14 330 20261225T021457.917Z ]==gZAJOAAOAFFAAFEAA
+kind: INFERENCE_DONE
+now: 1798164897917
+=&[ sessions.8.events.15 331 20261225T021457.917Z ]==bOON
+prompt: 3
+use: failed
+tokens: 0
+--[ text ]--
+stopped, by the user or because nothing arrived any more
+--[ /text ]--
+=&[ sessions.8.replies.3 332 20261225T021457.917Z ]==eMBGBcE
+operational_start_time: 1798164895916
+stop_requested: true
+watchdog_chain_started: true
+watchdog_next: 400
+==[ sessions.8.kernel.15 333 20261225T021457.917Z ]==eDAAAAAOAAFAAFEAA
+kind: INFERENCE_TIMEOUT
+now: 1798164897921
+=&[ sessions.10.events.6 334 20261225T021457.921Z ]==bRRN
+inference: watchdog
+inference_timeout: 1798164899421
+operational_running: true
+operational_start_time: 1798164895916
+watchdog_chain_started: true
+watchdog_next: 400
+==[ sessions.10.kernel.6 335 20261225T021457.921Z ]==gJAJOAFOAAAAAFEAA
+--[ notes ]--
+The host was stopped and has started again. Programs that ran were ended.
+--[ /notes ]--
+==[ sessions.10.notes.0 336 20261225T021458.130Z ]==dZcV
+how: lost: the host stopped while it ran
+code: 0
+seconds: 2
+bytes: 0
+--[ head ]--
+
+--[ /head ]--
+--[ tail ]--
+
+--[ /tail ]--
+=&[ sessions.10.programs.0.end.0 337 20261225T021458.139Z ]==eVbJBBBAA
+kind: OPERATIONAL_DONE
+now: 1798164898139
+=&[ sessions.10.events.7 338 20261225T021458.139Z ]==bQQN
+inference: watchdog
+inference_timeout: 1798164899421
+operational_start_time: 1798164895916
+output_waiting: true
+watchdog_chain_started: true
+watchdog_next: 400
+==[ sessions.10.kernel.7 339 20261225T021458.139Z ]==gEAJOAAOAFAAAFEAA
+kind: INFERENCE_DONE
+now: 1798164898139
+=&[ sessions.10.events.8 340 20261225T021458.139Z ]==bOON
+kind: operational
+messages: false
+--[ text ]--
+The end of the running program's output so far:
+  tail -c 4000 "$BITTLE_OUTPUT"
+
+Watchdog turn: program 1 has been running for 0 s and goes on. Reply with a short program that may run for 0 s. Call bittle ok in it to let program 1 go on, bittle kill to end it.
+For example: echo "It goes on."; bittle ok
+
+The host was stopped and has started again. Programs that ran were ended.
+
+Program 1 ended after 2 s, lost: the host stopped while it ran. What it wrote before that is in /fake/output.
+--[ /text ]--
+=&[ sessions.10.prompts.2 341 20261225T021458.139Z ]==vFLFsV
+prompt: 2
+use: failed
+tokens: 0
+--[ text ]--
+the host was stopped
+--[ /text ]--
+=&[ sessions.10.replies.2 342 20261225T021458.139Z ]==dCBGBU
+inference: operational
+inference_timeout: 1798164899639
+operational_start_time: 1798164895916
+watchdog_chain_started: true
+watchdog_next: 400
+==[ sessions.10.kernel.8 343 20261225T021458.139Z ]==fMAMOAAOAAAAAFEAA
+kind: INFERENCE_DONE
+now: 1798164898143
+=&[ sessions.10.events.9 344 20261225T021458.143Z ]==bOON
+prompt: 2
+use: run
+tokens: 0
+--[ text ]--
+echo back again
+bittle done
+--[ /text ]--
+=&[ sessions.10.replies.3 345 20261225T021458.143Z ]==dGBDBbB
+kind: job
+--[ text ]--
+echo back again
+bittle done
+--[ /text ]--
+=&[ sessions.10.programs.2 346 20261225T021458.143Z ]==cNDbB
+operational_running: true
+operational_start_time: 1798164898143
+operational_timeout: 1798164898543
+watchdog_next: 400
+==[ sessions.10.kernel.9 347 20261225T021458.143Z ]==eOAAAAFOOAAAAAEAA
+output: /fake/output
+==[ sessions.10.programs.2.output.0 348 20261225T021458.143Z ]==VM
+kind: STOP
+now: 1798164898143
+=&[ sessions.10.events.10 349 20261225T021458.143Z ]==bEEN
+operational_running: true
+operational_start_time: 1798164898143
+operational_timeout: 1798164898543
+stop_requested: true
+watchdog_next: 400
+==[ sessions.10.kernel.10 350 20261225T021458.143Z ]==fJAAAAFOOAFAAAEAA
+how: exit code 0
+code: 0
+seconds: 0
+bytes: 11
+--[ head ]--
+
+--[ /head ]--
+--[ tail ]--
+back again
+
+--[ /tail ]--
+=&[ sessions.10.programs.2.end.0 351 20261225T021458.144Z ]==eJLBBCAL
+kind: OPERATIONAL_DONE
+now: 1798164898144
+=&[ sessions.10.events.11 352 20261225T021458.144Z ]==bQQN
+operational_start_time: 1798164898143
+stop_requested: true
+watchdog_next: 400
+==[ sessions.10.kernel.11 353 20261225T021458.144Z ]==dAAAAAAOAAFAAAEAA

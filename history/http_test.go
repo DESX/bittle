@@ -3,11 +3,14 @@ package history
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -35,10 +38,10 @@ func everything(t *testing.T, f *trak.File, names []string) []Row {
 	}
 	var cs []*cursor
 	for _, name := range names {
-		cs = append(cs, &cursor{s: s, t: &turner{s: s}, list: name, hi: s.lists[name].Len()})
+		cs = append(cs, &cursor{s: s, list: name, hi: s.lists[name].Len()})
 	}
 	var rows []Row
-	err = merge(cs, func(it item) (bool, error) {
+	err = s.merge(cs, func(it item) (bool, error) {
 		turn := 0
 		for _, v := range prompts {
 			if v < it.Version {
@@ -292,6 +295,113 @@ func waitFor(t *testing.T, ok func() bool) {
 	for end := time.Now().Add(5 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(end) {
 			t.Fatal("timed out")
+		}
+	}
+}
+
+// matches is what q finds, by hand: an item whose text holds it, in any
+// case, or a program whose file, how it ended, or output does.
+func matches(all []Row, q string) []Row {
+	q = strings.ToLower(q)
+	var out []Row
+	for _, r := range all {
+		c := r.Cells
+		output := ""
+		if _, rest, ok := strings.Cut(c.Output, "\n"); ok && c.How != "" {
+			output = rest
+		}
+		if strings.Contains(strings.ToLower(c.Text+"\x00"+c.File+"\x00"+c.How+"\x00"+output), q) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// A search with before= gives the newest matches, and its pages, each from
+// the last one's version, are every match once, newest page first; the
+// same as a search that counts them all.
+func TestSearch(t *testing.T) {
+	f := fresh(t, big(t, 300, 3, 300))
+	for _, lists := range []string{"inbox,agent", "inbox,messages,replies,programs", "programs"} {
+		all := everything(t, f, strings.Split(strings.ReplaceAll(lists, "agent", "messages"), ","))
+		for _, q := range []string{"step 1", "OUTPUT of the JOB", "e", "exit code", "0 1", "notes at", "nobody wrote this"} {
+			checkSearch(t, f, lists, all, q, 7)
+		}
+	}
+}
+
+// checkSearch asks for q's matches every way: counted, the last K with
+// offset=-K, and by pages of before=, and checks each against matches.
+func checkSearch(t *testing.T, f *trak.File, lists string, all []Row, q string, size int) {
+	t.Helper()
+	want := matches(all, q)
+	what := lists + " " + q
+	ask := "session=1&lists=" + lists + "&q=" + url.QueryEscape(q)
+	p := get(t, f, ask+"&limit=1000")
+	same(t, what+", all", p.Rows, want[:min(len(want), 1000)])
+	if p.Total != uint64(len(want)) || p.More != (len(want) > 1000) {
+		t.Fatalf("%s: total %d, more %v, want %d", what, p.Total, p.More, len(want))
+	}
+	// offset=-K up to limit is answered as before= is, with a count.
+	for _, c := range []struct{ k, limit int }{{1, 1}, {size, size}, {size, 50}, {50, 50}, {size + 3, size}} {
+		p := get(t, f, fmt.Sprintf("%s&offset=-%d&limit=%d", ask, c.k, c.limit))
+		from := max(len(want)-c.k, 0)
+		rows := want[from:min(from+c.limit, len(want))]
+		same(t, fmt.Sprintf("%s, offset -%d limit %d", what, c.k, c.limit), p.Rows, rows)
+		if p.Total != uint64(len(want)) || p.Offset != uint64(from) || p.More != (from+c.limit < len(want)) || p.Version != f.Latest().Version() {
+			t.Fatalf("%s, offset -%d limit %d: total %d offset %d more %v version %d, want %d %d", what, c.k, c.limit,
+				p.Total, p.Offset, p.More, p.Version, len(want), from)
+		}
+	}
+	var got []Row
+	before := 0
+	for i := 0; ; i++ {
+		p := get(t, f, fmt.Sprintf("%s&limit=%d&before=%d", ask, size, before))
+		if p.Total != uint64(len(p.Rows)) || len(p.Rows) > size || p.More && len(p.Rows) != size {
+			t.Fatalf("%s, page %d: total %d, %d rows, more %v", what, i, p.Total, len(p.Rows), p.More)
+		}
+		got = append(append([]Row{}, p.Rows...), got...)
+		if !p.More {
+			break
+		}
+		if p.Version != p.Rows[0].Cells.Version {
+			t.Fatalf("%s: version %d, the first row's %d", what, p.Version, p.Rows[0].Cells.Version)
+		}
+		before = int(p.Version)
+	}
+	same(t, what+", by pages", got, want)
+}
+
+// What a search looks at: texts, not who sent a message or messaging's
+// kind; a program by its output, in the program's place.
+func TestSearchFields(t *testing.T) {
+	f := small(t, true)
+	lists := "&lists=inbox,messages,replies,programs"
+	for q, want := range map[string]string{
+		"program 1":  "",                                            // a post's source
+		"line 00000": "sessions.0.programs.2 sessions.0.programs.3", // only in their outputs
+		"MESSAGE":    "sessions.0.inbox.1",
+		"bytes":      "", // the words output() adds
+	} {
+		for _, mode := range []string{"", "&before=0"} {
+			p := get(t, f, "session=1&q="+url.QueryEscape(q)+lists+mode)
+			var ids []string
+			for _, r := range p.Rows {
+				ids = append(ids, r.ID)
+			}
+			if strings.Join(ids, " ") != want {
+				t.Errorf("%q%s: %v, want %q", q, mode, ids, want)
+			}
+		}
+	}
+	p := get(t, f, "session=1&q=line+00000&before=0"+lists)
+	if c := p.Rows[0].Cells; c.Turn != 5 || c.Program != 3 {
+		t.Errorf("%+v", c)
+	}
+	for _, bad := range []string{"session=1&before=0", "session=1&q=a&before=0&offset=3", "session=1&q=a&before=x"} {
+		q, _ := url.ParseQuery(bad)
+		if _, err := serve(context.Background(), f, q.Get, nil); !errors.Is(err, errAsk) {
+			t.Errorf("%s: %v", bad, err)
 		}
 	}
 }

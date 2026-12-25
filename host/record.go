@@ -1,7 +1,10 @@
 package host
 
 import (
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -90,13 +93,117 @@ object end {
 %s`
 
 func schema(modules []Module) string {
-	var root, session, types strings.Builder
-	for _, m := range modules {
-		root.WriteString(m.Root)
-		session.WriteString(m.Session)
-		types.WriteString(m.Types)
+	text, _ := schemaLines(modules)
+	return text
+}
+
+// part is where one module's Root, Session or Types sits in the schema: its
+// lines from first, counted from 1.
+type part struct {
+	module, field, text string
+	first               int
+}
+
+// schemaLines is the schema, and where each module's parts are in it.
+func schemaLines(modules []Module) (string, []part) {
+	var parts []part
+	sections := strings.SplitN(schemaText, "%s", 4)
+	var b strings.Builder
+	line := 1
+	add := func(module, field, text string) {
+		if text != "" {
+			parts = append(parts, part{module, field, text, line})
+		}
+		b.WriteString(text)
+		line += strings.Count(text, "\n")
 	}
-	return fmt.Sprintf(schemaText, root.String(), session.String(), types.String())
+	add("", "", sections[0])
+	for _, m := range modules {
+		add(m.Name, "Root", m.Root)
+	}
+	add("", "", sections[1])
+	for _, m := range modules {
+		add(m.Name, "Session", m.Session)
+	}
+	add("", "", sections[2])
+	for _, m := range modules {
+		add(m.Name, "Types", m.Types)
+	}
+	add("", "", sections[3])
+	return b.String(), parts
+}
+
+// The syntax of a module's schema, for its mistakes.
+const schemaSyntax = `A field is "  NAME: TYPE," on a line of its own, such as "  cards: list(card),\n" in Session; ` +
+	`a type is "object NAME {", its fields, then "}", such as "object card {\n  title: str,\n  text: text,\n}\n" in Types. ` +
+	`TYPE is str, text, num, bool, enum(A, B), list(TYPE), opt(TYPE), or an object's name; "= VALUE" after it gives a default.`
+
+// schemaProblem puts a mistake in the modules' schema, or a record that needs
+// a module it was made with, in words that name the module.
+func schemaProblem(file string, modules []Module, err error) error {
+	var se *trak.SchemaError
+	if !errors.As(err, &se) {
+		return err
+	}
+	if path, ok := strings.CutSuffix(se.Msg, " is in the file's schema and can't be dropped"); ok {
+		path = strings.TrimPrefix(path, "bittle.")
+		if strings.Count(path, ".") <= 1 {
+			return fmt.Errorf("host: %s: this record was made with a module that adds %s, which is not in Options.Modules; add it, or use a new file (%w)", file, path, err)
+		}
+		return fmt.Errorf("host: %s: this record was made with a module whose schema has %s, which no module in Options.Modules has now; add that module as it was, or use a new file (%w)", file, path, err)
+	}
+	if se.Line == 0 {
+		return fmt.Errorf("host: the modules' schema: %w. %s", err, schemaSyntax)
+	}
+	text, parts := schemaLines(modules)
+	lines := strings.Split(text, "\n")
+	quote := ""
+	if se.Line <= len(lines) {
+		quote = lines[se.Line-1]
+	}
+	for _, p := range parts {
+		if n := strings.Count(p.text, "\n"); se.Line >= p.first && (se.Line < p.first+n || se.Line == p.first+n && !strings.HasSuffix(p.text, "\n")) {
+			return fmt.Errorf("host: module %q: its %s: %s, at line %d, column %d: %q. %s",
+				p.module, p.field, se.Msg, se.Line-p.first+1, se.Column, quote, schemaSyntax)
+		}
+	}
+	return fmt.Errorf("host: the modules' schema: %s, at line %d, column %d of the whole schema: %q. %s", se.Msg, se.Line, se.Column, quote, schemaSyntax)
+}
+
+// hostWords are the host's own commands, which no module may take.
+var hostWords = []string{"done", "ok", "kill", "watchdog", "post"}
+
+// checkModules refuses a module that takes one of the host's commands, and
+// two modules with the same command or word.
+func checkModules(modules []Module) error {
+	owner := map[string]string{}
+	for _, w := range hostWords {
+		owner[w] = ""
+	}
+	for _, m := range modules {
+		words := append([]string(nil), m.Words...)
+		for w := range m.Commands {
+			words = append(words, w)
+		}
+		sort.Strings(words)
+		mine := map[string]bool{}
+		for _, w := range words {
+			if mine[w] {
+				continue // a module may have a word both ways
+			}
+			mine[w] = true
+			o, taken := owner[w]
+			switch {
+			case taken && o == "" && w == "done" && m.TakesDone:
+			case taken && o == "":
+				return fmt.Errorf("host: module %q: the command %q is the host's", m.Name, w)
+			case taken:
+				return fmt.Errorf("host: modules %q and %q both have the command %q", o, m.Name, w)
+			}
+			owner[w] = m.Name
+		}
+	}
+	return nil
 }
 
 // kstate is kernel.State as the record holds it.
@@ -410,6 +517,40 @@ func (s *Session) load(v *trak.View) error {
 	return nil
 }
 
+// headSize is how much of a lost program's output the host reads for the
+// record's head, as shell keeps it.
+const headSize = 2000
+
+// lostOutput is the end of a program lost with the host. If its file is on
+// this machine, the host reads its size, head and tail: a bounded read of one
+// local file. A runner's file elsewhere, such as over SSH, is only named. A
+// file older than the program is someone else's, and is not read.
+func lostOutput(p *program, shown int) Result {
+	r := Result{Why: "lost: the host stopped while it ran"}
+	if !filepath.IsAbs(p.file) {
+		return r
+	}
+	f, err := os.Open(p.file)
+	if err != nil {
+		return r
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.ModTime().UnixMilli() < int64(p.began)-1000 {
+		return r
+	}
+	head := make([]byte, min(info.Size(), headSize))
+	tail := make([]byte, min(info.Size(), int64(shown)))
+	if _, err := f.ReadAt(head, 0); err != nil {
+		return r
+	}
+	if _, err := f.ReadAt(tail, info.Size()-int64(len(tail))); err != nil {
+		return r
+	}
+	r.Head, r.Tail, r.Size = string(head), string(tail), info.Size()
+	return r
+}
+
 // resume tells the kernel that what was in flight is over. The job comes
 // first: with it gone the kernel wants no more looks at it. The runner kills
 // what is left of its programs when it starts, which is now. A message that
@@ -436,7 +577,7 @@ func (s *Session) resume() {
 			s.h.logf("session %d: %v", s.n, err)
 		}
 	}(s.place)
-	lost := Result{Why: "lost: the host stopped while it ran"}
+	lost := func(p *program) Result { return lostOutput(p, s.lim.Shown) }
 	if k.OperationalRunning {
 		if again {
 			// It waited at the gate, never recorded as a program: it waits again.
@@ -452,7 +593,8 @@ func (s *Session) resume() {
 			})
 		} else {
 			p := s.job
-			s.h.post(func() { s.ended(p, lost) })
+			r := lost(p)
+			s.h.post(func() { s.ended(p, r) })
 		}
 	} else {
 		s.job = nil
@@ -462,7 +604,8 @@ func (s *Session) resume() {
 			s.h.post(func() { s.deliver("WATCHDOG_DONE", s.m.WatchdogDone) })
 		} else {
 			p := s.dog
-			s.h.post(func() { s.ended(p, lost) })
+			r := lost(p)
+			s.h.post(func() { s.ended(p, r) })
 		}
 	} else {
 		s.dog = nil

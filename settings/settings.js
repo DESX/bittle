@@ -3,13 +3,22 @@
 // is sent when it is changed (Enter, or leaving the input); what the server
 // refuses is shown under it, and the input keeps the text. Reset takes a
 // scope's own value away. api is where settings is mounted, under web's base.
-// Each editor reads again when another changes something on the page.
+// Each editor reads again when another changes something on the page, and
+// on web's event stream when the record's settings change, from any client,
+// or after a reset; an input that has the focus keeps what is typed in it.
 //
-// Exports control(item) and Hops, which <bittle-new-session> uses too.
+// Exports control(item), Hops and follow, which <bittle-new-session> uses too.
 
-import { get, post } from './client.js';
+import { get, post, subscribe } from './client.js';
 
 let ids = 0;
+
+// follow calls fn when the record's settings change, or the stream was
+// reset; it returns what stops it.
+export function follow(fn) {
+  return subscribe((e) => { if (e.kind === 'root.settings' || e.kind === 'reset') fn(); });
+}
+
 export function el(tag, cls, text) {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
@@ -130,15 +139,21 @@ export class BittleSettings extends HTMLElement {
   #problem = el('p', 'bittle-error');
 
   #again = () => this.refresh();
+  #stop = null;
 
   connectedCallback() {
     this.classList.add('bittle-settings');
     this.#problem.setAttribute('role', 'alert');
     document.addEventListener('bittle-settings-changed', this.#again);
+    this.#stop = follow(this.#again);
     this.refresh();
   }
 
-  disconnectedCallback() { document.removeEventListener('bittle-settings-changed', this.#again); }
+  disconnectedCallback() {
+    document.removeEventListener('bittle-settings-changed', this.#again);
+    this.#stop?.();
+    this.#stop = null;
+  }
   attributeChangedCallback() { if (this.isConnected) this.refresh(); }
 
   get #where() {
@@ -148,12 +163,15 @@ export class BittleSettings extends HTMLElement {
 
   #api(path) { return `${(this.getAttribute('api') || 'settings').replace(/\/+$/, '')}/${path}`; }
 
+  #asked = 0; // the last read asked for: an older answer is dropped
+
   async refresh() {
     const w = this.#where;
+    const n = ++this.#asked;
     if (w.scope === 'session' && !w.session) { this.replaceChildren(); this.#drawn = ''; return; }
     try {
       const page = await get(this.#api('values'), w);
-      if (JSON.stringify(w) !== JSON.stringify(this.#where)) return;
+      if (n !== this.#asked || JSON.stringify(w) !== JSON.stringify(this.#where)) return;
       this.#show(page);
       this.#problem.textContent = '';
     } catch (err) {
@@ -162,13 +180,16 @@ export class BittleSettings extends HTMLElement {
     }
   }
 
-  #show(page) {
+  // show puts a page in the inputs; one with the focus keeps its text,
+  // unless sent is its row, whose value the server just took.
+  #show(page, sent) {
     const sum = JSON.stringify([page.scope, page.session, page.settings.map((s) => [s.name, s.kind, s.choices])]);
     if (sum !== this.#drawn) this.#draw(page, sum);
     for (const it of page.settings) {
       const r = this.#rows.get(it.name);
       r.item = it;
-      if (!r.error.textContent) r.c.value = it.value; // a refused text stays until it is fixed
+      const typing = r !== sent && r.line.contains(document.activeElement);
+      if (!r.error.textContent && !typing) r.c.value = it.value; // a refused text stays until it is fixed
       r.line.classList.toggle('b-own', it.own);
       r.reset.disabled = !it.own;
       r.help.textContent = [it.help, `${page.scope === 'session' ? 'inherited' : 'default'}: ${it.base === '' ? '(empty)' : it.base}`].filter(Boolean).join(' · ');
@@ -218,7 +239,8 @@ export class BittleSettings extends HTMLElement {
       const page = await post(this.#api(what), { ...this.#where, name: r.item.name, ...extra });
       r.error.textContent = '';
       input.removeAttribute('aria-invalid');
-      this.#show(page);
+      this.#asked++; // a read under way is older than this
+      this.#show(page, r);
       document.dispatchEvent(new CustomEvent('bittle-settings-changed', { detail: { scope: page.scope, session: page.session } }));
     } catch (err) {
       r.error.textContent = err.message;

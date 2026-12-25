@@ -25,6 +25,7 @@ type Host struct {
 	base   int // the clock never goes back past this, in ms since 1970
 	prefix string
 	words  []string
+	roots  map[string]bool // the root lists of the modules, for Append
 
 	// The loop's own: the record group of the task that runs, the sessions it
 	// wrote to, and what is told once the group is written.
@@ -96,11 +97,16 @@ func Open(o Options) (*Host, error) {
 	if o.Logf == nil {
 		o.Logf = func(string, ...any) {}
 	}
+	if err := checkModules(o.Modules); err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(filepath.Dir(o.File), 0o700); err != nil {
 		return nil, err
 	}
 	_, statErr := os.Stat(o.File)
-	w, err := trak.OpenWriter(o.File, schema(o.Modules), &trak.Options{Now: o.Now})
+	// Sync: each step is one group, so one fsync; after a power loss every
+	// finished step is in the file, and the next start can open it.
+	w, err := trak.OpenWriter(o.File, schema(o.Modules), &trak.Options{Now: o.Now, Sync: true})
 	var fe *trak.FormatError
 	if errors.As(err, &fe) {
 		// Not cut at the damage: what follows it may still be recovered by hand.
@@ -108,12 +114,12 @@ func Open(o Options) (*Host, error) {
 			"Its first part can still be read; move it aside to start a new record", o.File, fe.Offset, err)
 	}
 	if err != nil {
-		return nil, err
+		return nil, schemaProblem(o.File, o.Modules, err)
 	}
 	if errors.Is(statErr, fs.ErrNotExist) {
 		os.Chmod(o.File, 0o600) // a new record is this user's alone, wherever it is
 	}
-	h := &Host{o: o, file: w, prefix: o.Prefix, wake: make(chan struct{}, 1), subs: map[int]*sub{}, stopped: make(chan struct{}), unsent: map[int]uint64{}}
+	h := &Host{o: o, file: w, prefix: o.Prefix, wake: make(chan struct{}, 1), subs: map[int]*sub{}, stopped: make(chan struct{}), unsent: map[int]uint64{}, roots: roots(o.Modules)}
 	h.loopID.Store(goid()) // until the loop runs, its tasks run here
 	for _, m := range o.Modules {
 		h.words = append(h.words, m.Words...)
@@ -392,7 +398,8 @@ func (h *Host) Sessions() []*Session {
 	return append([]*Session(nil), h.sessions...)
 }
 
-// File is the record, for reading.
+// File is the record, for reading. A module appends through Session.Append,
+// or for a root list of its own through Host.Append.
 func (h *Host) File() *trak.Writer { return h.file }
 
 // Subscribe calls fn after each event, on a goroutine of its own and in

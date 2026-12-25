@@ -67,9 +67,10 @@ func reply(w http.ResponseWriter, v any, err error) {
 // Usage is the agent's help for its commands.
 const Usage = `usage: tunnel open TARGET [HOST:]PORT [--name NAME] | list | check NAME | close NAME`
 
-// Prompt tells the model about the commands.
-const Prompt = "`bittle tunnel open TARGET [HOST:]PORT [--name NAME]` opens an SSH tunnel to a web UI at the far end, " +
-	"for the person to see in the application; `bittle tunnel list|check NAME|close NAME`. " +
+// Prompt tells the model about the commands. {P} is the prefix, as the host
+// fills it in.
+const Prompt = "`{P} tunnel open TARGET [HOST:]PORT [--name NAME]` opens an SSH tunnel to a web UI at the far end, " +
+	"for the person to see in the application; `{P} tunnel list|check NAME|close NAME`. " +
 	"A target the person has not allowed waits for their yes."
 
 // Command is the agent's door: it never prints a token or a login link,

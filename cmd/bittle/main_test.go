@@ -5,6 +5,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"testing"
+
+	"github.com/desx/bittle/settings"
+	"github.com/desx/bittle/shell"
 )
 
 // The page works under guard's CSP: nothing inline, and its script writes
@@ -41,6 +44,24 @@ func TestRun(t *testing.T) {
 	} {
 		if code := run(c.args); code != c.code {
 			t.Errorf("%v: %d, want %d", c.args, code, c.code)
+		}
+	}
+}
+
+// An edit is checked with the runner's bash, and not at all through hops.
+func TestCheckBash(t *testing.T) {
+	for _, c := range []struct {
+		v    settings.Values
+		want string
+	}{
+		{settings.Values{}, shell.LocalBash(shell.Programs{})},
+		{settings.Values{"bash": "/opt/bash"}, "/opt/bash"},
+		{settings.Values{"run_context": "local"}, shell.LocalBash(shell.Programs{})},
+		{settings.Values{"run_context": "ssh:me@box", "bash": "/opt/bash"}, ""},
+		{settings.Values{"run_context": "docker:dev"}, ""},
+	} {
+		if got := checkBash(c.v); got != c.want {
+			t.Errorf("%v: got %q, want %q", c.v, got, c.want)
 		}
 	}
 }

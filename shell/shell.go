@@ -30,7 +30,12 @@ type Options struct {
 	Hops     []Hop // from ParseContext; none is this machine
 	Programs Programs
 	Workdir  string // where programs start; "" is the home directory
-	Folder   string // the session's folder below it, with forward slashes
+	// Folder is the session's own folder below Workdir, with forward
+	// slashes: "" is .bittle/sN, N the session's number. The runner keeps
+	// its control files there and kills what an earlier runner left in it,
+	// so each session needs its own: a folder another live session's runner
+	// holds is refused.
+	Folder string
 	// Env is all the environment that programs get, besides the basic
 	// variables of the far end and the runner's own BITTLE_*.
 	Env []string
@@ -94,8 +99,61 @@ func Runner(o Options) func(host.RunnerConfig) (host.Runner, error) {
 		if c.Tail <= 0 {
 			c.Tail = 8000
 		}
-		return &runner{o: o, cfg: c, stop: make(chan struct{})}, nil
+		o := o // each session's own
+		if o.Folder == "" {
+			o.Folder = fmt.Sprintf(".bittle/s%d", c.Session)
+		}
+		if err := checkFolder(o.Folder); err != nil {
+			return nil, err
+		}
+		r := &runner{o: o, cfg: c, stop: make(chan struct{})}
+		if err := hold(r); err != nil {
+			return nil, err
+		}
+		return r, nil
 	}
+}
+
+// checkFolder refuses a folder that is not a plain path below the working
+// directory: the runner deletes files in it.
+func checkFolder(f string) error {
+	if f == "" || strings.HasPrefix(f, "/") || strings.Contains(f, "\\") {
+		return fmt.Errorf("shell: the folder %q is not a path below the working directory", f)
+	}
+	for _, part := range strings.Split(f, "/") {
+		if part == "" || part == "." || part == ".." {
+			return fmt.Errorf("shell: the folder %q is not a plain path below the working directory", f)
+		}
+	}
+	return nil
+}
+
+// held is which session's live runner holds each folder in this process,
+// by where it runs, its working directory and its folder. runner.sh also
+// takes a lock in the folder, for runners of other processes.
+var held = struct {
+	sync.Mutex
+	m map[string]*runner
+}{m: map[string]*runner{}}
+
+func (r *runner) place() string {
+	var hops []string
+	for _, h := range r.o.Hops {
+		hops = append(hops, fmt.Sprint(h))
+	}
+	return strings.Join(hops, "|") + "\x00" + r.o.Workdir + "\x00" + r.o.Folder
+}
+
+// hold takes the runner's folder; a runner of the same session takes it
+// over, since the host makes a new one before it closes the old.
+func hold(r *runner) error {
+	held.Lock()
+	defer held.Unlock()
+	if old := held.m[r.place()]; old != nil && old.cfg.Session != r.cfg.Session && !old.closed() {
+		return fmt.Errorf("shell: the folder %s is session %d's; each session needs its own (Options.Folder)", r.o.Folder, old.cfg.Session)
+	}
+	held.m[r.place()] = r
+	return nil
 }
 
 type runner struct {
@@ -172,6 +230,11 @@ func (r *runner) Close() error {
 	if !r.closed() {
 		close(r.stop)
 	}
+	held.Lock()
+	if held.m[r.place()] == r {
+		delete(held.m, r.place())
+	}
+	held.Unlock()
 	if r.conn != nil {
 		r.conn.close()
 	}

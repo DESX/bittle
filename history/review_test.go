@@ -59,6 +59,10 @@ func TestSearchFromTheEnd(t *testing.T) {
 	if p.Offset != uint64(len(found)-3) || p.More {
 		t.Errorf("offset %d more %v", p.Offset, p.More)
 	}
+	// The first of trak's Searches fills the file's caches, about 15 MB that
+	// the file keeps; offset=-3 above is a scan now, so one is made here,
+	// and what is measured is the searches' own garbage and what they keep.
+	get(t, f, "session=1&q=e&limit=1"+lists)
 	var a, b runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&a)

@@ -24,10 +24,11 @@ import (
 	trak "github.com/desx/trak/go"
 )
 
-// Widgets holds settings.js, the editor, and new-session.js, the form, for
+// Widgets holds settings.js, the editor, new-session.js, the form, and
+// settings.css, their look, which a page links after bittle.css, for
 // widgets.Handler.
 //
-//go:embed settings.js new-session.js
+//go:embed settings.js new-session.js settings.css
 var Widgets embed.FS
 
 // Kind is a setting's type.
@@ -57,7 +58,7 @@ type Setting struct {
 }
 
 var builtIn = []Setting{
-	{Name: "model", Label: "Model", Kind: String, Help: "The model connection that answers"},
+	{Name: "model", Label: "Model", Kind: String, Help: "The model connection that answers; empty: the default, such as connections' first one that needs no login"},
 	{Name: "run_context", Label: "Run context", Kind: Context, Default: "local", Help: "Where programs run: local, or hops joined by >, such as ssh:me@box:22 > docker:dev > wsl:Ubuntu"},
 	{Name: "workdir", Label: "Working directory", Kind: String, Help: "Where programs start; empty: the home directory"},
 	{Name: "compact_at", Label: "Compact at", Kind: Number, Integer: true, Default: "100000", Min: -1, Help: "Tokens of context before the conversation is replaced by the model's notes; -1: never"},
@@ -400,21 +401,43 @@ func (s *Settings) values(n int) Values {
 }
 
 // Spec is host.Options.Spec: the session's model, runner and limits, from
-// memory only. A new session takes the values Start was given.
+// memory only. A new session takes the values Start was given, and records
+// them in the record group of the host's Start, with the session itself, so
+// that a crash keeps both or neither.
 func (s *Settings) Spec(sess *host.Session) (host.Spec, error) {
 	n := sess.Number()
 	s.mu.Lock()
+	top, pending, adopted := s.top, s.pending, s.adopted
+	var took map[string]string
 	if n > s.top {
 		s.top = n
 		if s.pending != nil {
-			s.own[n], s.pending, s.adopted = s.pending, nil, n
+			took = s.pending
+			s.own[n], s.pending, s.adopted = took, nil, n
 		}
 	}
 	v := s.values(n)
 	s.mu.Unlock()
+	undo := func() { // the session is not started: Start's values wait for the next
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if took != nil && s.adopted == n {
+			delete(s.own, n)
+			s.top, s.pending, s.adopted = top, pending, adopted
+		}
+	}
 	m, err := s.o.Model(v["model"])
 	if err != nil {
+		undo()
 		return host.Spec{}, fmt.Errorf("model %q: %w", v["model"], err)
+	}
+	if len(took) > 0 {
+		// On the loop, in the task of the host's Start: these items go in
+		// its group, and their events come once it is written.
+		if _, err := s.h.Append("settings", ownItems(n, took)...); err != nil {
+			undo()
+			return host.Spec{}, fmt.Errorf("settings: %w", err)
+		}
 	}
 	run := RunContext{Session: n, Hops: v.Hops("run_context"), Workdir: v["workdir"],
 		Programs: shell.Programs{Bash: v["bash"], SSH: v["ssh"], Docker: v["docker"], WSL: v["wsl"]}}
@@ -455,12 +478,14 @@ func (s *Settings) change(c change) error {
 	}
 	s.write.Lock()
 	defer s.write.Unlock()
-	if _, err := s.h.File().Append("settings", c); err != nil {
+	keep := func() { // on the host's loop, before the change's event is told
+		s.mu.Lock()
+		s.keep(c)
+		s.mu.Unlock()
+	}
+	if _, err := s.h.AppendThen("settings", keep, c); err != nil {
 		return fmt.Errorf("settings: %w", err)
 	}
-	s.mu.Lock()
-	s.keep(c)
-	s.mu.Unlock()
 	for _, x := range s.h.Sessions() {
 		if c.Scope == "global" || x.Number() == c.Session || c.Scope == "defaults" && !s.overrides(x.Number(), c.Name) {
 			x.Reconfigure()
@@ -493,7 +518,8 @@ func (s *Settings) target(scope string, n int, name string) (*Setting, error) {
 }
 
 // Start starts a session with its own values: those that differ from the
-// defaults. They are checked first, and its first Spec has them.
+// defaults. They are checked first, and its first Spec has them. They are
+// recorded in the group that records the session, through Spec.
 func (s *Settings) Start(name string, values map[string]string) (*host.Session, error) {
 	base := s.Values(0)
 	own := map[string]string{}
@@ -519,26 +545,68 @@ func (s *Settings) Start(name string, values map[string]string) (*host.Session, 
 	s.mu.Lock()
 	s.pending = nil
 	took := s.adopted
-	if err == nil && took != sess.Number() { // a session started elsewhere at the same time took them
-		delete(s.own, took)
-		s.own[sess.Number()] = own
+	var wrong map[string]string
+	if took != 0 {
+		wrong = s.own[took]
 	}
 	s.mu.Unlock()
 	if err != nil {
+		if took != 0 && s.h.Session(took) == nil { // its group was not written
+			s.mu.Lock()
+			delete(s.own, took)
+			s.mu.Unlock()
+		}
 		return nil, err
 	}
-	if took != sess.Number() {
-		if x := s.h.Session(took); x != nil {
-			x.Reconfigure()
+	if took == sess.Number() {
+		return sess, nil
+	}
+	// Rare: a session started elsewhere at the same time took the values, or
+	// none did (a session number used again after its group was refused).
+	// The record is put right in one group, and memory once it is written.
+	var items []any
+	if took != 0 && s.h.Session(took) != nil {
+		for _, k := range sortedKeys(wrong) {
+			items = append(items, change{Scope: "session", Session: took, Name: k, Reset: true})
 		}
-		sess.Reconfigure()
+	}
+	items = append(items, ownItems(sess.Number(), own)...)
+	fix := func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if took != 0 {
+			delete(s.own, took)
+		}
+		s.own[sess.Number()] = own
 	}
 	s.write.Lock()
 	defer s.write.Unlock()
-	for k, v := range own {
-		if _, err := s.h.File().Append("settings", change{Scope: "session", Session: sess.Number(), Name: k, Value: v}); err != nil {
-			return sess, fmt.Errorf("settings: %w", err)
-		}
+	if len(items) == 0 {
+		fix()
+	} else if _, err := s.h.AppendThen("settings", fix, items...); err != nil { // one group: all of them or none
+		return sess, fmt.Errorf("settings: %w", err)
 	}
+	if x := s.h.Session(took); x != nil {
+		x.Reconfigure()
+	}
+	sess.Reconfigure()
 	return sess, nil
+}
+
+// ownItems are the record's items for session n's own values, by name.
+func ownItems(n int, own map[string]string) []any {
+	items := []any{}
+	for _, k := range sortedKeys(own) {
+		items = append(items, change{Scope: "session", Session: n, Name: k, Value: own[k]})
+	}
+	return items
+}
+
+func sortedKeys(m map[string]string) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	slices.Sort(out)
+	return out
 }

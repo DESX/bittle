@@ -33,7 +33,7 @@ func run(w io.Writer) error {
 		"bittle start 1 \"Writing notes.txt\"\nseq 1 5 > notes.txt\nbittle chat \"It has $(wc -l < notes.txt) lines.\"\nbittle done \"notes.txt holds 1 to 5.\"",
 	)
 	defer model.Close()
-	runner := shell.Runner(shell.Options{Workdir: dir, Folder: ".bittle/1"}) // shell.Local() runs in the home directory
+	runner := shell.Runner(shell.Options{Workdir: dir}) // shell.Local() runs in the home directory
 	h, err := host.Open(host.Options{
 		File:    filepath.Join(dir, "record.trak"),
 		Modules: []host.Module{messaging.Module()},
@@ -45,13 +45,9 @@ func run(w io.Writer) error {
 	defer h.Close()
 	over := make(chan struct{})
 	h.Subscribe(func(e host.Event) {
-		if e.Kind != "messages" {
+		m, ok, err := messaging.Read(h, e)
+		if !ok {
 			return
-		}
-		o, err := h.File().Latest().Object(e.Path)
-		var m messaging.Message
-		if err == nil {
-			err = o.Decode(&m)
 		}
 		if err != nil {
 			fmt.Fprintln(w, "can't read a message:", err)

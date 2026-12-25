@@ -2,10 +2,12 @@ package history
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -23,9 +25,13 @@ type Page struct {
 	Total  uint64 `json:"total"`  // the items of those lists, or with q the matches
 	Offset uint64 `json:"offset"` // of the first row
 	// Version is the next ?after=: the file's version as read, or, when
-	// More, the last row's, so a page that follows skips nothing.
-	Version uint64   `json:"version"`
-	More    bool     `json:"more"`  // rows after these were left out by limit
+	// More, the last row's, so a page that follows skips nothing. A search
+	// with before= and More gives the first row's: the next ?before=.
+	Version uint64 `json:"version"`
+	// More: rows after these were left out by limit; in a search with
+	// before=, older matches. Such a search counts no further: its Total
+	// is its rows.
+	More    bool     `json:"more"`
 	Turns   int      `json:"turns"` // prompts so far
 	Columns []Column `json:"columns"`
 	Rows    []Row    `json:"rows"`
@@ -82,68 +88,90 @@ func Handler(f *trak.File) http.Handler {
 //	turn=T               the page from the first item of turn T on
 //	after=V              the items after version V, as they come; wait=S
 //	                     waits up to S seconds (60 at most) for one
-//	q=TEXT               only items whose text or output holds TEXT, in
-//	                     any case, with offset and limit: it reads them all
+//	q=TEXT               only items whose text holds TEXT, in any case,
+//	                     or for a program its file, how it ended or its
+//	                     output's head or tail; with offset and limit it
+//	                     counts them all, with before=V instead it gives
+//	                     the newest limit matches before version V (0: of
+//	                     all) and reads no further back than it needs
 //	text=KIND            plain text instead, as `history KIND` prints it,
 //	                     with last=N, range=A:B, grep=TEXT and full=1
 //
 // An error is {"error": ...}. Past Options.Waiters requests that wait at
-// once, one that would wait gets 503, with Retry-After.
+// once, one that would wait gets 503, with Retry-After; past
+// Options.Searches searches at once, so does a search.
 func (o Options) Handler() http.Handler {
-	waiters := int64(o.Waiters)
+	waiters, searches := int64(o.Waiters), int64(o.Searches)
 	if waiters <= 0 {
 		waiters = 64
 	}
-	var waiting atomic.Int64
-	gate := func() (release func(), ok bool) {
-		if waiting.Add(1) > waiters {
-			waiting.Add(-1)
-			return nil, false
-		}
-		return func() { waiting.Add(-1) }, true
+	if searches <= 0 {
+		searches = 4
 	}
+	var waiting, searching atomic.Int64
+	places := func(n *atomic.Int64, most int64) func() (func(), bool) {
+		return func() (release func(), ok bool) {
+			if n.Add(1) > most {
+				n.Add(-1)
+				return nil, false
+			}
+			return func() { n.Add(-1) }, true
+		}
+	}
+	gate, search := places(&waiting, waiters), places(&searching, searches)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		if r.Method != http.MethodGet {
-			fail(w, http.StatusMethodNotAllowed, errors.New("GET only"))
-			return
-		}
-		if r.URL.Query().Has("text") {
-			text(w, o.File(), r.URL.Query().Get)
-			return
-		}
-		p, err := serve(r.Context(), o.File(), r.URL.Query().Get, gate)
-		switch {
-		case errors.Is(err, errNoSession):
-			fail(w, http.StatusNotFound, err)
-		case errors.Is(err, errAsk):
-			fail(w, http.StatusBadRequest, err)
-		case errors.Is(err, errBusy):
-			w.Header().Set("Retry-After", "2")
-			fail(w, http.StatusServiceUnavailable, err)
-		case err != nil:
-			fail(w, http.StatusInternalServerError, err)
+		var p *Page
+		var err error
+		switch get := r.URL.Query().Get; {
+		case r.Method != http.MethodGet:
+			err = errMethod
+		case r.URL.Query().Has("text"):
+			err = text(w, o.File(), get)
+		case get("q") != "":
+			release, ok := search()
+			if !ok {
+				err = errSearches
+				break
+			}
+			p, err = serve(r.Context(), o.File(), get, gate)
+			release()
 		default:
+			p, err = serve(r.Context(), o.File(), get, gate)
+		}
+		if p != nil && err == nil {
 			json.NewEncoder(w).Encode(p)
 		}
+		code := http.StatusInternalServerError
+		switch {
+		case err == nil:
+			return
+		case errors.Is(err, errNoSession):
+			code = http.StatusNotFound
+		case errors.Is(err, errAsk):
+			code = http.StatusBadRequest
+		case errors.Is(err, errMethod):
+			code = http.StatusMethodNotAllowed
+		case errors.Is(err, errBusy), errors.Is(err, errSearches):
+			w.Header().Set("Retry-After", "2")
+			code = http.StatusServiceUnavailable
+		}
+		w.WriteHeader(code) // {"error": ...}, as web's
+		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 	})
 }
 
-// fail answers {"error": ...}, as web does.
-func fail(w http.ResponseWriter, code int, err error) {
-	w.WriteHeader(code)
-	json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
-}
-
 var (
-	errAsk  = errors.New("bad request")
-	errBusy = errors.New("too many requests wait for the record; try again")
+	errAsk      = errors.New("bad request")
+	errMethod   = errors.New("GET only")
+	errBusy     = errors.New("too many requests wait for the record; try again")
+	errSearches = errors.New("too many searches at once; try again")
 )
 
 // text answers text=KIND with the command's lines, as they are read. Nothing
 // found is an empty answer.
-func text(w http.ResponseWriter, f *trak.File, get func(string) string) {
+func text(w http.ResponseWriter, f *trak.File, get func(string) string) error {
 	args := []string{get("text")}
 	for _, flag := range []string{"last", "range", "grep"} {
 		if v := get(flag); v != "" {
@@ -155,35 +183,26 @@ func text(w http.ResponseWriter, f *trak.File, get func(string) string) {
 	}
 	q, _, err := parse(args)
 	n, nerr := strconv.Atoi(get("session"))
-	if err == nil && nerr != nil {
-		err = errors.New("session is not a number")
-	}
-	if err != nil {
-		fail(w, http.StatusBadRequest, err)
-		return
+	if err = errors.Join(err, nerr); err != nil {
+		return fmt.Errorf("%w: %v", errAsk, err)
 	}
 	if _, err := open(f, n); err != nil {
-		code := http.StatusInternalServerError
-		if errors.Is(err, errNoSession) {
-			code = http.StatusNotFound
-		}
-		fail(w, code, err)
-		return
+		return err
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
 	b := bufio.NewWriterSize(w, 16<<10)
 	if _, err := write(f, n, q, b); err != nil {
 		fmt.Fprintf(b, "history: %v\n", err)
 	}
-	b.Flush()
+	b.Flush() // a client gone is no error to answer
+	return nil
 }
 
 // ask is a request's numbers.
 type ask struct {
-	session, turn       int
-	offset, after, wait int64
-	limit               uint64
+	session, turn               int
+	offset, after, before, wait int64
+	limit                       uint64
 }
 
 func parseAsk(get func(string) string) (a ask, err error) {
@@ -198,10 +217,14 @@ func parseAsk(get func(string) string) (a ask, err error) {
 		return n
 	}
 	a.session, a.turn = int(num("session", 0)), int(num("turn", 0))
-	a.offset, a.after, a.wait = min(max(num("offset", 0), -1<<53), 1<<53), num("after", -1), min(max(num("wait", 0), 0), 60)
-	a.limit = uint64(min(max(num("limit", 100), 1), 1000))
-	if get("q") != "" && (a.turn != 0 || a.after >= 0) && err == nil {
-		err = fmt.Errorf("%w: q goes with offset and limit only", errAsk)
+	a.offset, a.after, a.before = min(max(num("offset", 0), -1<<53), 1<<53), num("after", -1), num("before", -1)
+	a.wait, a.limit = min(max(num("wait", 0), 0), 60), uint64(min(max(num("limit", 100), 1), 1000))
+	switch {
+	case err != nil:
+	case get("q") != "" && (a.turn != 0 || a.after >= 0):
+		err = fmt.Errorf("%w: q goes with offset and limit, or before, only", errAsk)
+	case a.before >= 0 && (get("q") == "" || get("offset") != ""):
+		err = fmt.Errorf("%w: before goes with q and limit only", errAsk)
 	}
 	return a, err
 }
@@ -215,8 +238,7 @@ func serve(ctx context.Context, f *trak.File, get func(string) string, gate func
 		return nil, err
 	}
 	deadline := time.Now().Add(time.Duration(a.wait) * time.Second)
-	waited := false
-	for {
+	for waited := false; ; {
 		s, err := open(f, a.session)
 		if err != nil {
 			return nil, err
@@ -228,7 +250,7 @@ func serve(ctx context.Context, f *trak.File, get func(string) string, gate func
 		}
 		p := &Page{Version: s.v.Version(), Turns: s.turns(), Columns: columns, Rows: []Row{}}
 		if q := get("q"); q != "" {
-			err = s.search(p, names, strings.ToLower(q), a)
+			err = s.search(ctx, f, p, names, q, a)
 		} else {
 			err = s.page(p, names, a)
 		}
@@ -276,22 +298,12 @@ func chosen(s *session, ask string) ([]string, error) {
 	var names []string
 	for _, name := range strings.Split(ask, ",") {
 		if name == "agent" {
-			name = "replies"
-			if s.lists["messages"] != nil {
-				name = "messages"
-			}
+			name = views("agent", s)[0]
 		}
-		if _, known := map[string]bool{"inbox": true, "messages": true, "replies": true, "programs": true}[name]; !known {
+		switch {
+		case !slices.Contains([]string{"inbox", "messages", "replies", "programs"}, name):
 			return nil, fmt.Errorf("%w: unknown list %q", errAsk, name)
-		}
-		if s.lists[name] == nil {
-			continue // messaging's, in a host without it
-		}
-		dup := false
-		for _, n := range names {
-			dup = dup || n == name
-		}
-		if !dup {
+		case s.lists[name] != nil && !slices.Contains(names, name): // messages is missing without messaging
 			names = append(names, name)
 		}
 	}
@@ -300,12 +312,11 @@ func chosen(s *session, ask string) ([]string, error) {
 
 // page answers without q: the rows to start at come from the index, so any
 // page costs about the same.
-func (s *session) page(p *Page, names []string, a ask) error {
+func (s *session) page(p *Page, names []string, a ask) (err error) {
 	rows := make([]uint64, len(names))
 	for _, name := range names {
 		p.Total += s.lists[name].Len()
 	}
-	var err error
 	for i, name := range names {
 		switch {
 		case err != nil:
@@ -324,20 +335,17 @@ func (s *session) page(p *Page, names []string, a ask) error {
 	if err != nil {
 		return err
 	}
-	t := &turner{s: s}
 	var cs []*cursor
 	for i, name := range names {
 		p.Offset += rows[i]
 		// One row more than the page, to learn whether there is more.
-		cs = append(cs, &cursor{s: s, t: t, list: name, row: rows[i], hi: min(s.lists[name].Len(), rows[i]+a.limit+1)})
+		cs = append(cs, &cursor{s: s, list: name, row: rows[i], hi: min(s.lists[name].Len(), rows[i]+a.limit+1)})
 	}
-	err = merge(cs, func(it item) (bool, error) {
-		if uint64(len(p.Rows)) == a.limit {
-			p.More = true
-			return false, nil
+	err = s.merge(cs, func(it item) (bool, error) {
+		if p.More = uint64(len(p.Rows)) == a.limit; !p.More {
+			p.Rows = append(p.Rows, row(it))
 		}
-		p.Rows = append(p.Rows, row(it))
-		return true, nil
+		return !p.More, nil
 	})
 	if p.More {
 		p.Version = p.Rows[len(p.Rows)-1].Cells.Version
@@ -345,57 +353,229 @@ func (s *session) page(p *Page, names []string, a ask) error {
 	return err
 }
 
-// search answers with q: it reads every item of the lists and counts the
-// matches. An offset below 0, -K, is the page from K matches before the
-// end: a ring of K rows when K is at most the limit, else a first read
-// that counts them.
-func (s *session) search(p *Page, names []string, q string, a ask) error {
-	match := func(fn func(Row)) error {
-		t := &turner{s: s}
-		var cs []*cursor
-		for _, name := range names {
-			cs = append(cs, &cursor{s: s, t: t, list: name, hi: s.lists[name].Len()})
-		}
-		return merge(cs, func(it item) (bool, error) {
-			if r := row(it); strings.Contains(strings.ToLower(r.Cells.Text), q) || strings.Contains(strings.ToLower(r.Cells.Output), q) {
-				fn(r)
-			}
-			return true, nil
-		})
+// match is an item that a search found: its list, row and version.
+type match struct {
+	list         string
+	row, version uint64
+}
+
+// search answers with q. Matches are found by searchFile, or where q has
+// too little ASCII for trak's Search to look for, by scan. The newest n
+// are wanted with before=, limit and one more, to know whether there are
+// more, and with offset=-K up to limit, K, of a count of all.
+func (s *session) search(ctx context.Context, f *trak.File, p *Page, names []string, q string, a ask) error {
+	var n uint64 // the newest n are wanted; 0: all
+	switch {
+	case a.before >= 0:
+		n = a.limit + 1
+	case a.offset < 0 && uint64(-a.offset) <= a.limit:
+		n = uint64(-a.offset)
 	}
-	if k := uint64(-a.offset); a.offset < 0 && k <= a.limit {
-		ring := make([]Row, 0, k)
-		err := match(func(r Row) {
-			if uint64(len(ring)) < k {
-				ring = append(ring, r)
-			} else {
-				ring[p.Total%k] = r
-			}
-			p.Total++
-		})
-		if at := int(p.Total % k); uint64(len(ring)) == k {
-			p.Rows = append(ring[at:], ring[:at]...)
-		} else {
-			p.Rows = ring
+	before := uint64(math.MaxUint64)
+	if a.before > 0 {
+		before = uint64(a.before)
+	}
+	var all []match
+	var total uint64
+	var err error
+	switch run, lower := ascii(q), strings.ToLower(q); {
+	case run == q || len(run) >= minRun:
+		if run == q {
+			lower = ""
 		}
-		p.Offset = p.Total - uint64(len(p.Rows))
+		var dense bool
+		all, total, dense, err = s.searchFile(ctx, f, names, run, lower, n, before, a.before >= 0)
+		if dense && err == nil { // counting is cheaper by a scan
+			var every []match
+			every, err = s.scan(ctx, names, strings.ToLower(q), before)
+			total = uint64(len(every))
+		}
+	default:
+		all, err = s.scan(ctx, names, lower, before)
+		total = uint64(len(all))
+	}
+	if err != nil {
 		return err
 	}
-	if a.offset < 0 {
-		var total int64
-		if err := match(func(Row) { total++ }); err != nil {
-			return err
+	slices.SortFunc(all, func(x, y match) int { return cmp.Compare(x.version, y.version) })
+	found := uint64(len(all))
+	switch {
+	case a.before >= 0: // the newest limit, and whether there are more
+		p.More = found > a.limit
+		all = all[found-min(found, a.limit):]
+		p.Total = uint64(len(all))
+	case n > 0: // the newest K of total, which are the offset=-K page
+		all = all[found-min(found, n):]
+		p.Total, p.Offset = total, total-uint64(len(all))
+	default:
+		p.Total = found
+		if a.offset < 0 {
+			a.offset = max(int64(p.Total)+a.offset, 0)
 		}
-		a.offset = max(total+a.offset, 0)
+		p.Offset = min(uint64(a.offset), p.Total)
+		p.More = p.Offset+a.limit < p.Total
+		all = all[p.Offset:min(p.Offset+a.limit, p.Total)]
 	}
-	err := match(func(r Row) {
-		if p.Total++; p.Total > uint64(a.offset) && uint64(len(p.Rows)) < a.limit {
-			p.Rows = append(p.Rows, r)
-		}
+	var cs []*cursor
+	for _, m := range all {
+		cs = append(cs, &cursor{s: s, list: m.list, row: m.row, hi: m.row + 1})
+	}
+	err = s.merge(cs, func(it item) (bool, error) {
+		p.Rows = append(p.Rows, row(it))
+		return true, nil
 	})
-	p.Offset = min(uint64(a.offset), p.Total)
-	p.More = p.Offset+uint64(len(p.Rows)) < p.Total
+	if a.before >= 0 && p.More {
+		p.Version = p.Rows[0].Cells.Version
+	}
 	return err
+}
+
+// minRun is the least ASCII that trak's Search is asked for, for a q with
+// other letters: fewer would be found in nearly every append, and a scan
+// costs less.
+const minRun = 3
+
+// stretch is about the appends between two of trak's index lines, of
+// which trak's Search parses those that hold the text.
+const stretch = 4000
+
+// ascii is the longest run of ASCII in q.
+func ascii(q string) string {
+	var best string
+	for start, i := 0, 0; i <= len(q); i++ {
+		if i == len(q) || q[i] >= 0x80 {
+			if i-start > len(best) {
+				best = q[start:i]
+			}
+			start = i + 1
+		}
+	}
+	return best
+}
+
+// holds tells whether an item's text, or a program's file, how it ended or
+// its output's head or tail, holds lower, in any case: the fields where
+// trak's hits are taken.
+func holds(it item, lower string) bool {
+	has := func(x string) bool { return strings.Contains(strings.ToLower(x), lower) }
+	return has(it.Text) || has(it.File) || it.End != nil && (has(it.End.How) || has(it.End.Head) || has(it.End.Tail))
+}
+
+// searchFile finds the matches of text from trak's Search of the session's
+// appends, newest first, which reads the file in large pieces and parses
+// only those that hold it, with a to z folded. If lower is not empty, text
+// is a part of the query, and each item found is read to check that it
+// holds lower, in any case.
+//
+// A hit is in an item's own append, so its version is the item's, or in a
+// program's file or end, appended later; then the program's version is
+// read, unless its row is at or past before's, which is found once. Matches
+// newer than the hit being read are all known, so once the newest n are,
+// it stops, or unless stop goes on only to count the matches, total,
+// reading no more versions. Where the newest n lay closer together than
+// the appends between two of trak's index lines, nearly every stretch of
+// the file holds the text and Search would parse it all, other sessions'
+// appends too: it stops then, dense, and the caller counts by a scan of
+// the session's own lists, which costs less.
+func (s *session) searchFile(ctx context.Context, f *trak.File, names []string, text, lower string, n, before uint64, stop bool) (all []match, total uint64, dense bool, err error) {
+	seen := map[string]bool{}
+	cut := map[string]uint64{} // a list's first row at version before or later
+	past := func(list string, row uint64) (bool, error) {
+		if before == math.MaxUint64 {
+			return false, nil
+		}
+		r, ok := cut[list]
+		if !ok {
+			var err error
+			if r, err = s.after(s.lists[list], before-1); err != nil {
+				return false, err
+			}
+			cut[list] = r
+		}
+		return row >= r, nil
+	}
+	settled := func(v uint64) bool { // n matches above v are known
+		k := uint64(0)
+		for _, m := range all {
+			if m.version > v {
+				k++
+			}
+		}
+		return k >= n
+	}
+	counting := false
+	query := trak.Query{Text: text, Fold: true, Under: s.at, Before: s.v.Version() + 1}
+	if !slices.Contains(names, "programs") { // every hit is an item's own
+		query.Before = min(query.Before, before)
+	}
+	serr := f.Search(ctx, query, func(h trak.Hit) bool {
+		list, rest, _ := strings.Cut(strings.TrimPrefix(h.Leaf, s.at+"."), ".")
+		number, field, _ := strings.Cut(rest, ".")
+		row, perr := strconv.ParseUint(number, 10, 64)
+		at := s.at + "." + list + "." + number
+		own := h.Path == at && (field == "" || field == "text")
+		output := list == "programs" && (strings.HasPrefix(field, "output.") ||
+			strings.HasPrefix(field, "end.") && slices.Contains([]string{"how", "head", "tail"}, field[strings.LastIndex(field, ".")+1:]))
+		if perr != nil || !(own || output) || !slices.Contains(names, list) || seen[at] {
+			return true
+		}
+		seen[at] = true
+		if lower != "" {
+			ok := false
+			if err = s.read(list, row, row+1, func(it item) error { ok = holds(it, lower); return nil }); err != nil || !ok {
+				return err == nil
+			}
+		}
+		if total++; counting {
+			return true
+		}
+		m := match{list, row, h.Version}
+		if !own {
+			var gone bool
+			if gone, err = past(list, row); err != nil || gone {
+				return err == nil
+			}
+			if m.version, err = version(s.lists[list], row); err != nil {
+				return false
+			}
+		}
+		if m.version < before {
+			all = append(all, m)
+		}
+		if n > 0 && uint64(len(all)) >= n && settled(h.Version) {
+			counting = true
+			dense = !stop && (s.v.Version()-h.Version)/n < stretch
+			return !stop && !dense
+		}
+		return true
+	})
+	return all, total, dense, errors.Join(err, serr)
+}
+
+// scan finds the matches by reading every item of the lists, for a q that
+// trak's Search can't look for.
+func (s *session) scan(ctx context.Context, names []string, lower string, before uint64) ([]match, error) {
+	var all []match
+	for _, name := range names {
+		c := &cursor{s: s, list: name, hi: s.lists[name].Len()}
+		for row := uint64(0); ; row++ {
+			if row%256 == 0 && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			it, err := c.peek()
+			if err != nil {
+				return nil, err
+			}
+			if it == nil {
+				break
+			}
+			if it.Version < before && holds(*it, lower) {
+				all = append(all, match{name, row, it.Version})
+			}
+			c.buf = c.buf[1:]
+		}
+	}
+	return all, nil
 }
 
 // row is an item as the handler shows it.

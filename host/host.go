@@ -18,7 +18,7 @@ type Model interface {
 // Request is one question to the model.
 type Request struct {
 	Kind      string    // "operational", "watchdog", "compaction"
-	System    string    // the host's system prompt, then each module's Prompt
+	System    string    // the host's system prompt, then each module's Prompt and PromptFor
 	Messages  []Message // the conversation, then the new prompt
 	MaxTokens int       // a cap on the reply for weaker models; 0: none
 }
@@ -66,6 +66,30 @@ type Commands func(program int, args []string, stdin io.Reader, out io.Writer) (
 // Module is an opt-in part: what it adds to the prompt, the record and the
 // commands, and what it wants to hear.
 //
+// Root, Session and Types are trak schema text, each field on a line of its
+// own and each ending in a newline. Session adds fields to each session,
+// Root to the root object, and Types the object types they use. A field is
+// "  NAME: TYPE,", and TYPE is str, text, num, bool, enum(A, B), list(TYPE),
+// opt(TYPE) or an object's name, "= VALUE" giving a default. A module that keeps a
+// list of cards in each session has
+//
+//	Session: "  cards: list(card),\n",
+//	Types:   "object card {\n  title: str,\n  text: text,\n}\n",
+//
+// and appends to it with Session.Append("cards", ...). Open names the module
+// and quotes the line of a mistake. A field, once in a file, stays in its
+// schema: a record made with a module can't be opened without it.
+//
+// Commands and Words are new words of the prefix command. Open refuses a
+// module that has one of the host's (done, ok, kill, watchdog, post), and
+// two modules with the same word.
+//
+// Prompt is added to the system prompt as it is. PromptFor, if set, is asked
+// before each request to the model, and what it gives goes after Prompt: a
+// saved setting, say, that the model should know of. It runs on the loop,
+// so it must be quick, and it must not call Session.Append. In both, {P}
+// stands for the prefix.
+//
 // Check, Started and Events run on the host's loop, so they must be quick and
 // must never wait: not for I/O that can hang, and not for the loop itself.
 // Host.Start, Host.Close and Session.Done return an error there instead of
@@ -76,15 +100,22 @@ type Commands func(program int, args []string, stdin io.Reader, out io.Writer) (
 // and Events run after their group is written. Commands run on the goroutine
 // of the program's call, and may block.
 type Module struct {
-	Name     string
-	Prompt   string                                          // added to the system prompt
-	Root     string                                          // trak fields it adds to the root object
-	Session  string                                          // trak fields it adds to each session
-	Types    string                                          // trak object types its fields use
-	Check    func(s *Session, reply string) (problem string) // operational replies only; "" lets it run
-	Started  func(s *Session, n int, kind, program string)   // a program was given to the runner
-	Commands map[string]func(c Call) (code int)              // new words only
-	Events   func(e Event)                                   // after each event is recorded
+	Name   string
+	Prompt string // added to the system prompt
+	// PromptFor is asked before each request, on the loop, and its text goes
+	// after Prompt; "" adds nothing. Quick, and no Session.Append.
+	PromptFor func(s *Session) string
+	Root      string                                          // trak fields it adds to the root object
+	Session   string                                          // trak fields it adds to each session
+	Types     string                                          // trak object types its fields use
+	Check     func(s *Session, reply string) (problem string) // operational replies only; "" lets it run
+	Started   func(s *Session, n int, kind, program string)   // a program was given to the runner
+	Commands  map[string]func(c Call) (code int)              // new words only, but for TakesDone
+	Events    func(e Event)                                   // after each event is recorded
+	// TakesDone lets Commands answer the host's done in its place, as
+	// messaging does to tell its own kinds of end apart. The command must end
+	// the program with Session.Done. Only one module may take it.
+	TakesDone bool
 	// Words are commands that do nothing when bash runs them, such as the
 	// start call that messaging reads from the reply itself.
 	Words []string
@@ -104,11 +135,12 @@ type Call struct {
 // from 1, and the record's paths from 0: Program n is the item programs.(n-1),
 // and Prompt n is prompts.(n-1), whose replies have prompt n-1.
 type Event struct {
-	Session int
+	Session int // 0 for an item of a root list, which belongs to no session
 	// Kind is a record list ("prompts", "replies", "programs", "programs.N.end",
 	// ...), or one of: "part" of a reply, "output" of a program, "state", "done"
 	// (STOP was asked: the program may still run), "note" (for the person, not
-	// the model), and for a subscriber only "lost".
+	// the model), and for a subscriber only "lost". An item that Host.Append
+	// recorded in a module's root list is "root." and the list's name.
 	Kind    string
 	Path    string // the record item, if there is one
 	Text    string // a reply's part, a program's output, done's text, the new state, the note

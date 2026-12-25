@@ -9,8 +9,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -31,18 +33,25 @@ type rig struct {
 // open starts a host on dir's record with the fake's script, and web over it.
 func open(t *testing.T, dir string, steps ...string) *rig {
 	t.Helper()
+	return openIn(t, dir, "", Options{}, steps...)
+}
+
+// openIn is open with the runner's folder below dir, and web's options.
+func openIn(t *testing.T, dir, folder string, o Options, steps ...string) *rig {
+	t.Helper()
 	fake := backend.Replies(steps...)
 	h, err := host.Open(host.Options{
 		File:    filepath.Join(dir, "record.trak"),
 		Modules: []host.Module{Module()},
 		Spec: func(*host.Session) (host.Spec, error) {
-			return host.Spec{Model: fake, Runner: shell.Runner(shell.Options{Workdir: dir})}, nil
+			return host.Spec{Model: fake, Runner: shell.Runner(shell.Options{Workdir: dir, Folder: folder})}, nil
 		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := New(h, Options{Beat: 100 * time.Millisecond})
+	o.Beat = 100 * time.Millisecond
+	w := New(h, o)
 	r := &rig{t, dir, h, w, httptest.NewServer(w), fake}
 	t.Cleanup(r.close)
 	return r
@@ -471,6 +480,86 @@ f=$(find . -path '*out/3.txt'); echo more >> "$f"; bittle done`)
 	}
 }
 
+// The output file is the one the runner made: not a hard link to another
+// of this user's files, nor a file moved over it after web saw it. And a
+// remote session's file is never opened here; its running output still
+// streams from the host.
+func TestOutputFileIsTheOneItStartedWith(t *testing.T) {
+	r := open(t, t.TempDir(),
+		"echo one; bittle done",
+		`f=$(find . -path '*out/1.txt'); echo MINE > mine.txt; rm "$f"; ln mine.txt "$f"; bittle done`,
+		"echo three; bittle done",
+		`f=$(find . -path '*out/3.txt'); echo OTHER > o.txt; mv o.txt "$f"; bittle done`,
+		"echo five; bittle done",
+		"for i in 1 2 3 4 5; do echo l$i; sleep 0.2; done; bittle done")
+	ch, stop := r.stream("")
+	defer stop()
+	r.post("/sessions", `{"name":"o","text":"go"}`)
+	for i := 1; i <= 4; i++ {
+		next(t, ch, "idle", state("idle"))
+		r.post("/sessions/1/send", fmt.Sprintf(`{"text":"%d"}`, i))
+		next(t, ch, fmt.Sprint("program ", i+1), func(e event) bool { return e.Data["kind"] == fmt.Sprintf("programs.%d.end", i) })
+	}
+	next(t, ch, "idle", state("idle"))
+	for _, c := range []struct {
+		p    int
+		code int
+		body string
+	}{{1, 404, "another name"}, {3, 404, "not the file the program started with"}, {5, 200, "five\n"}} {
+		code, body, _ := r.do("GET", fmt.Sprintf("/sessions/1/programs/%d/output", c.p), "", false)
+		if code != c.code || !strings.Contains(body, c.body) || strings.Contains(body, "MINE") || strings.Contains(body, "OTHER") {
+			t.Errorf("program %d: %d %q", c.p, code, body)
+		}
+	}
+
+	rw := New(r.h, Options{Remote: func(*host.Session) bool { return true }})
+	defer rw.Close()
+	remote := httptest.NewServer(rw)
+	defer remote.Close()
+	res, err := http.Get(remote.URL + "/sessions/1/programs/5/output")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != 404 || !strings.Contains(string(b), "far end") {
+		t.Errorf("remote, ended: %d %q", res.StatusCode, b)
+	}
+	r.post("/sessions/1/send", `{"text":"live"}`)
+	next(t, ch, "program 6", func(e event) bool { return e.Data["kind"] == "programs.5.output" })
+	res, err = http.Get(remote.URL + "/sessions/1/programs/6/output")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ = io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.Header.Get("X-Bittle-Running") != "1" || !strings.HasSuffix(string(b), "l5\n") {
+		t.Errorf("remote, running: %v %q", res.Header, b)
+	}
+}
+
+// Renames at once leave web showing what the record says last.
+func TestWritesAtOnce(t *testing.T) {
+	r := open(t, t.TempDir())
+	r.post("/sessions", `{"name":"a"}`)
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r.post("/sessions/1/rename", fmt.Sprintf(`{"name":"n%d"}`, i))
+			r.post("/sessions/1/move", fmt.Sprintf(`{"folder":"f%d"}`, i))
+		}()
+	}
+	wg.Wait()
+	got := r.session(1)
+	fresh := New(r.h, Options{}) // reads the record anew
+	defer fresh.Close()
+	if want := fresh.status(r.h.Session(1)); got.Name != want.Name || got.Folder != want.Folder {
+		t.Errorf("web shows %q in %q, the record says %q in %q", got.Name, got.Folder, want.Name, want.Folder)
+	}
+}
+
 // A session's program is its job, not the watchdog program that looks at
 // it, and web finds it again after the host cut it off.
 func TestRunningIsTheJob(t *testing.T) {
@@ -499,4 +588,121 @@ func TestRunningIsTheJob(t *testing.T) {
 		t.Errorf("after the host cut web off: %+v", s)
 	}
 	r.wait("the end", func() bool { return r.session(1).Program == 0 })
+}
+
+// get answers a GET to srv, at most 2 s.
+func get(t *testing.T, srv *httptest.Server, path string) (int, string) {
+	t.Helper()
+	res, err := (&http.Client{Timeout: 2 * time.Second}).Get(srv.URL + path)
+	if err != nil {
+		t.Fatalf("GET %s: %v", path, err)
+	}
+	defer res.Body.Close()
+	b, _ := io.ReadAll(res.Body)
+	return res.StatusCode, string(b)
+}
+
+// A folder on the way to the output file that the program swapped for a
+// link is refused, by this web and by one that knew nothing of the file
+// before (a restart): the path is gone through one name at a time below
+// the working folder.
+func TestOutputThroughALinkedFolder(t *testing.T) {
+	for _, c := range []struct{ folder, swap, file string }{
+		{"", ".bittle/s1/out", "1.txt"}, // no Folder: the runner's default, the session's own
+		{".bittle/s1", ".bittle/s1/out", "1.txt"},
+		{".bittle/s1", ".bittle/s1", "out/1.txt"},
+		{".bittle/s1", ".bittle", "s1/out/1.txt"},
+	} {
+		t.Run(c.swap, func(t *testing.T) {
+			r := openIn(t, t.TempDir(), c.folder, Options{},
+				"echo one; bittle done",
+				fmt.Sprintf(`d=%s; mkdir evil; cp -R "$d/." evil/; echo SECRET > evil/%s; mv "$d" "$d.real"; ln -s "$PWD/evil" "$d"`, c.swap, c.file))
+			ch, stop := r.stream("")
+			defer stop()
+			r.post("/sessions", `{"name":"o","text":"go"}`)
+			next(t, ch, "idle", state("idle"))
+			r.post("/sessions/1/send", `{"text":"swap"}`)
+			next(t, ch, "the swap", func(e event) bool { return e.Data["kind"] == "programs.1.end" })
+			fresh := New(r.h, Options{})
+			defer fresh.Close()
+			srv := httptest.NewServer(fresh)
+			defer srv.Close()
+			for i, s := range []*httptest.Server{r.srv, srv} {
+				if code, body := get(t, s, "/sessions/1/programs/1/output"); code != 404 || strings.Contains(body, "SECRET") {
+					t.Errorf("web %d: %d %q", i+1, code, body)
+				}
+			}
+			if code, body := get(t, srv, "/sessions/1/programs/2/output"); code != 404 {
+				t.Errorf("program 2, whose own folder is now a link: %d %q", code, body)
+			}
+		})
+	}
+}
+
+func TestBelow(t *testing.T) {
+	for _, c := range []struct{ file, root, rest string }{
+		{"/w/out/1.txt", "/w", "out/1.txt"},
+		{"/w/.bittle/s1/out/1.txt", "/w", ".bittle/s1/out/1.txt"},
+		{"/a/.bittle/w/.bittle/s1/out/2.txt", "/a/.bittle/w", ".bittle/s1/out/2.txt"},
+		{"/w//.bittle/./s1/out/1.txt", "/w", ".bittle/s1/out/1.txt"},
+		{"/out/1.txt", "/", "out/1.txt"},
+		{"/1.txt", "/", "1.txt"},
+		{"w/out/1.txt", "", ""},
+		{"/w/../out/1.txt", "", ""},
+	} {
+		root, rest, err := below(c.file)
+		if root != c.root || strings.Join(rest, "/") != c.rest || (err != nil) != (c.root == "") {
+			t.Errorf("below(%q) = %q %q %v", c.file, root, rest, err)
+		}
+	}
+}
+
+// Options.Open runs off the event path: one that never answers holds no
+// stream, and it is asked at most twice for a program, whatever it says.
+func TestASlowOpenHoldsNoStream(t *testing.T) {
+	release := make(chan struct{})
+	var mu sync.Mutex
+	calls := 0
+	r := openIn(t, t.TempDir(), "", Options{Open: func(*host.Session, string) (*os.File, error) {
+		mu.Lock()
+		calls++
+		mu.Unlock()
+		<-release
+		return nil, os.ErrPermission
+	}}, "for i in 1 2 3 4 5 6; do echo $i; sleep 0.05; done; bittle done")
+	defer close(release)
+	ch, stop := r.stream("")
+	defer stop()
+	r.post("/sessions", `{"name":"o","text":"go"}`)
+	next(t, ch, "the end, with Open held", func(e event) bool { return e.Data["kind"] == "programs.0.end" })
+	next(t, ch, "idle", state("idle"))
+	release <- struct{}{} // the first; the second, if any, then the rest
+	time.Sleep(100 * time.Millisecond)
+	mu.Lock()
+	n := calls
+	mu.Unlock()
+	if n < 1 || n > 2 {
+		t.Errorf("Open was called %d times for one program", n)
+	}
+}
+
+// An offset past every page is an empty page, not a panic.
+func TestHugeOffset(t *testing.T) {
+	r := open(t, t.TempDir(), "echo hi; bittle done")
+	ch, stop := r.stream("")
+	defer stop()
+	r.post("/sessions", `{"name":"a","text":"go"}`)
+	next(t, ch, "the end", func(e event) bool { return e.Data["kind"] == "programs.0.end" })
+	next(t, ch, "idle", state("idle"))
+	for _, q := range []string{"offset=9223372036854775807", "offset=9223372036854775807&limit=4194304"} {
+		if code, body, hd := r.do("GET", "/sessions/1/programs/1/output?"+q, "", false); code != 200 || body != "" || hd.Get("X-Bittle-Offset") != "3" {
+			t.Errorf("output?%s: %d %q %v", q, code, body, hd)
+		}
+	}
+	for _, q := range []string{"offset=9223372036854775807", "offset=9223372036854775807&limit=500", "offset=-9223372036854775808", "offset=1&limit=9223372036854775807"} {
+		p := r.page(q)
+		if p.Total != 1 || len(p.Rows) != map[bool]int{true: 1}[strings.HasPrefix(q, "offset=-")] {
+			t.Errorf("%s: %+v", q, p)
+		}
+	}
 }

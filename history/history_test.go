@@ -95,6 +95,11 @@ func TestKinds(t *testing.T) {
 4 2026-12-24T08:00:02Z user Second MESSAGE
 4 2026-12-24T08:00:02Z post program 1: background done
 `},
+		// A refused reply shows in all, though messaging is on.
+		{[]string{"all", "--range", "4:4"}, `4 2026-12-24T08:00:02Z user Second MESSAGE
+4 2026-12-24T08:00:02Z post program 1: background done
+4 2026-12-24T08:00:03Z refused echo no start
+`},
 		{[]string{"all", "--last", "1"}, `6 2026-12-24T08:00:04Z script #4 seq 5000
 6 2026-12-24T08:00:04Z output #4 exit code 0, 5000 bytes, all in /tmp/bittle/sessions.0/4.out:⏎line 00000⏎line 00001⏎`},
 		{[]string{"user", "--grep", "second"}, `1 2026-12-24T08:00:00Z user hello⏎second line
@@ -135,7 +140,8 @@ func TestOutputs(t *testing.T) {
 }
 
 // Without messaging, the agent's messages are its replies; in all, only
-// those that did not run show, since the others are scripts.
+// those that did not run show, since the others are scripts, and a refused
+// one is refused, as with messaging.
 func TestNoMessaging(t *testing.T) {
 	f := small(t, false)
 	got, _ := history(t, f, "agent")
@@ -143,7 +149,7 @@ func TestNoMessaging(t *testing.T) {
 		t.Errorf("%s", got)
 	}
 	got, _ = history(t, f, "all")
-	if strings.Count(got, " agent ") != 1 || !strings.Contains(got, " agent echo no start") {
+	if strings.Count(got, " agent ") != 0 || !strings.Contains(got, "\n4 2026-12-24T08:00:02Z refused echo no start\n") {
 		t.Errorf("%s", got)
 	}
 }

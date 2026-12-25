@@ -13,10 +13,14 @@ The toolkit has four layers:
 
 You need Linux, bash and Go 1.22 or newer.
 
-    git clone https://github.com/DESX/bittle
+    git clone -b kernel https://github.com/DESX/bittle
     cd bittle
     go build ./cmd/bittle
     ./bittle -h
+
+The toolkit described here is on the branch `kernel`; `main` still holds an older program.
+
+There are three ways in: `bittle serve` for a page in the browser, `bittle term` for a terminal, and [your own agent](#build-your-own-agent) in Go.
 
 ## Quick start: `bittle serve`
 
@@ -36,7 +40,7 @@ It listens on `127.0.0.1:7717` (`-addr`; port 0 picks a free one), keeps everyth
 
 The page also has approval mode (a setting, `approve`), the session's own settings, the defaults and the global settings, and the tunnels the agent asked for. `./bittle serve -h` lists the flags.
 
-From a terminal, against the same server (`-data` if you gave it to serve):
+From a terminal, against the same server (if you gave serve `-data FILE`, give it here too, before the command: `./bittle -data FILE list`):
 
     ./bittle list
     ./bittle start NAME "the first message"
@@ -54,6 +58,142 @@ From a terminal, against the same server (`-data` if you gave it to serve):
     ./bittle term -url https://HOST/v1 -model NAME -key-env API_KEY
 
 `-reasoning none` keeps a model that thinks first from thinking for minutes. A key comes from a variable (`-key-env`) or a file (`-key-file`), never from the command line. Each line you type goes to the current session as a message; you see the reply as it streams, the program's output, the agent's messages and the session's state. `:new NAME`, `:ls`, `:go N`, `:stop` and `:quit` are the commands; `./bittle term -h` lists them and the flags. Ctrl-C leaves, and so does the end of the input once every session is idle, so `echo TASK | ./bittle term ...` works in a pipe. Everything is kept in `.bittle/term.trak` (`-file`), and the next start goes on from there.
+
+## Build your own agent
+
+An agent is a Go program that opens a host with a model, a runner and the modules it wants. This one answers a question about the files in a folder. It needs no model to try: without `-url`, a scripted one answers. You don't need the clone from above. In an empty folder:
+
+    go mod init example.com/ask
+    go get github.com/desx/bittle@kernel
+
+Save this as `main.go` (it is [`examples/ask`](examples/ask/main.go)):
+
+```go
+// Command ask answers one question about the files in a folder.
+package main
+
+import (
+	"flag"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+
+	"github.com/desx/bittle/backend"
+	"github.com/desx/bittle/host"
+	"github.com/desx/bittle/messaging"
+	"github.com/desx/bittle/shell"
+)
+
+func main() {
+	folder := flag.String("folder", ".", "the folder to ask about")
+	url := flag.String("url", "", "a chat-completions endpoint, up to its version; without it a scripted model answers")
+	name := flag.String("model", "", "the model's name")
+	keyEnv := flag.String("key-env", "", "the environment variable that holds the key, if the endpoint needs one")
+	effort := flag.String("reasoning", "", `sent as reasoning_effort, such as "none"; empty: not sent`)
+	flag.Parse()
+	if flag.NArg() != 1 {
+		log.Fatal(`give one question in quotes, after the flags: ask -folder DIR "How many files are here?"`)
+	}
+	dir, err := filepath.Abs(*folder)
+	check(err)
+	check(os.MkdirAll(filepath.Join(dir, ".bittle"), 0o700))
+	h, err := host.Open(host.Options{
+		File: filepath.Join(dir, ".bittle", "ask.trak"), // every session is kept here
+		Modules: []host.Module{messaging.Module(), {Name: "ask",
+			Prompt: "You answer questions about the files in the current folder. Never change a file. Name the file each fact comes from."}},
+		Spec: func(*host.Session) (host.Spec, error) { // what this session runs with
+			spec := host.Spec{Runner: shell.Runner(shell.Options{Workdir: dir})}
+			if *url == "" {
+				spec.Model = backend.Replies("bittle start 1 \"Looking\"\nbittle done \"There are $(ls | wc -l) files.\"")
+				return spec, nil
+			}
+			o := backend.HTTPOptions{URL: *url, Model: *name, KeyEnv: *keyEnv}
+			if *effort != "" {
+				o.Body = map[string]any{"reasoning_effort": *effort}
+			}
+			model, err := backend.NewHTTP(o)
+			spec.Model = model
+			return spec, err
+		},
+	})
+	check(err)
+	defer h.Close()
+	for _, old := range h.Sessions() {
+		old.Stop() // a question that was interrupted would go on
+	}
+	s, err := h.Start("ask")
+	check(err)
+	over := make(chan bool)
+	h.Subscribe(func(e host.Event) {
+		switch {
+		case e.Session != s.Number():
+		case e.Kind == "messages": // the agent's words for the person
+			var m messaging.Message
+			o, err := h.File().Latest().Object(e.Path)
+			check(err)
+			check(o.Decode(&m))
+			fmt.Printf("%s: %s\n", m.Kind, m.Text)
+		case e.Kind == "note": // the host's, such as a model that can't be reached
+			fmt.Println("note:", e.Text)
+		case e.Kind == "state" && (e.Text == "idle" || e.Text == "broken"):
+			close(over)
+		}
+	})
+	s.Send("user", flag.Arg(0))
+	<-over
+}
+
+func check(err error) {
+	if err != nil {
+		log.Fatal(err)
+	}
+}
+```
+
+Then fetch what it imports, and run it:
+
+    go mod tidy
+    go run . "How many files are here?"
+
+It prints
+
+    start: Looking
+    done: There are 3 files.
+
+With a real model, here one on a local server, and then one behind a key:
+
+    go run . -url http://127.0.0.1:11434/v1 -model NAME -reasoning none "Which Go version does go.mod ask for?"
+    go run . -url https://HOST/v1 -model NAME -key-env API_KEY "Which Go version does go.mod ask for?"
+
+What to know before you change it:
+
+* **`Spec`** says what each session runs with. The model is anything with the `Chat` method of `host.Model`; `backend` has the one for chat-completions endpoints and the scripted one.
+* **A module** can be as small as a name and a `Prompt`, as `ask` is here. It can also add commands that programs call, and lists to the record.
+* **The runner keeps its files** in `.bittle/sN` in the folder, N the session's number. If you set `Folder` yourself, give each session its own: a runner ends what an earlier one left there, and a folder that a live session holds is refused.
+* **Programs run as you.** "Never change a file" is a request to the model, not a protection; see [who can reach it](#who-can-reach-it).
+* **The record** is `.bittle/ask.trak` in the folder. One process at a time can have it open.
+
+Where to start:
+
+| You want | Start from |
+|---|---|
+| a program without a page | [`examples/messaging`](examples/messaging/main.go), or `ask` above |
+| a page with a chat | [`examples/chat`](examples/chat/main.go) |
+| settings that are saved | [`examples/settings`](examples/settings/main.go) |
+| a job that survives a restart | [`examples/restart`](examples/restart/main.go) |
+
+`go doc github.com/desx/bittle/host` is the reference; add a name, such as `go doc github.com/desx/bittle/host.Module`, for one type.
+
+### Restarts
+
+A restart ends running programs; the model is told, and asked what to do next. Reopen the same file with `host.Open` and the session goes on. Let a long job keep its place in a file, so running it again continues.
+
+[`examples/restart`](examples/restart/main.go) shows it with a scripted model and a program that counts to 12, a number a second. In the clone:
+
+    go run ./examples/restart
+
+It prints its process id. While it counts, kill it from another terminal with `kill -9 PID`, then run the same command again. The model is told that the host was stopped, runs its program again, and `restart-example/count.txt` ends with 1 to 12, none missing and none twice.
 
 ## Who can reach it
 
@@ -87,7 +227,7 @@ From a terminal, against the same server (`-data` if you gave it to serve):
 | [`widgets`](widgets) | the shared look, the table, the chat and the compose box |
 | [`term`](term) | the terminal harness |
 
-Each has a small example host under [`examples/`](examples).
+Most have a small example host under [`examples/`](examples); [`ask`](examples/ask) and [`restart`](examples/restart) there show how to build an agent.
 
 ## The kernel
 
@@ -122,7 +262,17 @@ The table was checked on 2026-12-20. These tools change quickly.
 * [docs/DECISIONS.md](docs/DECISIONS.md): the choices the design left open, module by module.
 * [docs/STATUS.md](docs/STATUS.md): what was built, what was run, what is not mature yet.
 
-`go test ./...` runs the tests; the browser tests are the `browser.mjs` files under `examples/` and `cmd/bittle`.
+## Tests
+
+`go test ./...` runs the tests. The browser tests are the `browser.mjs` files under `examples/` and `cmd/bittle`. They need Node, and two variables: `PLAYWRIGHT`, a `playwright-core` folder, and `CHROMIUM`, a `chrome-headless-shell` binary (a full Chromium also asks for a favicon, and the tests count its 404 as an error). To get both, outside the clone, and run one from the repository's root:
+
+    mkdir ~/bittle-browser && cd ~/bittle-browser
+    npm init -y && npm install playwright-core
+    npx playwright-core install chromium-headless-shell
+    export PLAYWRIGHT=~/bittle-browser/node_modules/playwright-core
+    export CHROMIUM=$(ls ~/.cache/ms-playwright/chromium_headless_shell-*/*/chrome-headless-shell | tail -1)
+    cd -
+    node examples/settings/browser.mjs
 
 ## Licence
 

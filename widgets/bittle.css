@@ -138,3 +138,18 @@ bittle-status { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 
 .bittle-connections :is(input, select) { font: inherit; color: inherit; background: var(--bittle-bg); border: 1px solid var(--bittle-line);
   border-radius: 4px; padding: 4px 6px; min-width: 0; }
 .bittle-connections :is(input, select, button):focus-visible { outline: 2px solid var(--bittle-accent); outline-offset: 1px; }
+
+/* The sessions widget (web's sessions.js): a switch, the table, and the picked session's actions. */
+bittle-sessions { display: flex; flex-direction: column; min-height: 0; height: 100%; color: var(--bittle-fg); font: var(--bittle-font); }
+.bittle-sessions > .b-tools { display: flex; align-items: center; gap: 8px; padding: 4px 6px; flex: none; }
+.bittle-sessions > bittle-table { flex: 1; min-height: 0; height: auto; }
+.bittle-sessions > .b-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0; padding: 6px 8px;
+  border: 0; border-top: 1px solid var(--bittle-line); flex: none; }
+.bittle-sessions > .b-actions legend { float: left; width: 100%; padding: 0; font-weight: 600;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bittle-sessions > .b-actions[disabled] { color: var(--bittle-dim); }
+.bittle-sessions form { display: flex; align-items: center; gap: 4px; }
+.bittle-sessions input:not([type=checkbox]) { width: 9em; min-width: 0; font: inherit; color: inherit; background: var(--bittle-bg);
+  border: 1px solid var(--bittle-line); border-radius: 4px; padding: 3px 6px; }
+.bittle-sessions :is(input, button):focus-visible { outline: 2px solid var(--bittle-accent); outline-offset: 1px; }
+.bittle-sessions > .bittle-error { margin: 0; flex: none; }

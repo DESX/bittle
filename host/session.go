@@ -173,7 +173,10 @@ func (s *Session) Append(list string, v any) error {
 	h := s.h
 	if h.onLoop() {
 		if h.append(Event{Session: s.n, Kind: list}, v) == "" {
-			return fmt.Errorf("can't record %s: %v", list, s.err)
+			if s.err != nil {
+				return fmt.Errorf("can't record %s: %w", list, s.err)
+			}
+			return fmt.Errorf("can't record %s: the host's log says why", list)
 		}
 		return nil
 	}
@@ -250,6 +253,18 @@ func (s *Session) halt(why string) {
 func (s *Session) tell(text string) {
 	s.fresh = append(s.fresh, text)
 	s.rec("notes", text)
+}
+
+// Note tells the person, not the model: a "note" event, and a line in the
+// log. It is for a module that has nowhere else to say something went
+// wrong, such as an Append that failed in a hook. It may be called from any
+// goroutine.
+func (s *Session) Note(text string) {
+	if s.h.onLoop() {
+		s.note(text)
+		return
+	}
+	s.h.post(func() { s.note(text) })
 }
 
 // note tells the person, not the model: an event, and a line in the log.

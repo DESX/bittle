@@ -28,12 +28,18 @@ const compactionRequest = `The context is full. Do not reply with a program this
 
 const monitor = `tail -c 4000 "$BITTLE_OUTPUT"`
 
-// system is the host's prompt, then each module's part.
-func system(prefix string, modules []Module) string {
+// system is the host's prompt, then each module's part: its Prompt, then
+// what its PromptFor gives for s.
+func system(prefix string, modules []Module, s *Session) string {
 	parts := []string{strings.ReplaceAll(systemPrompt, "{P}", prefix)}
 	for _, m := range modules {
 		if m.Prompt != "" {
 			parts = append(parts, strings.ReplaceAll(m.Prompt, "{P}", prefix))
+		}
+		if m.PromptFor != nil {
+			if t := m.PromptFor(s); t != "" {
+				parts = append(parts, strings.ReplaceAll(t, "{P}", prefix))
+			}
 		}
 	}
 	return strings.Join(parts, "\n\n")

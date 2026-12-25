@@ -49,6 +49,8 @@ On Linux a token is bound to a process. The application calls `Bind(env, pid)` w
 - its parents, each running the same file as the bound ssh (by inode, not by name), lead to that very process, by pid and start time, which is a child of this one;
 - the number of those is its hop's place: hop n of N under N-n+1 ssh processes, since each hop's ssh is the next one's `ProxyCommand` and `env` execs it in the shell's place.
 
+`Bind` takes the ssh's program file once the child runs it. `exec.Cmd.Start` can return while `/proc/PID/exe` still shows the application's own file, the child's before its `execve` (on a loaded machine about one start in ten, for up to milliseconds); a binding taken then held the wrong file, and every askpass under the real ssh was refused. So while the child runs the application's own file, `Bind` waits for its exec, up to 5 s, checking each time that it is the same child (parent and start time), and a child that never runs another program is refused: an ssh is never the application itself. A test makes that window last (TestBindBeforeExec).
+
 So a program the agent starts, which may read every token from `/proc/<ssh>/environ` (ssh is dumpable), can't ask with them: it is not under that ssh. A test plays that attack against a real two-hop chain (TestSSHChain), directly and under shells named `ssh`. An ssh that a hop starts on its own (such as for a `ProxyJump` of the user's config), which inherits the token but sits one deeper, can't ask either. An unbound token answers nothing. ssh runs the askpass as `/proc/<application pid>/exe`, the file the application runs from, so replacing the binary on disk does not change it. The askpass makes itself non-dumpable (`PR_SET_DUMPABLE` 0) once the server has looked at its `/proc/PID/exe`, before it sends its token. Each hop's token has its own variable, every hop's goes into the outermost ssh's environment, and each askpass takes its hop's token by `BITTLE_SSH_HOP`, which the chain sets per ssh. Tokens never go on a command line; `BITTLE_SSH_HOP=n` does.
 
 On other systems none of that holds: only the folder's mode and the token keep others out, `Bind` checks nothing, inner hops are not told apart, and ssh runs the askpass by `os.Executable()`'s path, so a program that can write the binary's file can become the askpass. On Windows the folder's mode is not an access list, and it is only as private as the temporary folder it is in.
@@ -66,7 +68,7 @@ On other systems none of that holds: only the folder's mode and the token keep o
 - **Prompt text from the remote side.** A hostile sshd can ask for a secret in any words; it can't make a host-key question, but its text can claim anything. The person decides.
 - **A key fetched for a changed host.** `ssh-keyscan` makes a new, unauthenticated connection. If someone is in the middle, the new fingerprint is theirs. Only comparing it with one learned another way helps.
 - **Every token of a chain in every ssh's environment.** The outermost ssh, and each hop under it, inherits the tokens of all hops. The binding's depth stops one hop's askpass from using another's token on Linux; outside Linux it does not exist, so there only `BITTLE_SSH_HOP` picks the token, and an ssh that a hop starts on its own (a user's `ProxyJump`) asks under that hop's target.
-- **tunnel's ssh** reports its pid through `tunnel.Options.Started`, which `bittle serve` gives to `Bind`; an application that leaves it unset gets its tunnels' askpass refused on Linux.
+- **tunnel's ssh** reports its pid through `tunnel.Options.Started`, which `bittle serve` gives to `Bind` (through `sshwire`, which sets it with the askpass); an application that leaves it unset gets its tunnels' askpass refused on Linux.
 - **A ProxyJump or ProxyCommand of the user's config for the first hop** still applies (the config is read for proxies). Such a jump checks its host key by the user's own files, and can't ask.
 - **An SSH hop after a container or WSL hop** runs over there, with that side's config and files, in batch mode.
 - **Copies Go and the browser keep.** net/http's read buffers, the kernel's socket buffers, ssh's memory and the browser's JavaScript string can't be zeroed from here. Memory is not locked, so any of it can reach **swap**, and a **core dump** of this process or of ssh can hold it.
@@ -130,6 +132,12 @@ Through two hostile reviews by fresh readers; what they found, and what was done
 - The agent's list and check showed the person's tunnels: only its own now.
 - The guard section said a tunnel page on `a.localhost` is same-site with the application; it is cross-site in Chromium and Firefox. Corrected.
 
+## approve
+
+- **The two doors.** Only the person's handler, behind guard, decides; the agent has no word for it. A decision names the prompt of the job shown, so a stale page never decides the next job.
+- **No click theft.** Approve does nothing until the program and the button have stayed put on a visible page for a second, so a job that comes or moves under the pointer is not approved by a click meant for the one before (the risk tunnel's review found). Edit and Reject work at once.
+- **The check runs nothing.** An edit is read with `bash -n`, from stdin, with `BASH_ENV` and `ENV` emptied, within 10 s. For a remote run context it is not checked, and the widget says so.
+
 ## connections
 
 Connections has had a hostile review (2026-12-24); its findings are fixed or listed here.
@@ -163,3 +171,17 @@ Connections has had a hostile review (2026-12-24); its findings are fixed or lis
 - `Load` trusted the record (a name like `../x/y`, a URL with a login or query, the header `Host`, a bogus method shown as ready): each item is checked and a bad one skipped.
 - Secrets under 4 bytes were never scrubbed: under 8 characters is refused. `Delete` did not tell `Changed`: it does. A login over plain http to another host was allowed: `plain_http`. The key file was read unbounded from any path: bounded, regular, no link.
 - backend's `TestFakeStalls` was flaky on Go 1.22: a nil channel for a stall.
+
+## web
+
+web has had two hostile reviews (2026-12-24); their findings are fixed or listed here. Its only file access is a program's output file, which the output endpoint serves; everything else comes from the record and the host.
+
+**What it does.** The output file's path comes from the runner, and lies below the program's working folder, which the program can change. The default `Options.Open` goes to it one name at a time from the working folder (the folder that holds the path's last `.bittle`, where shell's runner keeps a session's folder; with no `.bittle` in the path, the runner's folder that holds `out/`), with `openat` and `O_NOFOLLOW` at every step on Linux, so a link anywhere below that folder (`out`, the session's folder, `.bittle`, or the file) is refused, whenever it was made and by a web that saw nothing before. It opens without waiting (no FIFO holds a request), and takes only a regular file of this user's with one name (no hard link to another of the user's files). web also keeps the identity of each output file as it first opened it, at the event that names it or the program's first output, and later serves only that file, so a file moved over it is refused. Opening it there happens off the event path, at most twice per program, so a slow `Open` (a hung network file system) holds only that, and the requests for that file, never the event streams. A session that `Options.Remote` names has no file opened here. `offset` and `limit` are clamped, so no page can overflow.
+
+**Not protected against:**
+
+- **A file moved over the output file before web first opened it**, or while web was down: a restarted web, or one that was cut off (`lost`), knows the file from its first request on. The identities are kept in memory only; the host records no inode. The folders on the way are checked whenever, the file's identity only from then on.
+- **Folders above the working folder.** The path up to it is followed as it is, links and all: it is the person's (their home, a project). A program that can write there, as a local one can, could swap the working folder itself; only a run context of its own stops that.
+- **Other Unix systems than Linux.** Go 1.22's `syscall` has no `openat` there, so each folder on the way is looked at before and after the open and one that is a link or changed is refused: that narrows a swap in the moment of the open, but does not close it.
+- **Windows.** The file is opened only if it is no reparse point and the file opened is the one looked at before; the folders on the way are not checked, so a junction or a link to a folder below the working folder is followed.
+- **An application's own `Options.Open`**, such as a plain `os.Open`, has none of these checks; bittle serve and Sophie should use `Options.Remote` and the default.

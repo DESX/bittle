@@ -103,6 +103,17 @@ func TestTiming(t *testing.T) {
 		timed(t, path, c.name+": turn 5000, user and agent", ms, func(f *trak.File) {
 			get(t, f, "session=1&turn=5000")
 		})
+		// The chat's search: the newest 50 matches of its four lists, of a
+		// text found often, one found four times, and one nowhere.
+		for _, q := range []string{"exit+code", "notes+at", "nobody+wrote+this"} {
+			chat := "session=1&lists=inbox,agent,programs,replies&limit=50&q=" + q
+			timed(t, path, c.name+": search "+q+", newest 50", 100*time.Millisecond, func(f *trak.File) {
+				get(t, f, chat+"&before=0")
+			})
+			timed(t, path, c.name+": search "+q+", counted, the last 50", time.Second, func(f *trak.File) {
+				get(t, f, chat+"&offset=-50")
+			})
+		}
 		timed(t, path, c.name+": scripts --last 50", ms, func(f *trak.File) {
 			write(f, 1, query{Kind: "scripts", Last: 50}, io.Discard)
 		})

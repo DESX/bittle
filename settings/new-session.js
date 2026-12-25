@@ -1,12 +1,14 @@
 // <bittle-new-session fields="model workdir" api="settings">: the form that
 // starts a session: its name, its folder in the sessions list, its run
-// context as hops, and the settings named in fields, each filled in with the
-// defaults. Start sends them to settings, which keeps those that differ from
+// context as hops if the app declares run_context, and the settings named in
+// fields, each filled in with the defaults. Start sends them to settings, which keeps those that differ from
 // the defaults as the session's own; the folder then goes to web's move.
 // It fires "started" with detail {n, name}. What the server refuses is shown.
+// Until the form is touched it follows the defaults: on the page, and on
+// web's event stream when the record's settings change.
 
 import { post, get } from './client.js';
-import { control, el, Hops } from './settings.js';
+import { control, el, follow, Hops } from './settings.js';
 
 let ids = 0;
 
@@ -14,6 +16,7 @@ export class BittleNewSession extends HTMLElement {
   #form = null;
   #extra = new Map(); // name -> control
   #hops = new Hops('Run context');
+  #hasHops = false; // the defaults have run_context: shown and sent only then
   #problem = el('p', 'bittle-error');
   #dirty = false;
   #again = () => { if (!this.#dirty) this.refresh(); };
@@ -21,10 +24,16 @@ export class BittleNewSession extends HTMLElement {
   connectedCallback() {
     if (!this.#form) this.#build();
     document.addEventListener('bittle-settings-changed', this.#again);
+    this.#stop = follow(this.#again);
     this.refresh();
   }
 
-  disconnectedCallback() { document.removeEventListener('bittle-settings-changed', this.#again); }
+  disconnectedCallback() {
+    document.removeEventListener('bittle-settings-changed', this.#again);
+    this.#stop?.();
+    this.#stop = null;
+  }
+  #stop = null;
 
   #api(path) { return `${(this.getAttribute('api') || 'settings').replace(/\/+$/, '')}/${path}`; }
 
@@ -47,6 +56,7 @@ export class BittleNewSession extends HTMLElement {
     this.#problem.setAttribute('role', 'alert');
     const start = el('button', 'b-start', 'Start');
     this.#fields = el('div', 'b-fields');
+    this.#hops.node.hidden = true; // until the defaults say the app has run_context
     this.#form.append(this.#field('name', 'Name', this.name), this.#field('folder', 'Folder', this.folder), this.#hops.node, this.#fields, start, this.#problem);
     this.#form.addEventListener('input', () => { this.#dirty = true; });
     this.#form.addEventListener('change', () => { this.#dirty = true; });
@@ -60,8 +70,12 @@ export class BittleNewSession extends HTMLElement {
     try {
       const page = await get(this.#api('values'), { scope: 'defaults' });
       const want = (this.getAttribute('fields') || '').split(/\s+/).filter(Boolean);
+      let hops = false;
       for (const it of page.settings) {
-        if (it.kind === 'context' && it.name === 'run_context') this.#hops.value = it.value;
+        if (it.kind === 'context' && it.name === 'run_context') {
+          hops = true;
+          this.#hops.value = it.value;
+        }
         if (!want.includes(it.name) || it.kind === 'context') continue;
         if (!this.#extra.has(it.name)) {
           const c = control(it, `bittle-new-${++ids}`);
@@ -72,6 +86,8 @@ export class BittleNewSession extends HTMLElement {
         }
         this.#extra.get(it.name).value = it.value;
       }
+      this.#hasHops = hops;
+      this.#hops.node.hidden = !hops;
       this.#dirty = false;
       this.#problem.textContent = '';
     } catch (err) {
@@ -80,7 +96,8 @@ export class BittleNewSession extends HTMLElement {
   }
 
   async #start(button) {
-    const values = { run_context: this.#hops.value };
+    const values = {};
+    if (this.#hasHops) values.run_context = this.#hops.value;
     for (const [name, c] of this.#extra) values[name] = c.value;
     button.disabled = true;
     try {

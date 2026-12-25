@@ -27,7 +27,7 @@ func main() {
 	model := backend.Replies(
 		`echo "noted"; bittle done`,
 		`echo "What you said so far:"; bittle history user; bittle done`)
-	runner := shell.Runner(shell.Options{Workdir: dir, Folder: ".bittle/1"})
+	runner := shell.Runner(shell.Options{Workdir: dir})
 	var h *host.Host
 	h, err = host.Open(host.Options{File: filepath.Join(dir, "record.trak"),
 		Modules: []host.Module{history.Module(history.Options{File: func() *trak.File { return h.File().File }})},

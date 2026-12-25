@@ -9,7 +9,8 @@
 // It logs in through the printed link, adds a connection with the keyboard,
 // logs in to it (a password box, cleared after the send), sees it ready and
 // checked, sees a refused key turn it to needs login with the reason, logs
-// out, and edits it. Guard's CSP is never broken, nothing is logged as an
+// out, and edits it; it sees a connection that another tab adds within 1 s,
+// without polling. Guard's CSP is never broken, nothing is logged as an
 // error, and no answer the page got holds the key.
 
 import { spawn, execFileSync } from 'node:child_process';
@@ -149,6 +150,25 @@ try {
   await page.keyboard.press('Escape');
   check(await page.locator('bittle-connections .b-panel').isHidden(), 'edited; Escape closes the form');
   check(await page.textContent('bittle-connections .bittle-error') === '', 'no action failed');
+
+  // Another client adds a connection: this page shows it within 1 s, from
+  // the event stream, and reads nothing while nothing changes.
+  await page.waitForTimeout(500); // the events of this page's own changes
+  let reads = 0;
+  page.on('request', (r) => { if (/\/api\/connections(\?|$)/.test(r.url())) reads++; });
+  await page.waitForTimeout(3500);
+  check(reads === 0, `no polling: ${reads} reads in 3.5 s of quiet`);
+  const second = await browser.newContext(); // another client, with the same login
+  await second.addCookies(await page.context().cookies());
+  const other = await second.newPage();
+  await other.goto(`http://${addr}/`);
+  await other.locator('bittle-connections tr.b-row', { hasText: 'fake' }).waitFor();
+  const sent = Date.now();
+  check(await other.evaluate(async (url) => (await fetch('/api/connections', { method: 'POST', headers: { 'X-Bittle': '1' },
+    body: JSON.stringify({ name: 'second', url, method: 'none' }) })).ok, fake), 'another client adds a connection');
+  await page.locator('bittle-connections tr.b-row', { hasText: 'second' }).waitFor({ timeout: 1000 });
+  check(Date.now() - sent <= 1000, `another client's change shows within 1 s (${Date.now() - sent} ms)`);
+  await second.close();
 
   const csp = await page.evaluate(() => window.__csp);
   check(csp.length === 0, `no CSP violations ${csp.join(', ')}`);
