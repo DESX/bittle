@@ -286,6 +286,10 @@ func TestCompaction(t *testing.T) {
 		if p := asked[2]; len(p.Messages) != 1 || !strings.Contains(lastText(p), "the user wants one") || !strings.Contains(lastText(p), "user: second") {
 			t.Errorf("after the notes: %d messages, %q", len(p.Messages), lastText(p))
 		}
+		// The notes answer no message: the prompt after them still holds one.
+		if v, err := h.File().Latest().Value("sessions.0.prompts.2.messages"); err != nil || v.String() != "true" {
+			t.Errorf("Context %d: the prompt after the notes holds a message: %v %v", limit, v, err)
+		}
 	}
 }
 
