@@ -176,3 +176,44 @@ func TestOneSecretPerToken(t *testing.T) {
 		t.Fatalf("a token served a second secret: %v %q; logs: %s", err, out, r.logText())
 	}
 }
+
+// A token is bound once: Bind of a bound token to another ssh is refused,
+// and the token stays with the first.
+func TestBoundOnce(t *testing.T) {
+	r := newRig(t)
+	env, done := r.Env(Target{User: "kim", Host: "127.0.0.1"})
+	defer done(false)
+	fifo := filepath.Join(r.dir, "go-on")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	first, out, _ := r.start(env, true, "/bin/sh", "-c", `read x < "$1"; "$SSH_ASKPASS" "Password: "`, "sh", fifo)
+	other, _, _ := r.start(env, false, "sleep", "30")
+	defer func() { other.Process.Kill(); other.Wait() }()
+	// On its own goroutine: a Bind that panics holding the server's lock
+	// ends the test binary at once, where on the test's it would hang in
+	// the cleanup.
+	again := make(chan error, 1)
+	go func() { _, err := r.Bind(env, other.Process.Pid); again <- err }()
+	if err := <-again; err == nil || !strings.Contains(err.Error(), "bound already") {
+		t.Errorf("a bound token was bound again: %v", err)
+	}
+	os.WriteFile(fifo, []byte("\n"), 0o600)
+	ended := make(chan error, 1)
+	go func() { ended <- first.Wait() }()
+	for end := time.Now().Add(5 * time.Second); len(r.Pending()) == 0; time.Sleep(5 * time.Millisecond) {
+		select {
+		case err := <-ended:
+			t.Fatalf("the first ssh was refused: %v; logs: %s", err, r.logText())
+		default:
+		}
+		if time.Now().After(end) {
+			first.Process.Kill()
+			t.Fatalf("no question for the first ssh; logs: %s", r.logText())
+		}
+	}
+	r.post("/answer", r.waiting().ID, "pw")
+	if err := <-ended; err != nil || out.String() != "pw\n" {
+		t.Errorf("the first ssh: %v %q; logs: %s", err, out, r.logText())
+	}
+}
