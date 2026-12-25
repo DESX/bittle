@@ -66,3 +66,32 @@ func lastNow(t *testing.T, f *trak.Writer, session int) int {
 	}
 	return v.Now
 }
+
+// A reply that names a prompt the record does not have, as a damaged or
+// hand-edited record may, is left out when the session loads.
+func TestReplyPastTheLastPrompt(t *testing.T) {
+	r := newRig(t, "echo a; bittle done")
+	h := r.open()
+	s, _ := h.Start("one")
+	s.Send("user", "go")
+	waitFor(t, "a request", func() bool { return r.model.count() == 1 })
+	r.until(s, "idle")
+	prompts := count(h, "prompts")
+	h.Close()
+
+	w, err := trak.OpenWriter(filepath.Join(r.dir, "record.trak"), schema(nil), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []int{prompts, prompts + 5} {
+		if _, err := w.Append("sessions.0.replies", map[string]any{"prompt": p, "use": "run", "tokens": 0, "text": "echo stray"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.Close()
+	h = r.open()
+	defer h.Close()
+	if s := h.Session(1); s == nil || s.State() != "idle" {
+		t.Fatalf("the session did not load as it was: %v", s)
+	}
+}
