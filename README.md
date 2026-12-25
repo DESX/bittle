@@ -192,10 +192,9 @@ A restart ends running programs; the model is told, and asked what to do next. R
 
 [`examples/restart`](examples/restart/main.go) shows it with a scripted model and a program that counts to 12, a number a second. In the clone:
 
-    go build ./examples/restart
-    ./restart
+    go run ./examples/restart
 
-It prints its process id. While it counts, kill it from another terminal with `kill -9 PID`, then run `./restart` again. The model is told that the host was stopped, runs its program again, and `restart-example/count.txt` ends with 1 to 12, none missing and none twice.
+It prints its process id. While it counts, kill it from another terminal with `kill -9 PID`, then run the same command again. The model is told that the host was stopped, runs its program again, and `restart-example/count.txt` ends with 1 to 12, none missing and none twice.
 
 ## Who can reach it
 
@@ -266,13 +265,13 @@ The table was checked on 2026-12-20. These tools change quickly.
 
 ## Tests
 
-`go test ./...` runs the tests. The browser tests are the `browser.mjs` files under `examples/` and `cmd/bittle`. They need Node, and two variables: `PLAYWRIGHT`, a `playwright-core` folder, and `CHROMIUM`, a Chromium binary. To get both, outside the clone, and run one from the repository's root:
+`go test ./...` runs the tests. The browser tests are the `browser.mjs` files under `examples/` and `cmd/bittle`. They need Node, and two variables: `PLAYWRIGHT`, a `playwright-core` folder, and `CHROMIUM`, a `chrome-headless-shell` binary (a full Chromium also asks for a favicon, and the tests count its 404 as an error). To get both, outside the clone, and run one from the repository's root:
 
     mkdir ~/bittle-browser && cd ~/bittle-browser
     npm init -y && npm install playwright-core
-    npx playwright-core install --no-shell chromium
+    npx playwright-core install chromium-headless-shell
     export PLAYWRIGHT=~/bittle-browser/node_modules/playwright-core
-    export CHROMIUM=$(node -p "require('playwright-core').chromium.executablePath()")
+    export CHROMIUM=$(ls ~/.cache/ms-playwright/chromium_headless_shell-*/*/chrome-headless-shell | tail -1)
     cd -
     node examples/settings/browser.mjs
 
