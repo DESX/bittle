@@ -361,8 +361,10 @@ func (s *Server) void(tok string) {
 // only an askpass under that very process (pid and start time), at its
 // hop's place, through processes that run the same program file as it:
 // hop n of N under N-n+1 ssh processes. A program that read the tokens
-// from /proc can't ask with them. A token is bound once. done voids every
-// token given; on an error they are void already, and done only logs.
+// from /proc can't ask with them. If pid has not yet shown its exec, Bind
+// waits for it (up to 5 s): an ssh is never this program. A token is bound
+// once. done voids every token given; on an error they are void already,
+// and done only logs.
 func (s *Server) Bind(env []string, pid int) (done func(ok bool), err error) {
 	var toks []string
 	for _, kv := range env {

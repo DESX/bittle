@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // bindNeeded: on Linux a token answers only once Bind has tied it to its ssh.
@@ -77,17 +78,49 @@ func (s *Server) checkPeer(c net.Conn) (int, error) {
 	return 0, fmt.Errorf("peer %d was not started by this process", pid)
 }
 
+// execWait is how long identify waits for a child to run its program.
+var execWait = 5 * time.Second
+
 // identify reads what Bind keeps of the ssh it is given: a child of this
 // process, its start time and its program's file.
+//
+// exec.Cmd.Start can return while /proc/PID/exe still shows this program,
+// the child's file before its execve: on a loaded machine about one start
+// in ten, for up to milliseconds. Taken then, the binding would hold this
+// program's file, and every askpass under the real ssh would be refused.
+// So while the child runs this program's file, identify waits for its
+// exec, each time checking that it is still that child (parent and start
+// time). A child that never runs another program is refused: an ssh is
+// never this program.
 func identify(pid int) (*binding, error) {
-	p, err := read(pid)
+	self, err := selfExe()
 	if err != nil {
-		return nil, fmt.Errorf("process %d: %v", pid, err)
+		return nil, err
 	}
-	if p.parent != os.Getpid() {
-		return nil, fmt.Errorf("process %d is not a child of this process", pid)
+	deadline, pause := time.Now().Add(execWait), 50*time.Microsecond
+	var first proc
+	for i := 0; ; i++ {
+		p, err := read(pid)
+		if err != nil {
+			return nil, fmt.Errorf("process %d: %v", pid, err)
+		}
+		if p.parent != os.Getpid() {
+			return nil, fmt.Errorf("process %d is not a child of this process", pid)
+		}
+		if i == 0 {
+			first = p
+		} else if p.start != first.start {
+			return nil, fmt.Errorf("process %d ended while Bind waited for its exec", pid)
+		}
+		if p.exe != self {
+			return &binding{pid: pid, start: p.start, exe: p.exe}, nil
+		}
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("process %d still runs this program after %v, not an ssh", pid, execWait)
+		}
+		time.Sleep(pause)
+		pause = min(2*pause, 10*time.Millisecond)
 	}
-	return &binding{pid: pid, start: p.start, exe: p.exe}, nil
 }
 
 // checkChain tells how many ssh processes the askpass has above it, up to
