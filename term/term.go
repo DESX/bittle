@@ -54,16 +54,17 @@ type term struct {
 
 	mu     sync.Mutex
 	cur    *host.Session
-	block  string      // the stream being printed, such as "program 3"
-	mid    bool        // the last write did not end its line
-	sent   map[int]int // messages sent that the host has not recorded yet
+	block  string         // the stream being printed, such as "program 3"
+	mid    bool           // the last write did not end its line
+	sent   map[int]int    // messages sent that the host has not recorded yet
+	seen   map[int]string // each session's last state event, once printed
 	cancel func()
 }
 
 // Run reads lines from o.In until :quit, the end of the input or ctx's end.
 // Programs that still run then are ended with the host, if Run opened it.
 func Run(ctx context.Context, o Options) error {
-	t := &term{o: o, h: o.Host, wake: make(chan struct{}, 1), sent: map[int]int{}}
+	t := &term{o: o, h: o.Host, wake: make(chan struct{}, 1), sent: map[int]int{}, seen: map[int]string{}}
 	if t.h == nil {
 		if o.Model == nil || o.File == "" {
 			return errors.New("term: Options needs a Host, or a File and a Model")
@@ -142,7 +143,9 @@ func (t *term) drain(ctx context.Context) error {
 		busy := false
 		for _, s := range t.h.Sessions() {
 			st := s.State()
-			busy = busy || st != "broken" && (st != "idle" || t.sent[s.Number()] > 0)
+			// The host's state can be idle before its event is printed; wait for that too.
+			seen, ok := t.seen[s.Number()]
+			busy = busy || st != "broken" && (st != "idle" || t.sent[s.Number()] > 0 || ok && seen != "idle")
 		}
 		t.mu.Unlock()
 		if !busy {
@@ -241,9 +244,13 @@ func (t *term) event(e host.Event) {
 		t.line("[some events were missed]")
 		t.cancel = t.h.Subscribe(t.event)
 		clear(t.sent)
+		clear(t.seen)
 		return
 	case "inbox":
 		t.sent[e.Session] = max(t.sent[e.Session]-1, 0)
+	case "state":
+		text := e.Text
+		defer func() { t.seen[e.Session] = text }() // after it is printed
 	}
 	at := t.h.File().Latest()
 	if t.cur == nil || e.Session != t.cur.Number() {
