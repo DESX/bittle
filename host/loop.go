@@ -25,6 +25,7 @@ type Host struct {
 	base   int // the clock never goes back past this, in ms since 1970
 	prefix string
 	words  []string
+	roots  map[string]bool // the root lists of the modules, for Append
 
 	// The loop's own: the record group of the task that runs, the sessions it
 	// wrote to, and what is told once the group is written.
@@ -113,7 +114,7 @@ func Open(o Options) (*Host, error) {
 	if errors.Is(statErr, fs.ErrNotExist) {
 		os.Chmod(o.File, 0o600) // a new record is this user's alone, wherever it is
 	}
-	h := &Host{o: o, file: w, prefix: o.Prefix, wake: make(chan struct{}, 1), subs: map[int]*sub{}, stopped: make(chan struct{}), unsent: map[int]uint64{}}
+	h := &Host{o: o, file: w, prefix: o.Prefix, wake: make(chan struct{}, 1), subs: map[int]*sub{}, stopped: make(chan struct{}), unsent: map[int]uint64{}, roots: roots(o.Modules)}
 	h.loopID.Store(goid()) // until the loop runs, its tasks run here
 	for _, m := range o.Modules {
 		h.words = append(h.words, m.Words...)
@@ -392,7 +393,8 @@ func (h *Host) Sessions() []*Session {
 	return append([]*Session(nil), h.sessions...)
 }
 
-// File is the record, for reading.
+// File is the record, for reading. A module appends through Session.Append,
+// or for a root list of its own through Host.Append.
 func (h *Host) File() *trak.Writer { return h.file }
 
 // Subscribe calls fn after each event, on a goroutine of its own and in
