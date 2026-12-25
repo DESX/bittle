@@ -32,6 +32,9 @@ type Options struct {
 	// Waiters is how many requests to Handler may wait for the record at
 	// once (after= with wait=); 0: 64.
 	Waiters int
+	// Searches is how many requests with q= Handler answers at once; 0: 4.
+	// A search may read the whole file.
+	Searches int
 }
 
 // Module is history as a host module: the command and its prompt.

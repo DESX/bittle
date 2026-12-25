@@ -365,7 +365,7 @@ func (s *session) locate(names []string, o uint64) ([]uint64, error) {
 	v, err := version(s.lists[names[largest]], max(rows[largest], 1)-1)
 	vlo, vhi, nlo, nhi := uint64(0), s.v.Version(), uint64(0), total
 	gap := max(vhi/total, 1) // versions per item, about
-	for step := 0; err == nil; step++ {
+	for step := 0; err == nil && vhi-vlo > 1; step++ {
 		var n uint64
 		for i, name := range names {
 			if rows[i], err = near(s.lists[name], v, rows[i], lo[i], hi[i]); err != nil {
@@ -396,8 +396,12 @@ func (s *session) locate(names []string, o uint64) ([]uint64, error) {
 			v = vlo + (vhi-vlo)/2
 		}
 		// The o-th item's version is in (vlo, vhi], and a version holds one
-		// item at most, so this interval never closes before n is o.
+		// item at most, so this interval should not close before n is o; if
+		// it does, the rows up to vhi are the answer.
 		v = min(max(v, vlo+1), vhi-1)
 	}
-	return nil, err
+	if err != nil {
+		return nil, err
+	}
+	return hi, nil
 }

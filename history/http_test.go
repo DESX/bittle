@@ -300,7 +300,7 @@ func waitFor(t *testing.T, ok func() bool) {
 }
 
 // matches is what q finds, by hand: an item whose text holds it, in any
-// case of a to z, or a program whose file, how it ended, or output does.
+// case, or a program whose file, how it ended, or output does.
 func matches(all []Row, q string) []Row {
 	q = strings.ToLower(q)
 	var out []Row
@@ -325,32 +325,51 @@ func TestSearch(t *testing.T) {
 	for _, lists := range []string{"inbox,agent", "inbox,messages,replies,programs", "programs"} {
 		all := everything(t, f, strings.Split(strings.ReplaceAll(lists, "agent", "messages"), ","))
 		for _, q := range []string{"step 1", "OUTPUT of the JOB", "e", "exit code", "0 1", "notes at", "nobody wrote this"} {
-			want := matches(all, q)
-			what := lists + " " + q
-			p := get(t, f, "session=1&limit=1000&lists="+lists+"&q="+url.QueryEscape(q))
-			same(t, what+", all", p.Rows, want[:min(len(want), 1000)])
-			if p.Total != uint64(len(want)) || p.More != (len(want) > 1000) {
-				t.Fatalf("%s: total %d, more %v, want %d", what, p.Total, p.More, len(want))
-			}
-			var got []Row
-			before := 0
-			for i := 0; ; i++ {
-				p := get(t, f, fmt.Sprintf("session=1&limit=7&lists=%s&q=%s&before=%d", lists, url.QueryEscape(q), before))
-				if p.Total != uint64(len(p.Rows)) || len(p.Rows) > 7 || p.More && len(p.Rows) != 7 {
-					t.Fatalf("%s, page %d: total %d, %d rows, more %v", what, i, p.Total, len(p.Rows), p.More)
-				}
-				got = append(append([]Row{}, p.Rows...), got...)
-				if !p.More {
-					break
-				}
-				if p.Version != p.Rows[0].Cells.Version {
-					t.Fatalf("%s: version %d, the first row's %d", what, p.Version, p.Rows[0].Cells.Version)
-				}
-				before = int(p.Version)
-			}
-			same(t, what+", by pages", got, want)
+			checkSearch(t, f, lists, all, q, 7)
 		}
 	}
+}
+
+// checkSearch asks for q's matches every way: counted, the last K with
+// offset=-K, and by pages of before=, and checks each against matches.
+func checkSearch(t *testing.T, f *trak.File, lists string, all []Row, q string, size int) {
+	t.Helper()
+	want := matches(all, q)
+	what := lists + " " + q
+	ask := "session=1&lists=" + lists + "&q=" + url.QueryEscape(q)
+	p := get(t, f, ask+"&limit=1000")
+	same(t, what+", all", p.Rows, want[:min(len(want), 1000)])
+	if p.Total != uint64(len(want)) || p.More != (len(want) > 1000) {
+		t.Fatalf("%s: total %d, more %v, want %d", what, p.Total, p.More, len(want))
+	}
+	// offset=-K up to limit is answered as before= is, with a count.
+	for _, c := range []struct{ k, limit int }{{1, 1}, {size, size}, {size, 50}, {50, 50}, {size + 3, size}} {
+		p := get(t, f, fmt.Sprintf("%s&offset=-%d&limit=%d", ask, c.k, c.limit))
+		from := max(len(want)-c.k, 0)
+		rows := want[from:min(from+c.limit, len(want))]
+		same(t, fmt.Sprintf("%s, offset -%d limit %d", what, c.k, c.limit), p.Rows, rows)
+		if p.Total != uint64(len(want)) || p.Offset != uint64(from) || p.More != (from+c.limit < len(want)) || p.Version != f.Latest().Version() {
+			t.Fatalf("%s, offset -%d limit %d: total %d offset %d more %v version %d, want %d %d", what, c.k, c.limit,
+				p.Total, p.Offset, p.More, p.Version, len(want), from)
+		}
+	}
+	var got []Row
+	before := 0
+	for i := 0; ; i++ {
+		p := get(t, f, fmt.Sprintf("%s&limit=%d&before=%d", ask, size, before))
+		if p.Total != uint64(len(p.Rows)) || len(p.Rows) > size || p.More && len(p.Rows) != size {
+			t.Fatalf("%s, page %d: total %d, %d rows, more %v", what, i, p.Total, len(p.Rows), p.More)
+		}
+		got = append(append([]Row{}, p.Rows...), got...)
+		if !p.More {
+			break
+		}
+		if p.Version != p.Rows[0].Cells.Version {
+			t.Fatalf("%s: version %d, the first row's %d", what, p.Version, p.Rows[0].Cells.Version)
+		}
+		before = int(p.Version)
+	}
+	same(t, what+", by pages", got, want)
 }
 
 // What a search looks at: texts, not who sent a message or messaging's

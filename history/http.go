@@ -88,30 +88,37 @@ func Handler(f *trak.File) http.Handler {
 //	turn=T               the page from the first item of turn T on
 //	after=V              the items after version V, as they come; wait=S
 //	                     waits up to S seconds (60 at most) for one
-//	q=TEXT               only items whose text holds TEXT, in any case of a
-//	                     to z, or for a program its file, how it ended or
-//	                     its output's head or tail; with offset and limit
-//	                     it counts them all, with before=V instead it gives
+//	q=TEXT               only items whose text holds TEXT, in any case,
+//	                     or for a program its file, how it ended or its
+//	                     output's head or tail; with offset and limit it
+//	                     counts them all, with before=V instead it gives
 //	                     the newest limit matches before version V (0: of
 //	                     all) and reads no further back than it needs
 //	text=KIND            plain text instead, as `history KIND` prints it,
 //	                     with last=N, range=A:B, grep=TEXT and full=1
 //
 // An error is {"error": ...}. Past Options.Waiters requests that wait at
-// once, one that would wait gets 503, with Retry-After.
+// once, one that would wait gets 503, with Retry-After; past
+// Options.Searches searches at once, so does a search.
 func (o Options) Handler() http.Handler {
-	waiters := int64(o.Waiters)
+	waiters, searches := int64(o.Waiters), int64(o.Searches)
 	if waiters <= 0 {
 		waiters = 64
 	}
-	var waiting atomic.Int64
-	gate := func() (release func(), ok bool) {
-		if waiting.Add(1) > waiters {
-			waiting.Add(-1)
-			return nil, false
-		}
-		return func() { waiting.Add(-1) }, true
+	if searches <= 0 {
+		searches = 4
 	}
+	var waiting, searching atomic.Int64
+	places := func(n *atomic.Int64, most int64) func() (func(), bool) {
+		return func() (release func(), ok bool) {
+			if n.Add(1) > most {
+				n.Add(-1)
+				return nil, false
+			}
+			return func() { n.Add(-1) }, true
+		}
+	}
+	gate, search := places(&waiting, waiters), places(&searching, searches)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
@@ -122,10 +129,19 @@ func (o Options) Handler() http.Handler {
 			err = errMethod
 		case r.URL.Query().Has("text"):
 			err = text(w, o.File(), get)
-		default:
-			if p, err = serve(r.Context(), o.File(), get, gate); err == nil {
-				json.NewEncoder(w).Encode(p)
+		case get("q") != "":
+			release, ok := search()
+			if !ok {
+				err = errSearches
+				break
 			}
+			p, err = serve(r.Context(), o.File(), get, gate)
+			release()
+		default:
+			p, err = serve(r.Context(), o.File(), get, gate)
+		}
+		if p != nil && err == nil {
+			json.NewEncoder(w).Encode(p)
 		}
 		code := http.StatusInternalServerError
 		switch {
@@ -137,7 +153,7 @@ func (o Options) Handler() http.Handler {
 			code = http.StatusBadRequest
 		case errors.Is(err, errMethod):
 			code = http.StatusMethodNotAllowed
-		case errors.Is(err, errBusy):
+		case errors.Is(err, errBusy), errors.Is(err, errSearches):
 			w.Header().Set("Retry-After", "2")
 			code = http.StatusServiceUnavailable
 		}
@@ -147,9 +163,10 @@ func (o Options) Handler() http.Handler {
 }
 
 var (
-	errAsk    = errors.New("bad request")
-	errMethod = errors.New("GET only")
-	errBusy   = errors.New("too many requests wait for the record; try again")
+	errAsk      = errors.New("bad request")
+	errMethod   = errors.New("GET only")
+	errBusy     = errors.New("too many requests wait for the record; try again")
+	errSearches = errors.New("too many searches at once; try again")
 )
 
 // text answers text=KIND with the command's lines, as they are read. Nothing
@@ -336,63 +353,62 @@ func (s *session) page(p *Page, names []string, a ask) (err error) {
 	return err
 }
 
-// search answers with q, from trak's Search of the session's appends,
-// newest first, which reads the file in large pieces and parses only those
-// that hold the text. A hit is in an item's own append, so its version is
-// the item's, or in a program's file or end, appended later; then the
-// program's version is read. Matches newer than the hit being read are all
-// known, so with before= the search stops once limit and one more are.
+// match is an item that a search found: its list, row and version.
+type match struct {
+	list         string
+	row, version uint64
+}
+
+// search answers with q. Matches are found by searchFile, or where q has
+// too little ASCII for trak's Search to look for, by scan. The newest n
+// are wanted with before=, limit and one more, to know whether there are
+// more, and with offset=-K up to limit, K, of a count of all.
 func (s *session) search(ctx context.Context, f *trak.File, p *Page, names []string, q string, a ask) error {
-	type match struct {
-		list         string
-		row, version uint64
+	var n uint64 // the newest n are wanted; 0: all
+	switch {
+	case a.before >= 0:
+		n = a.limit + 1
+	case a.offset < 0 && uint64(-a.offset) <= a.limit:
+		n = uint64(-a.offset)
+	}
+	before := uint64(math.MaxUint64)
+	if a.before > 0 {
+		before = uint64(a.before)
 	}
 	var all []match
-	seen := map[string]bool{}
-	before := uint64(a.before)
-	if a.before <= 0 {
-		before = math.MaxUint64
-	}
-	settled := func(v uint64) (n uint64) { // the matches above v
-		for _, m := range all {
-			if m.version > v {
-				n++
-			}
-		}
-		return n
-	}
+	var total uint64
 	var err error
-	query := trak.Query{Text: q, Fold: true, Under: s.at, Before: s.v.Version() + 1}
-	serr := f.Search(ctx, query, func(h trak.Hit) bool {
-		list, rest, _ := strings.Cut(strings.TrimPrefix(h.Leaf, s.at+"."), ".")
-		number, field, _ := strings.Cut(rest, ".")
-		row, perr := strconv.ParseUint(number, 10, 64)
-		at := s.at + "." + list + "." + number
-		own := h.Path == at && (field == "" || field == "text")
-		output := list == "programs" && (strings.HasPrefix(field, "output.") ||
-			strings.HasPrefix(field, "end.") && slices.Contains([]string{"how", "head", "tail"}, field[strings.LastIndex(field, ".")+1:]))
-		if perr == nil && (own || output) && slices.Contains(names, list) && !seen[at] {
-			seen[at] = true
-			m := match{list, row, h.Version}
-			if !own {
-				m.version, err = version(s.lists[list], row)
-			}
-			if m.version < before {
-				all = append(all, m)
-			}
+	switch run, lower := ascii(q), strings.ToLower(q); {
+	case run == q || len(run) >= minRun:
+		if run == q {
+			lower = ""
 		}
-		return err == nil && !(a.before >= 0 && uint64(len(all)) > a.limit && settled(h.Version) > a.limit)
-	})
-	if err = errors.Join(err, serr); err != nil {
+		var dense bool
+		all, total, dense, err = s.searchFile(ctx, f, names, run, lower, n, before, a.before >= 0)
+		if dense && err == nil { // counting is cheaper by a scan
+			var every []match
+			every, err = s.scan(ctx, names, strings.ToLower(q), before)
+			total = uint64(len(every))
+		}
+	default:
+		all, err = s.scan(ctx, names, lower, before)
+		total = uint64(len(all))
+	}
+	if err != nil {
 		return err
 	}
 	slices.SortFunc(all, func(x, y match) int { return cmp.Compare(x.version, y.version) })
-	p.Total = uint64(len(all))
-	if a.before >= 0 { // the newest limit, and whether there are more
-		p.More = p.Total > a.limit
-		all = all[p.Total-min(p.Total, a.limit):]
+	found := uint64(len(all))
+	switch {
+	case a.before >= 0: // the newest limit, and whether there are more
+		p.More = found > a.limit
+		all = all[found-min(found, a.limit):]
 		p.Total = uint64(len(all))
-	} else {
+	case n > 0: // the newest K of total, which are the offset=-K page
+		all = all[found-min(found, n):]
+		p.Total, p.Offset = total, total-uint64(len(all))
+	default:
+		p.Total = found
 		if a.offset < 0 {
 			a.offset = max(int64(p.Total)+a.offset, 0)
 		}
@@ -412,6 +428,154 @@ func (s *session) search(ctx context.Context, f *trak.File, p *Page, names []str
 		p.Version = p.Rows[0].Cells.Version
 	}
 	return err
+}
+
+// minRun is the least ASCII that trak's Search is asked for, for a q with
+// other letters: fewer would be found in nearly every append, and a scan
+// costs less.
+const minRun = 3
+
+// stretch is about the appends between two of trak's index lines, of
+// which trak's Search parses those that hold the text.
+const stretch = 4000
+
+// ascii is the longest run of ASCII in q.
+func ascii(q string) string {
+	var best string
+	for start, i := 0, 0; i <= len(q); i++ {
+		if i == len(q) || q[i] >= 0x80 {
+			if i-start > len(best) {
+				best = q[start:i]
+			}
+			start = i + 1
+		}
+	}
+	return best
+}
+
+// holds tells whether an item's text, or a program's file, how it ended or
+// its output's head or tail, holds lower, in any case: the fields where
+// trak's hits are taken.
+func holds(it item, lower string) bool {
+	has := func(x string) bool { return strings.Contains(strings.ToLower(x), lower) }
+	return has(it.Text) || has(it.File) || it.End != nil && (has(it.End.How) || has(it.End.Head) || has(it.End.Tail))
+}
+
+// searchFile finds the matches of text from trak's Search of the session's
+// appends, newest first, which reads the file in large pieces and parses
+// only those that hold it, with a to z folded. If lower is not empty, text
+// is a part of the query, and each item found is read to check that it
+// holds lower, in any case.
+//
+// A hit is in an item's own append, so its version is the item's, or in a
+// program's file or end, appended later; then the program's version is
+// read, unless its row is at or past before's, which is found once. Matches
+// newer than the hit being read are all known, so once the newest n are,
+// it stops, or unless stop goes on only to count the matches, total,
+// reading no more versions. Where the newest n lay closer together than
+// the appends between two of trak's index lines, nearly every stretch of
+// the file holds the text and Search would parse it all, other sessions'
+// appends too: it stops then, dense, and the caller counts by a scan of
+// the session's own lists, which costs less.
+func (s *session) searchFile(ctx context.Context, f *trak.File, names []string, text, lower string, n, before uint64, stop bool) (all []match, total uint64, dense bool, err error) {
+	seen := map[string]bool{}
+	cut := map[string]uint64{} // a list's first row at version before or later
+	past := func(list string, row uint64) (bool, error) {
+		if before == math.MaxUint64 {
+			return false, nil
+		}
+		r, ok := cut[list]
+		if !ok {
+			var err error
+			if r, err = s.after(s.lists[list], before-1); err != nil {
+				return false, err
+			}
+			cut[list] = r
+		}
+		return row >= r, nil
+	}
+	settled := func(v uint64) bool { // n matches above v are known
+		k := uint64(0)
+		for _, m := range all {
+			if m.version > v {
+				k++
+			}
+		}
+		return k >= n
+	}
+	counting := false
+	query := trak.Query{Text: text, Fold: true, Under: s.at, Before: s.v.Version() + 1}
+	if !slices.Contains(names, "programs") { // every hit is an item's own
+		query.Before = min(query.Before, before)
+	}
+	serr := f.Search(ctx, query, func(h trak.Hit) bool {
+		list, rest, _ := strings.Cut(strings.TrimPrefix(h.Leaf, s.at+"."), ".")
+		number, field, _ := strings.Cut(rest, ".")
+		row, perr := strconv.ParseUint(number, 10, 64)
+		at := s.at + "." + list + "." + number
+		own := h.Path == at && (field == "" || field == "text")
+		output := list == "programs" && (strings.HasPrefix(field, "output.") ||
+			strings.HasPrefix(field, "end.") && slices.Contains([]string{"how", "head", "tail"}, field[strings.LastIndex(field, ".")+1:]))
+		if perr != nil || !(own || output) || !slices.Contains(names, list) || seen[at] {
+			return true
+		}
+		seen[at] = true
+		if lower != "" {
+			ok := false
+			if err = s.read(list, row, row+1, func(it item) error { ok = holds(it, lower); return nil }); err != nil || !ok {
+				return err == nil
+			}
+		}
+		if total++; counting {
+			return true
+		}
+		m := match{list, row, h.Version}
+		if !own {
+			var gone bool
+			if gone, err = past(list, row); err != nil || gone {
+				return err == nil
+			}
+			if m.version, err = version(s.lists[list], row); err != nil {
+				return false
+			}
+		}
+		if m.version < before {
+			all = append(all, m)
+		}
+		if n > 0 && uint64(len(all)) >= n && settled(h.Version) {
+			counting = true
+			dense = !stop && (s.v.Version()-h.Version)/n < stretch
+			return !stop && !dense
+		}
+		return true
+	})
+	return all, total, dense, errors.Join(err, serr)
+}
+
+// scan finds the matches by reading every item of the lists, for a q that
+// trak's Search can't look for.
+func (s *session) scan(ctx context.Context, names []string, lower string, before uint64) ([]match, error) {
+	var all []match
+	for _, name := range names {
+		c := &cursor{s: s, list: name, hi: s.lists[name].Len()}
+		for row := uint64(0); ; row++ {
+			if row%256 == 0 && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			it, err := c.peek()
+			if err != nil {
+				return nil, err
+			}
+			if it == nil {
+				break
+			}
+			if it.Version < before && holds(*it, lower) {
+				all = append(all, match{name, row, it.Version})
+			}
+			c.buf = c.buf[1:]
+		}
+	}
+	return all, nil
 }
 
 // row is an item as the handler shows it.
