@@ -70,13 +70,17 @@ A watchdog reply needs no start call. If the user wrote while a program runs, an
 type key struct{ session, program int }
 
 type state struct {
-	levels   [4]int
+	levels [4]int
+	// ending is held across a done's or blocked's Session.Done, which comes
+	// back only after its done event is told, so kind always names the call
+	// whose event comes.
+	ending   sync.Mutex
 	mu       sync.Mutex
 	sessions map[int]*host.Session
-	prompt   map[int]int      // a session's last reply: the prompt it answers
-	programs map[key]int      // a running program: the prompt it answers
-	starts   map[key]string   // a job's start message, until its program is recorded
-	blocked  map[key][]string // blocked's texts whose done events have not come
+	prompt   map[int]int    // a session's last reply: the prompt it answers
+	prompts  map[int][]int  // a session's programs, from 1: the prompt each answers
+	starts   map[key]string // a job's start message, until its program is recorded
+	kind     map[key]string // done or blocked, while its Session.Done runs
 }
 
 // Module is messaging with the defaults, for host.Options.Modules.
@@ -89,7 +93,7 @@ func New(o Options) host.Module {
 	}
 	lv := o.Levels
 	m := &state{levels: lv, sessions: map[int]*host.Session{}, prompt: map[int]int{},
-		programs: map[key]int{}, starts: map[key]string{}, blocked: map[key][]string{}}
+		prompts: map[int][]int{}, starts: map[key]string{}, kind: map[key]string{}}
 	return host.Module{
 		Name:    "messaging",
 		Prompt:  fmt.Sprintf(prompt, lv[0], lv[1], lv[2], lv[3]),
@@ -99,9 +103,11 @@ func New(o Options) host.Module {
 			_, problem := parse(reply, s.Prefix())
 			return problem
 		},
-		Started:  m.started,
-		Events:   m.event,
-		Commands: map[string]func(host.Call) int{"chat": m.chat, "blocked": m.block},
+		Started: m.started,
+		Events:  m.event,
+		// done is the host's, answered here too, so that each done event
+		// is known to be done's or blocked's.
+		Commands: map[string]func(host.Call) int{"chat": m.chat, "done": m.end("done"), "blocked": m.end("blocked")},
 		Words:    []string{"start"},
 	}
 }
@@ -127,50 +133,51 @@ func (m *state) started(s *host.Session, n int, kind, program string) {
 // It runs for every event, pieces of replies and output too, so it returns
 // at once for those. done means STOP was asked for: the program may still run.
 func (m *state) event(e host.Event) {
-	end := strings.HasPrefix(e.Kind, "programs.") && strings.HasSuffix(e.Kind, ".end")
-	if e.Kind != "replies" && e.Kind != "programs" && e.Kind != "done" && !end {
+	if e.Kind != "replies" && e.Kind != "programs" && e.Kind != "done" {
 		return
 	}
 	k := key{e.Session, e.Program}
 	var kind, text string // a message to add
 	m.mu.Lock()
 	s := m.sessions[e.Session]
-	switch {
-	case e.Kind == "replies":
+	switch e.Kind {
+	case "replies":
 		m.prompt[e.Session] = e.Prompt
-	case e.Kind == "programs":
-		m.programs[k] = m.prompt[e.Session]
+	case "programs":
+		p := m.prompts[e.Session]
+		for len(p) < e.Program { // after a restart programs go on from the record's
+			p = append(p, m.prompt[e.Session])
+		}
+		m.prompts[e.Session] = p
 		if t, ok := m.starts[k]; ok {
 			kind, text = "start", t
 			delete(m.starts, k)
 		}
-	case e.Kind == "done":
-		// A done event of blocked's has its text; one of the host's done may
-		// come first, as in "done x; blocked y", so the text says which.
+	case "done":
 		kind, text = "done", e.Text
-		if b := m.blocked[k]; len(b) > 0 && b[0] == e.Text {
-			kind, m.blocked[k] = "blocked", b[1:]
+		if b := m.kind[k]; b != "" {
+			kind = b
 		}
-	case end:
-		delete(m.programs, k)
-		delete(m.blocked, k)
 	}
 	m.mu.Unlock()
-	if text = strings.TrimRight(text, "\n"); strings.TrimSpace(text) != "" {
-		m.add(s, k, kind, text, false)
+	if text = strings.TrimRight(text, "\n"); s != nil && strings.TrimSpace(text) != "" {
+		if err := m.add(s, k, kind, text, false); err != nil && s.Err() == nil {
+			s.Note(fmt.Sprintf("messaging: the agent's %s message was not recorded: %v", kind, err))
+		}
 	}
 }
 
-// add appends one message. In a hook an error has nowhere to go: a record
-// that can't be written breaks the session anyway.
+// add appends one message, with the prompt its program answers: known after
+// the program has ended too, as for a chat from a job left in the
+// background.
 func (m *state) add(s *host.Session, k key, kind, text string, watchdog bool) error {
-	if s == nil {
-		return fmt.Errorf("unknown session %d", k.session)
-	}
 	m.mu.Lock()
-	p := m.programs[k]
+	p, prompt := m.prompts[k.session], 0
+	if k.program <= len(p) {
+		prompt = p[k.program-1]
+	}
 	m.mu.Unlock()
-	return s.Append("messages", Message{"agent", kind, clean(text), k.program, p, watchdog})
+	return s.Append("messages", Message{"agent", kind, clean(text), k.program, prompt, watchdog})
 }
 
 // text is a command's TEXT. shell gives standard input's text for an
@@ -183,9 +190,6 @@ func (m *state) chat(c host.Call) int {
 		fmt.Fprintf(c.Out, "usage: %s chat TEXT\n", c.Session.Prefix())
 		return 2
 	}
-	m.mu.Lock()
-	m.sessions[c.Session.Number()] = c.Session
-	m.mu.Unlock()
 	if err := m.add(c.Session, key{c.Session.Number(), c.Program}, "chat", t, c.Watchdog); err != nil {
 		fmt.Fprintln(c.Out, err)
 		return 1
@@ -193,28 +197,33 @@ func (m *state) chat(c host.Call) int {
 	return 0
 }
 
-func (m *state) block(c host.Call) int {
-	t, p := text(c), c.Session.Prefix()
-	switch {
-	case strings.TrimSpace(t) == "":
-		fmt.Fprintf(c.Out, "usage: %s blocked TEXT, the question for the user\n", p)
-		return 2
-	case c.Watchdog:
-		fmt.Fprintf(c.Out, "not for watchdog programs; answer the user with %s chat TEXT\n", p)
-		return 2
-	}
-	k := key{c.Session.Number(), c.Program}
-	m.mu.Lock()
-	m.blocked[k] = append(m.blocked[k], t)
-	m.mu.Unlock()
-	if err := c.Session.Done(c.Program, t); err != nil {
-		m.mu.Lock()
-		if b := m.blocked[k]; len(b) > 0 {
-			m.blocked[k] = b[:len(b)-1]
+// end is done or blocked: the host's done, whose event then carries kind.
+func (m *state) end(kind string) func(host.Call) int {
+	return func(c host.Call) int {
+		t, p := text(c), c.Session.Prefix()
+		switch {
+		case kind == "done":
+		case strings.TrimSpace(t) == "":
+			fmt.Fprintf(c.Out, "usage: %s blocked TEXT, the question for the user\n", p)
+			return 2
+		case c.Watchdog:
+			fmt.Fprintf(c.Out, "not for watchdog programs; answer the user with %s chat TEXT\n", p)
+			return 2
 		}
+		k := key{c.Session.Number(), c.Program}
+		m.ending.Lock()
+		defer m.ending.Unlock()
+		m.mu.Lock()
+		m.kind[k] = kind
 		m.mu.Unlock()
-		fmt.Fprintln(c.Out, err)
-		return 1
+		err := c.Session.Done(c.Program, t)
+		m.mu.Lock()
+		delete(m.kind, k)
+		m.mu.Unlock()
+		if err != nil {
+			fmt.Fprintln(c.Out, err)
+			return 1
+		}
+		return 0
 	}
-	return 0
 }
