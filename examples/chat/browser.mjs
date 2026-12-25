@@ -246,14 +246,20 @@ try {
     await page.evaluate(() => { window.__up = 0; document.addEventListener('mouseup', () => { window.__up = performance.now(); }, { once: true, capture: true }); });
     await page.mouse.move(x, y);
     await page.mouse.down();
-    for (let k = 1; k <= 20; k++) { await page.mouse.move(x, y + (0.4 - from) * (track - len) * k / 20); await sleep(16); }
+    const path = [];
+    const where = () => page.$eval('#chat .b-scroller', (s) => (s.scrollTop / (s.scrollHeight - s.clientHeight) * 100).toFixed(0));
+    for (let k = 1; k <= 20; k++) {
+      await page.mouse.move(x, y + (0.4 - from) * (track - len) * k / 20);
+      await sleep(16);
+      if (k % 5 === 0) path.push(await where());
+    }
     await page.mouse.up();
     const up = await page.evaluate(() => window.__up || performance.now());
     const t = (await page.evaluate(() => window.__shown())) - up;
     const at = await page.$eval('#chat .b-scroller', (s) => s.scrollTop / (s.scrollHeight - s.clientHeight));
     const r = await right();
     check(g.bar > 0 && at < 0.8 && r.turn === r.want && t < 100, // the thumb's least length is the browser's: where it ends is about
-      `a drag of the thumb (${g.bar} px wide) to ${(at * 100).toFixed(1)}%: row ${r.i}, ${r.turn} as history has it, shown ${ms(t)} after the mouse let go (target 100 ms)`);
+      `a drag of the thumb (${g.bar} px wide) to ${(at * 100).toFixed(1)}%: row ${r.i}, ${r.turn} as history has it, shown ${ms(t)} after the mouse let go (target 100 ms); on the way ${path.join(', ')}%`);
   }
 
   // Every turn is reachable: the first, the last and some at random land on
@@ -275,7 +281,12 @@ try {
         const t0 = performance.now();
         const done = document.getElementById('chat').find(turn);
         const t1 = await window.__shown((rows) => rows.some((r) => r.classList.contains('b-hit') && r.textContent.includes(want.turn) && r.textContent.includes(want.text)))
-          .catch((err) => err.message);
+          .catch(async (err) => {
+            const p = await (await fetch(`/api/history?session=1&lists=inbox,agent,programs,replies&turn=${turn}&limit=6`)).json();
+            const hit = document.querySelector('#chat .b-hit')?.getAttribute('aria-posinset');
+            return `${err.message}; the hit is row ${hit}, the top row ${window.__top()?.getAttribute('aria-posinset')}; history from ${p.offset}: ` +
+              p.rows.map((r) => `${r.cells.kind}/${r.cells.use || ''}/${r.cells.turn}`).join(' ');
+          });
         await done;
         return typeof t1 === 'string' ? t1 : t1 - t0;
       }, { turn, want });
