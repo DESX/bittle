@@ -8,6 +8,7 @@ import (
 	"net"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // The askpass gives ssh only what follows the server's "ok": any other
@@ -45,6 +46,27 @@ func TestAskpassNeedsOK(t *testing.T) {
 		l.Close()
 		if got != c.ok || !c.ok && out.Len() > 0 {
 			t.Errorf("reply %q: %v, gave ssh %q", c.reply, got, out.String())
+		}
+	}
+}
+
+// Tokens bound together do not expire while one of them asks, however long
+// the person takes; once none asks, their shared life counts.
+func TestBoundTokensLiveWhileOneAsks(t *testing.T) {
+	now := time.Now()
+	past, later := now.Add(-time.Second), now.Add(time.Second)
+	for _, c := range []struct {
+		t       ticket
+		expired bool
+	}{
+		{ticket{until: past}, true},
+		{ticket{until: later}, false},
+		{ticket{until: later, bind: &binding{until: past}}, true},
+		{ticket{until: past, bind: &binding{until: later}}, false},
+		{ticket{until: past, bind: &binding{until: past, busy: 1}}, false}, // a hop of its chain asks
+	} {
+		if got := c.t.expired(now); got != c.expired {
+			t.Errorf("%+v %+v: expired %v", c.t, c.t.bind, got)
 		}
 	}
 }
