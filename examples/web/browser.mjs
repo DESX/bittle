@@ -7,7 +7,9 @@
 //
 // It builds the host and runs it on a free port, logs in through the printed
 // link, starts a session, sends, sees the state change live in the status
-// widget and the table, stops, renames, moves and hides, then restarts the
+// widget and the table; in the sessions widget stops, renames, moves, hides,
+// shows hidden and unhides, picks by click and by keyboard, and follows a
+// rename from another page; then restarts the
 // host on the same port and checks that the page comes back by itself and
 // still follows. Guard's CSP is never broken and nothing is logged as an
 // error, but the refused connections while the host is down.
@@ -29,7 +31,7 @@ const began = Date.now();
 const failures = [];
 const check = (ok, what) => { console.log((ok ? 'ok   ' : 'FAIL ') + what); if (!ok) failures.push(what); };
 
-for (const f of ['web/client.js', 'web/status.js', 'examples/web/app.js']) {
+for (const f of ['web/client.js', 'web/status.js', 'web/sessions.js', 'examples/web/app.js']) {
   check(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write|setAttribute\(['"]style/.test(readFileSync(f, 'utf8')),
     `${f} never writes HTML or a style attribute`);
 }
@@ -106,26 +108,68 @@ try {
   await page.locator('#status .b-time', { hasText: /for [1-9] s/ }).waitFor();
   check(true, 'the status counts how long');
 
+  const w = (sel, o) => page.locator('#sessions ' + sel, o); // in the sessions widget
   t = Date.now();
-  await page.click('#stop');
+  await w('.b-stop').click();
   await page.locator('#status .b-what', { hasText: 'idle' }).waitFor();
   const toIdle = Date.now() - t;
-  check(await page.locator('#status .b-doing').textContent() === '', `stopped: idle after ${toIdle} ms`);
+  check(await page.locator('#status .b-doing').textContent() === '', `stopped from the widget: idle after ${toIdle} ms`);
+  check(await w('.b-stop').isDisabled(), 'Stop is off while the session is idle');
 
-  // Rename, move, hide.
-  await page.fill('#rename input', 'renamed');
-  await page.click('#rename button');
+  // Rename, move, hide, show hidden, unhide: all in the widget.
+  await w('.b-rename input').fill('renamed');
+  await w('.b-rename button').click();
   await row('renamed').waitFor();
-  await page.fill('#move input', 'elsewhere');
-  await page.click('#move button');
+  await w('legend', { hasText: 'renamed' }).waitFor();
+  await w('.b-move input').fill('elsewhere');
+  await w('.b-move input').press('Enter');
   await row('elsewhere').waitFor();
-  await page.click('#hide');
+  await w('.b-hide').click();
   await row('renamed').waitFor({ state: 'detached' });
-  await page.check('#hidden');
-  await row('renamed').waitFor();
+  check(await w('.b-hide').textContent() === 'Unhide', 'a hidden session can be unhidden');
   check(await page.evaluate(async () => (await (await fetch('/api/sessions/1')).json()).hidden), 'the record says hidden');
-  check(true, 'renamed, moved and hidden; a hidden session shows when asked for');
-  check(await page.textContent('#error') === '', 'no action failed');
+  await w('.b-show input').check();
+  await row('renamed').waitFor();
+  await w('.b-hide').click();
+  await w('.b-show input').uncheck();
+  await row('renamed').waitFor();
+  check(!await page.evaluate(async () => (await (await fetch('/api/sessions/1')).json()).hidden), 'unhidden');
+  check(true, 'renamed, moved (Enter in the box), hidden, shown when asked for, and unhidden');
+
+  // Select: by click and by keyboard, as {n}; the page shows that session.
+  await page.evaluate(() => {
+    window.__picked = [];
+    document.addEventListener('select', (e) => { if (e.target.id === 'sessions') window.__picked.push(e.detail?.n); });
+  });
+  await page.fill('#start input[name=name]', 'second');
+  await page.click('#start button');
+  await row('second').waitFor();
+  await row('renamed').click();
+  await page.locator('#status .b-name', { hasText: 'renamed' }).waitFor();
+  await w('.b-scroller').focus();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  await page.locator('#status .b-name', { hasText: 'second' }).waitFor();
+  await w('.b-rename input').selectText(); // a native select event must not pass for a pick
+  let picked = await page.evaluate(() => window.__picked);
+  check(JSON.stringify(picked) === '[1,2]', `select fired with the session's number, by click and by Enter: ${JSON.stringify(picked)}`);
+  await w('.b-rename input').focus();
+  await page.keyboard.press('Tab');
+  check(await page.evaluate(() => document.activeElement.textContent) === 'Rename', 'the actions are reached with Tab');
+
+  // Another client renames the picked session: the list and the widget follow.
+  const other = await page.context().newPage();
+  other.on('console', (m) => { if (m.type() === 'error') errors.push('other: ' + m.text()); });
+  await other.goto(`http://${first.addr}/`);
+  t = Date.now();
+  await other.evaluate(() => fetch('/api/sessions/2/rename', { method: 'POST', headers: { 'X-Bittle': '1' }, body: '{"name":"from afar"}' }));
+  await row('from afar').waitFor();
+  await w('legend', { hasText: 'from afar' }).waitFor();
+  check(await w('.b-rename input').inputValue() === 'from afar', `another client's rename shown live, in ${Date.now() - t} ms`);
+  await other.close();
+  check(await page.textContent('#error') === '' && await page.textContent('#sessions > .bittle-error') === '', 'no action failed');
+  await row('renamed').click();
+  await page.locator('#status .b-name', { hasText: 'renamed' }).waitFor();
 
   // A restart: the page notices, comes back by itself and still follows.
   down = true;
@@ -142,7 +186,7 @@ try {
   await page.fill('#send textarea', 'again');
   await page.click('#send button');
   await page.locator('#status .b-what', { hasText: 'running' }).waitFor();
-  await page.click('#stop');
+  await w('.b-stop').click();
   await page.locator('#status .b-what', { hasText: 'idle' }).waitFor();
   check(await page.textContent('#error') === '', 'after the restart a send runs and a stop stops, live');
 

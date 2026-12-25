@@ -1,82 +1,53 @@
-// The example's page: the sessions table, the status of the one picked, and
-// its actions, all through client.js.
-import { get, post, subscribe, connection } from '/widgets/client.js';
-import '/widgets/table.js';
+// The example's page: the sessions widget, the status of the one picked,
+// and a send box, all through client.js.
+import { post, connection } from '/widgets/client.js';
+import '/widgets/sessions.js';
 import '/widgets/status.js';
 
 const $ = (id) => document.getElementById(id);
-const table = $('sessions');
-const status = $('status');
+const sessions = $('sessions');
 const detail = $('detail');
-let current = null; // the picked session, as web last showed it
+let current = 0; // the picked session's number
 
 function problem(err) { $('error').textContent = err ? err.message || String(err) : ''; }
 
-// act runs one action and shows what went wrong.
-async function act(fn) {
-  try {
-    problem(null);
-    const s = await fn();
-    if (s && s.id && current && s.id === current.id) show(s);
-    table.refresh();
-    return s;
-  } catch (err) {
-    problem(err);
-  }
+function show(n) {
+  current = n;
+  $('status').session = n;
+  detail.toggleAttribute('data-none', !n);
 }
-
-function show(s) {
-  current = s;
-  if (s) {
-    detail.removeAttribute('data-none');
-    status.session = s.n;
-    $('hide').textContent = s.hidden ? 'Show' : 'Hide';
-  } else detail.setAttribute('data-none', '');
-}
-show(null);
-
-table.addEventListener('select', (e) => act(async () => {
-  const s = await get(`sessions/${e.detail.id}`);
-  show(s);
-  $('rename').elements.name.value = s.name;
-  $('move').elements.folder.value = s.folder;
-}));
+show(0);
+sessions.addEventListener('select', (e) => { problem(null); show(e.detail.n); });
 
 function form(id, fn) {
-  $(id).addEventListener('submit', (e) => {
+  $(id).addEventListener('submit', async (e) => {
     e.preventDefault();
-    act(() => fn(e.target.elements));
+    try {
+      problem(null);
+      await fn(e.target.elements);
+    } catch (err) {
+      problem(err);
+    }
   });
 }
 form('start', async (f) => {
   const s = await post('sessions', { name: f.name.value, folder: f.folder.value });
   f.name.value = '';
-  show(s);
-  table.selected = s.id;
-  return s;
+  sessions.selected = s.n;
+  sessions.refresh();
+  show(s.n);
 });
 form('send', async (f) => {
   const text = f.text.value;
   f.text.value = '';
   try {
-    return await post(`sessions/${current.n}/send`, { text });
+    await post(`sessions/${current}/send`, { text });
   } catch (err) {
     f.text.value = text; // the text comes back if the send fails
     throw err;
   }
 });
-form('rename', (f) => post(`sessions/${current.n}/rename`, { name: f.name.value }));
-form('move', (f) => post(`sessions/${current.n}/move`, { folder: f.folder.value }));
-$('stop').addEventListener('click', () => act(() => post(`sessions/${current.n}/stop`)));
-$('hide').addEventListener('click', () => act(() => post(`sessions/${current.n}/hide`, { hidden: !current.hidden })));
-$('hidden').addEventListener('change', (e) => table.setAttribute('src', '/api/sessions' + (e.target.checked ? '?hidden=1' : '')));
 
-// The table follows the events, at most a few times a second.
-let soon = 0;
-subscribe((e) => {
-  if (e.kind === 'part' || e.kind === 'events' || e.kind === 'kernel') return;
-  if (!soon) soon = setTimeout(() => { soon = 0; table.refresh(); }, 150);
-});
 connection(({ state, error }) => {
   const c = $('connection');
   c.dataset.state = state;

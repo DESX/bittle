@@ -10,7 +10,5 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: 3fr 2fr; }
 form { display: flex; gap: 6px; }
 #send { flex-direction: column; }
 textarea, input { font: inherit; color: inherit; background: var(--bittle-bg); border: 1px solid var(--bittle-line); border-radius: 4px; padding: 4px 6px; }
-.actions { display: flex; flex-wrap: wrap; gap: 6px; }
-.actions input { width: 9em; }
-#detail[data-none] form, #detail[data-none] .actions { opacity: 0.5; pointer-events: none; }
+#detail[data-none] form { opacity: 0.5; pointer-events: none; }
 @media (max-width: 700px) { main { grid-template-columns: 1fr; grid-template-rows: 1fr auto; } }
