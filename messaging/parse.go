@@ -55,6 +55,8 @@ func parse(reply, p string) (st start, problem string) {
 		return st, "A quote in your start call is never closed, so bash would read the rest of the reply as its message. Close it, such as: " + example
 	case c.redirect || len(c.heredocs) > 0:
 		return st, "Your start call has a redirection (<, >, a heredoc, or <(...)), which bash would act on. Quote the message instead, such as: " + example
+	case c.ansi:
+		return st, "Your start call has a $'...' quote. Write the message in double quotes, such as: " + example
 	case c.paren:
 		return st, "Your start call has a ( or ) outside quotes, which bash fails on. Quote the message, such as: " + example
 	}
@@ -100,6 +102,7 @@ type cmd struct {
 	redirect bool     // a <, >, &> or |& outside quotes, but a heredoc
 	paren    bool     // a ( or ) outside quotes and substitutions
 	expand   bool     // a $(...), `...`, ${...} or $[...], quoted or not: the reader stops there
+	ansi     bool     // a $'...'
 	heredocs []heredoc
 }
 
@@ -167,7 +170,7 @@ func blank(text string) bool {
 }
 
 // command splits the first command of src into words as bash would: quotes
-// '...', "..." and $'...' with its escapes, and backslash escapes. It stops
+// '...' and "...", and backslash escapes; $'...' is marked and skipped. It stops
 // at an unquoted newline, ;, &, | or comment, and at a $(...), `...`,
 // ${...} or $[...], which it does not read: bash may run or fail on what
 // they hold. A heredoc operator and its word are not words; other
@@ -246,10 +249,9 @@ func command(src string) (c cmd) {
 		case ch == '`' || ch == '$' && strings.IndexByte("({[", at(src, i+1)) >= 0:
 			c.expand = true
 			return c
-		case ch == '$' && at(src, i+1) == '\'':
+		case ch == '$' && at(src, i+1) == '\'': // read to its end only: a start call refuses it
 			k := skip(src, i+1)
-			j = shift(ansiC(src[k+1:], &w), k+1-i)
-			quoted = true
+			j, quoted, c.ansi = shift(ansiEnd(src[k+1:]), k+1-i), true, true
 		case ch == '"' || ch == '$' && at(src, i+1) == '"': // $"..." is translated: as "..."
 			k := i
 			if ch == '$' {
@@ -320,56 +322,14 @@ func dquote(s string, w *strings.Builder) int {
 	return -1
 }
 
-// ansiC copies the inside of $'...' to w with its escapes made, as bash
-// makes them, s starting after the quote, and returns the closing quote's
-// place in s, or -1.
-func ansiC(s string, w *strings.Builder) int {
-	esc := map[byte]string{'n': "\n", 't': "\t", 'r': "\r", 'e': "\x1b", 'E': "\x1b", 'a': "\a", 'b': "\b",
-		'f': "\f", 'v': "\v", '\\': "\\", '\'': "'", '"': "\"", '?': "?"}
-	digits := func(s string, max int, ok func(byte) bool) string {
-		n := 0
-		for n < max && n < len(s) && ok(s[n]) {
-			n++
-		}
-		return s[:n]
-	}
-	hex := func(c byte) bool { return strings.IndexByte("0123456789abcdefABCDEF", c) >= 0 }
+// ansiEnd is the place of the quote that ends a $'...' in s, which starts
+// after its opening quote, or -1.
+func ansiEnd(s string) int {
 	for i := 0; i < len(s); i++ {
-		if s[i] == '\'' {
-			return i
-		}
-		if s[i] != '\\' || i+1 == len(s) {
-			w.WriteByte(s[i])
-			continue
-		}
-		i++
-		c := s[i]
-		if e, ok := esc[c]; ok {
-			w.WriteString(e)
-			continue
-		}
-		var d string
-		base, max := 16, map[byte]int{'x': 2, 'u': 4, 'U': 8}[c]
-		switch {
-		case max > 0:
-			d = digits(s[i+1:], max, hex)
-		case c >= '0' && c <= '7':
-			base, d = 8, digits(s[i:], 3, func(c byte) bool { return c >= '0' && c <= '7' })
-			i--
-		case c == 'c' && i+1 < len(s):
+		if s[i] == '\\' {
 			i++
-			w.WriteByte(s[i] & 0x1f)
-			continue
-		}
-		if d == "" {
-			w.WriteString(s[i-1 : i+1]) // not an escape: kept, as bash keeps it
-			continue
-		}
-		n, _ := strconv.ParseUint(d, base, 32)
-		if i += len(d); c == 'u' || c == 'U' {
-			w.WriteRune(rune(n))
-		} else {
-			w.WriteByte(byte(n))
+		} else if s[i] == '\'' {
+			return i
 		}
 	}
 	return -1
