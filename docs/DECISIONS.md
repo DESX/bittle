@@ -371,3 +371,10 @@ done | awk '{print; for (i = 2; i <= 5; i++) t[i] += $i} END {print "total", t[2
   * Moved to `term`'s tests: two sessions and switching (TwoSessions), the end of the input (EndOfInput), a second harness on the same file refused by trak's lock (SecondHarness), and Stop (the `:stop` half of Abort).
   * Already covered: QuickCommand by `TestLoop`; LongCommandGoesOn by `TestWatchdog`; JobEndsWhileWatchdogReplies and MessageInDroppedWatchdogReply by `TestDroppedReplyKeepsMessage`; KilledHarness and KilledAnywhere by `TestResume`, `TestResumeWatchdogRequest` and `TestCrashWindows`, with shell's `TestCrash` for the programs a dead runner left; SameProgramAgain's stop by `TestSameProgram`; NoEndlessRetries by `TestFailingModel` and backend's `TestHTTPLarge`; OutputCap by shell's `TestMaxOutput` and `TestLowDisk`; Completions (the key, a 503, a reply cut at the length limit, keep-alive comments, the usage, a cancel mid-stream) by backend's HTTP tests and the connections leakage test.
   * Dropped: Size, the parser of the harness's `-max-output` flag, which `bittle term` does not have; the turnover file and the trace lines, which the record replaces.
+
+## The README's own agent, ask and restart
+
+* The README shows `examples/ask/main.go` whole, and `TestREADME` there fails when the two differ, so what a reader copies is what the tests build and run.
+* `ask` keeps its record in the folder it is asked about, `.bittle/ask.trak`, not in a temporary one: trak's lock then stops two `ask`s in one folder, whose sessions would both be session 1 and want one runner's folder. A question left over from an interrupted run is stopped, so it does not go on beside the new one.
+* `restart` keeps its place in the output file itself (its number of lines), not in a second file: a kill between two writes would make the two disagree.
+* README's commands name the branch `kernel`, since GitHub's `main` still holds the older program. When `kernel` is merged, `-b kernel`, `@kernel` and the sentence that says so go.
