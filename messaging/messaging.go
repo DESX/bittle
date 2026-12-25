@@ -36,6 +36,20 @@ type Message struct {
 	Watchdog bool   `trak:"watchdog"` // from a watchdog program
 }
 
+// Read is the message that e, an event of a session's messages list, tells
+// of, read from h's record: for an application that shows them. ok is false
+// for any other event; err says why a message could not be read.
+func Read(h *host.Host, e host.Event) (m Message, ok bool, err error) {
+	if e.Kind != "messages" {
+		return m, false, nil
+	}
+	o, err := h.File().Latest().Object(e.Path)
+	if err == nil {
+		err = o.Decode(&m)
+	}
+	return m, true, err
+}
+
 const schemaSession = "  messages: list(agent_message),  # what the agent said to the person\n"
 
 const schemaTypes = `

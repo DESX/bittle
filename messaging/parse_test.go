@@ -74,7 +74,7 @@ func TestParse(t *testing.T) {
 		{"start, ansi-c quote", `bittle start 1 $'it\'s'`, 0, "", false, "double quotes"},
 		{"start, ansi-c quote never closed", `bittle start 1 $'it\'`, 0, "", false, "never closed"},
 		{"done, ansi-c quote", `bittle done $'it\'s'`, 0, "", true, ""},
-		{"start, escape characters dropped", `bittle start 1 "a`+"\x1b"+`[2Khidden"`, 1, "a[2Khidden", false, ""},
+		{"start, escape characters dropped", `bittle start 1 "a` + "\x1b" + `[2Khidden"`, 1, "a[2Khidden", false, ""},
 		{"start, then or", "bittle start 1 x || a", 1, "x", false, ""},
 		{"start, comment", "bittle start 1 x # c\na", 1, "x", false, ""},
 		{"start, # in a word", "bittle start 1 x#y", 1, "x#y", false, ""},

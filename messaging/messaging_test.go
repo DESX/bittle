@@ -353,3 +353,25 @@ func TestNotRecorded(t *testing.T) {
 		}
 	}
 }
+
+// Read gives the message an event tells of, and nothing for other events.
+func TestRead(t *testing.T) {
+	r := open(t, host.Limits{}, backend.Replies("bittle done \"Read me.\""))
+	r.until(1)
+	v := r.h.File().Latest()
+	l, err := v.List("sessions.0.messages")
+	if err != nil {
+		t.Fatal(err)
+	}
+	it, _ := l.Item(0)
+	path := it.(*trak.Object).Path()
+	if m, ok, err := messaging.Read(r.h, host.Event{Session: 1, Kind: "messages", Path: path}); !ok || err != nil || m.Text != "Read me." {
+		t.Errorf("Read: %+v %v %v", m, ok, err)
+	}
+	if _, ok, _ := messaging.Read(r.h, host.Event{Kind: "programs"}); ok {
+		t.Error("Read took a programs event")
+	}
+	if _, ok, err := messaging.Read(r.h, host.Event{Kind: "messages", Path: "sessions.0.messages.9"}); !ok || err == nil {
+		t.Error("Read of a missing item gave no error")
+	}
+}
