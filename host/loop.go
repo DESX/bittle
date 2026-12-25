@@ -101,6 +101,12 @@ func Open(o Options) (*Host, error) {
 	}
 	_, statErr := os.Stat(o.File)
 	w, err := trak.OpenWriter(o.File, schema(o.Modules), &trak.Options{Now: o.Now})
+	var fe *trak.FormatError
+	if errors.As(err, &fe) {
+		// Not cut at the damage: what follows it may still be recovered by hand.
+		return nil, fmt.Errorf("%s is damaged at byte %d, so it can't be written to: %w. "+
+			"Its first part can still be read; move it aside to start a new record", o.File, fe.Offset, err)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -221,6 +221,9 @@ func (s *Settings) load(file string, logf func(string, ...any)) error {
 		return nil
 	}
 	defer f.Close()
+	if d := f.Damage(); d != nil && logf != nil {
+		logf("settings: %s is damaged, so only its first part is read: %v", file, d)
+	}
 	if f.Schema().Field("settings") == nil {
 		return nil // a file from before settings
 	}
