@@ -208,6 +208,29 @@ try {
     const b = await page.$eval('#table .b-cursor', (r) => ({ i: Number(r.dataset.i), top: r.getBoundingClientRect().top, bottom: r.getBoundingClientRect().bottom }));
     const view = await page.$eval('#table .b-scroller', (s) => s.getBoundingClientRect());
     check(b.i === a + 30 && b.bottom <= view.bottom + 1 && b.top >= view.top, `past the squeeze 30 downs move 30 rows and keep the cursor on screen (${a} to ${b.i})`);
+    // Jumps by the scrollbar past the squeeze: 1%, 50%, 99.9% and the very
+    // end, each to the rows the scrollbar maps to, as the endpoint has them.
+    for (const f of [0.01, 0.5, 0.999, 1]) {
+      const t0 = await page.evaluate((f) => {
+        const s = document.getElementById('table').scroller;
+        s.scrollTop = f === 1 ? s.scrollHeight : f * (s.scrollHeight - s.clientHeight);
+        return performance.now();
+      }, f);
+      const t = (await shown(page)) - t0;
+      const r = await page.evaluate(async () => {
+        const t = document.getElementById('table');
+        const s = t.scroller;
+        const rh = t.querySelector('.b-probe').getBoundingClientRect().height;
+        const area = s.clientHeight - t.head.offsetHeight;
+        const first = Math.floor(Math.min(s.scrollTop, 8e6 - area) * (t.total * rh - area) / (8e6 - area) / rh);
+        const rows = [...t.querySelectorAll('.b-rows > .b-row')].filter((r) => r.getBoundingClientRect().bottom > s.getBoundingClientRect().top + t.head.offsetHeight + 1);
+        const res = await fetch(`/rows?offset=${rows[0].dataset.i}&limit=1&sort=name`).then((r) => r.json());
+        const end = rows.filter((r) => r.getBoundingClientRect().bottom <= s.getBoundingClientRect().bottom + 1).at(-1);
+        return { first, i: Number(rows[0].dataset.i), name: rows[0].firstChild.textContent, want: res.rows[0].cells.name, end: Number(end.dataset.i), total: t.total };
+      });
+      const ok = Math.abs(r.first - r.i) <= 1 && r.name === r.want && (f < 1 || r.end === r.total - 1);
+      check(ok && t < 100, `a jump to ${f * 100}% of 1,000,000 rows: row ${r.i} (expected ${r.first}) is "${r.name}"${f === 1 ? `, the last row ${r.end} on screen` : ''}, shown in ${t.toFixed(0)} ms`);
+    }
     await close(page);
   }
 
