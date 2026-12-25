@@ -51,6 +51,7 @@ type Host struct {
 	stopped  chan struct{}
 	shut     sync.Once
 	shutErr  error
+	starting sync.WaitGroup // Runner.Run calls in flight, off the loop: Close waits for them too
 }
 
 // task is one thing for the loop to do. A quick task appends nothing, so it
@@ -490,7 +491,9 @@ func (h *Host) Close() error {
 			go func() { defer wg.Done(); stop() }()
 		}
 		over := make(chan struct{})
-		go func() { wg.Wait(); close(over) }()
+		// A start still in flight kills its job once it sees the host closed;
+		// until then its child may hold a copy of the record's locked file.
+		go func() { wg.Wait(); h.starting.Wait(); close(over) }()
 		select {
 		case <-over:
 		case <-time.After(wait):

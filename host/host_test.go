@@ -89,7 +89,9 @@ func newRunner(t *testing.T, dir string) func(RunnerConfig) (Runner, error) {
 				go func() {
 					defer conn.Close()
 					var args []string
-					json.NewDecoder(conn).Decode(&args)
+					if json.NewDecoder(conn).Decode(&args) != nil || len(args) == 0 {
+						return // a command killed before it asked
+					}
 					var n int
 					fmt.Sscan(args[0], &n)
 					var out strings.Builder
