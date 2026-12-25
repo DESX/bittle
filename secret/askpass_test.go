@@ -6,7 +6,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"net"
+	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -55,7 +58,7 @@ func TestAskpassNeedsOK(t *testing.T) {
 func TestBoundTokensLiveWhileOneAsks(t *testing.T) {
 	now := time.Now()
 	past, later := now.Add(-time.Second), now.Add(time.Second)
-	for _, c := range []struct {
+	for i, c := range []struct {
 		t       ticket
 		expired bool
 	}{
@@ -66,7 +69,42 @@ func TestBoundTokensLiveWhileOneAsks(t *testing.T) {
 		{ticket{until: past, bind: &binding{until: past, busy: 1}}, false}, // a hop of its chain asks
 	} {
 		if got := c.t.expired(now); got != c.expired {
-			t.Errorf("%+v %+v: expired %v", c.t, c.t.bind, got)
+			t.Errorf("case %d: expired %v, want %v", i, got, c.expired)
 		}
+	}
+}
+
+// While a token's host-key question waits, a second question with that
+// token is refused at once, and the token still serves ssh's next one.
+func TestSecondQuestionWhileOneWaits(t *testing.T) {
+	r := newRig(t)
+	env, done := r.Env(Target{User: "hal", Host: "127.0.0.1"})
+	defer done(false)
+	fifo := filepath.Join(r.dir, "go-on")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The second askpass starts only once the test has seen the first question.
+	cmd, out, _ := r.start(env, true, "/bin/sh", "-c",
+		`"$SSH_ASKPASS" "$1" >/dev/null & read x < "$2"; "$SSH_ASKPASS" "Password: "; echo "second $?"; wait $!; "$SSH_ASKPASS" "Password: "`,
+		"sh", unknownKey, fifo)
+	q := r.waiting()
+	if q.Kind != KindHostKey {
+		t.Fatalf("question %+v", q)
+	}
+	os.WriteFile(fifo, []byte("\n"), 0o600)
+	for end := time.Now().Add(5 * time.Second); !strings.Contains(out.String(), "second") && len(r.Pending()) < 2; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("the second askpass neither ended nor asked; logs: %s", r.logText())
+		}
+	}
+	if p := r.Pending(); len(p) != 1 || !strings.Contains(out.String(), "second 1") || !strings.Contains(r.logText(), "a second question while one waits") {
+		t.Fatalf("%d questions wait, ssh read %q; logs: %s", len(p), out, r.logText())
+	}
+	r.post("/accept", q.ID, "")
+	q = r.waiting()
+	r.post("/answer", q.ID, "pw")
+	if err := cmd.Wait(); err != nil || out.String() != "second 1\npw\n" {
+		t.Fatalf("%v: ssh read %q; logs: %s", err, out, r.logText())
 	}
 }
