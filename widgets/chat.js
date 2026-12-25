@@ -27,8 +27,8 @@
 // newest first, and a click jumps to one; the turn box jumps to a turn.
 //
 // Attributes: session (from 1), src (history's endpoint; default "history"
-// under web's base), notify (a click asks to notify; then the session going
-// idle while the page is hidden is a notification). Methods: find(turn),
+// under web's base), notify (a "Notify me" button asks for leave; then the
+// session going idle while the page is hidden is a notification). Methods: find(turn),
 // reveal(row) for a row of a search answer, end(). It needs bittle.css and
 // chat.css.
 
@@ -87,7 +87,7 @@ function bytes(n) {
 }
 
 export class BittleChat extends HTMLElement {
-  static observedAttributes = ['session', 'src'];
+  static observedAttributes = ['session', 'src', 'notify'];
 
   #built = false;
   #n = 0;                    // rows in the lists, as far as the chat knows
@@ -103,6 +103,7 @@ export class BittleChat extends HTMLElement {
   #top = 0;                  // where the screen starts in the full, unsqueezed list, in px
   #seen = -1;                // the scrollTop that #top belongs to
   #pinned = true;            // at the bottom: it stays there
+  #jumps = 0;                // goes up at each jump and each scroll of the person's: an older jump is dropped
   #moving = false;           // scrolled, not yet at rest: the scrollbar stays where the person put it
   #epoch = 0;                // a new session or src: older answers are dropped
   #flying = new Map();       // page -> AbortController
@@ -140,7 +141,23 @@ export class BittleChat extends HTMLElement {
   }
 
   attributeChangedCallback(name, old, now) {
-    if (this.#built && this.isConnected && old !== now) this.#reset();
+    if (!this.#built || !this.isConnected || old === now) return;
+    if (name === 'notify') this.#asking(); else this.#reset();
+  }
+
+  // asking shows "Notify me" while a notification would need the person's
+  // leave, which a browser asks for only on a click.
+  #asking() { this.ask.hidden = !this.hasAttribute('notify') || globalThis.Notification?.permission !== 'default'; }
+
+  // notify says the session is idle; Android's Chrome has no Notification
+  // constructor, only a service worker's.
+  #notify() {
+    const title = `Session ${this.session} is idle`, options = { body: 'It waits for you.', tag: `bittle-${this.session}` };
+    try {
+      new Notification(title, options).onclick = () => window.focus();
+    } catch {
+      navigator.serviceWorker?.getRegistration().then((r) => r?.showNotification(title, options)).catch(() => {});
+    }
   }
 
   #build() {
@@ -151,10 +168,12 @@ export class BittleChat extends HTMLElement {
     this.searchBox.addEventListener('keydown', (e) => { if (e.key === 'Escape') this.#search(''); });
     this.where = make('span', 'b-where', '', { 'aria-live': 'polite' });
     this.problem = make('span', 'bittle-error', '', { 'aria-live': 'polite' });
+    this.ask = button('Notify me', 'b-notify', () => Notification.requestPermission().finally(() => this.#asking()),
+      { title: 'A notification when the session goes idle while this page is hidden' });
     const bar = make('div', 'b-bar');
     bar.append(form('b-find', {}, () => this.find(Number(this.turnBox.value)), this.turnBox, make('button', '', 'Go')),
       form('b-search', { role: 'search' }, () => this.#search(this.searchBox.value.trim()), this.searchBox),
-      button('Latest', 'b-latest', () => this.end()), this.where, this.problem);
+      button('Latest', 'b-latest', () => this.end()), this.ask, this.where, this.problem);
     this.results = make('div', 'b-results', undefined, { role: 'region', 'aria-label': 'Search results' });
     this.results.hidden = true;
     this.box = make('div', 'b-scroller', undefined, { tabindex: 0, role: 'feed', 'aria-label': 'Conversation' });
@@ -166,9 +185,6 @@ export class BittleChat extends HTMLElement {
     this.pill.hidden = true;
     this.append(bar, this.results, this.box, this.pill);
     this.box.addEventListener('scroll', () => this.#scrolled(), { passive: true });
-    this.addEventListener('click', () => { // a notification needs the person's leave, asked on a click
-      if (this.hasAttribute('notify') && globalThis.Notification?.permission === 'default') Notification.requestPermission();
-    });
     this.#observer = new ResizeObserver(() => {
       if (this.box.clientWidth !== this.#width) { // every height may change: old ones are guesses now
         this.#width = this.box.clientWidth;
@@ -193,7 +209,9 @@ export class BittleChat extends HTMLElement {
     this.#stop();
     this.#n = this.#turns = this.#fresh = 0;
     this.#version = this.#hit = -1;
-    for (const m of [this.#rows, this.#ids, this.#extra, this.#open, this.#els]) m.clear();
+    for (const m of [this.#rows, this.#ids, this.#extra, this.#open, this.#els, this.#ticks]) m.clear();
+    this.#again = false;
+    this.#asking();
     this.#how.fill(0);
     this.win.replaceChildren();
     this.#pinned = this.#dirty = true;
@@ -208,6 +226,7 @@ export class BittleChat extends HTMLElement {
       this.#grow(p.total);
       this.#version = p.rows.at(-1)?.cells.version ?? 0; // the last row of all: every row up to it is counted
       this.#take(p);
+      if (this.#again) this.#catchUp(); // an event came while the page was on its way
     } catch (err) {
       if (epoch === this.#epoch) { this.#say(err.message); this.#timers.open = setTimeout(() => this.#reset(), 2000); }
     }
@@ -344,14 +363,20 @@ export class BittleChat extends HTMLElement {
   // Home, End) goes to the place the scrollbar maps to, and so do its ends.
   #scrolled() {
     const g = this.#geo();
-    const at = Math.min(this.box.scrollTop, g.room), d = at - this.#seen;
+    const at = Math.min(this.box.scrollTop, g.room), d = at - this.#seen, end = at >= g.room - 2;
     if (Math.abs(d) < 1) return; // the chat's own
-    const far = Math.abs(d) >= g.area || at <= 0 || at >= g.room - 2;
-    this.#top = !far ? this.#top + d : g.room > 0 ? at * g.most / g.room : 0;
+    this.#jumps++; // the person moved: a jump on its way no longer counts
+    const far = Math.abs(d) >= g.area;
+    this.#top = (far || this.#pinned) && end ? g.most : far ? (g.room > 0 ? at * g.most / g.room : 0) : this.#top + d;
     this.#seen = at;
     this.#pinned = this.#top >= g.most - 2;
+    // A small move that took the scrollbar to an end the rows have not
+    // reached puts the scrollbar back at once, so the person can go on.
+    const stuck = !far && (at <= 0 ? this.#top > 0 : end && !this.#pinned);
     const jump = far && !this.#moving; // one jump asks at once; a drag's moves wait for the rest
-    this.#moving = true;
+    this.#moving = !stuck;
+    clearTimeout(this.#timers.settle);
+    if (this.#moving) this.#timers.settle = setTimeout(() => { this.#moving = false; this.#draw(); }, SETTLE);
     this.#draw();
     if (jump) this.#fetch();
   }
@@ -379,24 +404,31 @@ export class BittleChat extends HTMLElement {
     this.box.setAttribute('aria-busy', String(this.#version < 0));
     if (this.#pinned) this.#fresh = 0;
     this.pill.hidden = !this.#fresh;
-    this.pill.textContent = `${plural(this.#fresh, 'new message')} ↓`;
+    const pill = `${plural(this.#fresh, 'new message')} ↓`;
+    if (this.pill.textContent !== pill) this.pill.textContent = pill; // it is aria-live: only a change is said
     const top = this.#rows.get(this.#at(this.#top + 1));
     const where = !this.#n ? (this.#version < 0 ? 'Loading' : 'No messages yet')
       : top ? `Turn ${number.format(top.cells.turn)} of ${number.format(this.#turns)}` : '';
     if (where && this.where.textContent !== where) this.where.textContent = where;
-    if (this.#moving) this.#rest(); else this.#fetch();
+    // While scrolling, pages are asked for every STEADY ms of it, and all
+    // once it rests (scrolled's timer).
+    if (!this.#moving || performance.now() - (this.#restless ||= performance.now()) >= STEADY) this.#fetch();
   }
 
   // place makes the elements of rows a to b, and only those, in order.
   #place(a, b) {
-    for (const [i, el] of this.#els) if (i < a || i > b) { el.remove(); this.#els.delete(i); }
+    const drop = (i, el) => {
+      if (el?.contains(document.activeElement)) this.box.focus({ preventScroll: true }); // the keys go on working
+      el?.remove();
+      this.#els.delete(i);
+    };
+    for (const [i, el] of this.#els) if (i < a || i > b) drop(i, el);
     let prev = null, count = 0;
     for (let i = a; i <= b && i < this.#n && count < MOST; i++) {
       const v = this.#view(i);
       let el = this.#els.get(i);
       if (v?.role === 'hidden') {
-        el?.remove();
-        this.#els.delete(i);
+        drop(i, el);
         if (this.#h[i] !== 0) { this.#h[i] = 0; this.#dirty = true; }
         continue;
       }
@@ -549,14 +581,6 @@ export class BittleChat extends HTMLElement {
     this.#bump(s.id);
   }
 
-  // rest asks for pages every STEADY ms of a long scroll, and draws again
-  // once it rests: the pages it needs, the scrollbar where its place maps to.
-  #rest() {
-    clearTimeout(this.#timers.settle);
-    if (performance.now() - (this.#restless ||= performance.now()) >= STEADY) this.#fetch();
-    this.#timers.settle = setTimeout(() => { this.#moving = false; this.#draw(); }, SETTLE);
-  }
-
   // fetch asks for the pages around the screen that miss a row, lets go of
   // those that left it, and forgets far rows. After a failure it asks for
   // none until the wait is over.
@@ -608,9 +632,7 @@ export class BittleChat extends HTMLElement {
       return;
     }
     if (e.session !== this.session) return;
-    if (e.kind === 'state' && e.text === 'idle' && document.hidden && this.hasAttribute('notify') && globalThis.Notification?.permission === 'granted') {
-      new Notification(`Session ${this.session} is idle`, { body: 'It waits for you.', tag: `bittle-${this.session}` });
-    }
+    if (e.kind === 'state' && e.text === 'idle' && document.hidden && this.hasAttribute('notify') && globalThis.Notification?.permission === 'granted') this.#notify();
     if (e.version && e.version <= this.#version && !e.kind.startsWith('programs')) return; // already read
     if (['inbox', 'messages', 'replies', 'programs'].includes(e.kind)) this.#catchUp();
     if (/^programs\.\d+\.end$/.test(e.kind)) this.#program(e.program);
@@ -622,7 +644,7 @@ export class BittleChat extends HTMLElement {
   // asked, one read at a time. Those rows come after every row counted, so
   // each is added once, in order.
   async #catchUp() {
-    if (this.#version < 0) return;
+    if (this.#version < 0) { this.#again = true; return; }
     if (this.#catching) { this.#again = true; return; }
     this.#catching = true;
     const epoch = this.#epoch;
@@ -666,7 +688,7 @@ export class BittleChat extends HTMLElement {
     this.results.hidden = !q;
     if (!q) return;
     try {
-      const p = await this.#ask({ q, offset: -50, limit: 50 });
+      const p = await this.#ask({ q, before: 0, limit: 50 }); // the newest 50, without counting them all
       if (epoch !== this.#epoch || this.searchBox.value.trim() !== q) return;
       const list = make('ul');
       for (const r of p.rows.reverse()) {
@@ -674,7 +696,7 @@ export class BittleChat extends HTMLElement {
         li.append(button(`Turn ${number.format(r.cells.turn)} · ${r.cells.kind} · ${r.cells.text.slice(0, 120)}`, 'b-result', () => this.reveal(r)));
         list.append(li);
       }
-      const count = p.total ? `${plural(p.total, 'match', 'matches')}${p.total > 50 ? ', the newest 50' : ''}` : 'No matches';
+      const count = !p.rows.length ? 'No matches' : `${p.more ? 'The newest ' : ''}${plural(p.rows.length, 'match', 'matches')}`;
       this.results.append(make('div', 'b-count', count), list, button('Close', 'b-more', () => { this.searchBox.value = ''; this.#search(''); }));
     } catch (err) {
       this.#say(err.message);
@@ -687,6 +709,7 @@ export class BittleChat extends HTMLElement {
 
   end() {
     [this.#pinned, this.#moving, this.#hit] = [true, false, -1];
+    this.#jumps++;
     this.#draw();
   }
 
@@ -707,10 +730,11 @@ export class BittleChat extends HTMLElement {
   // jump shows a row at the top of the screen: the first of a turn, or the
   // row id. turn= gives its place in one request, about: the row is near.
   async #jump(turn, id) {
-    const epoch = this.#epoch;
+    const epoch = this.#epoch, ticket = ++this.#jumps;
+    const stale = () => epoch !== this.#epoch || ticket !== this.#jumps; // a newer jump, a scroll, another session
     try {
       const p = await this.#ask({ turn, limit: 1 });
-      if (epoch !== this.#epoch) return;
+      if (stale()) return;
       id ??= p.rows[0]?.id;
       if (!id) { this.end(); return; }
       const go = (i) => {
@@ -724,7 +748,7 @@ export class BittleChat extends HTMLElement {
       const at = Math.min(this.#ids.get(id) ?? p.offset, this.#n - 1);
       go(at);
       const near = await this.#ask({ offset: Math.max(0, at - PAGE / 2), limit: PAGE });
-      if (epoch !== this.#epoch) return;
+      if (stale()) return;
       this.#take(near);
       const i = this.#shown(this.#ids.get(id) ?? at);
       go(i);
