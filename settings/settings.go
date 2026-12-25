@@ -24,10 +24,11 @@ import (
 	trak "github.com/desx/trak/go"
 )
 
-// Widgets holds settings.js, the editor, and new-session.js, the form, for
+// Widgets holds settings.js, the editor, new-session.js, the form, and
+// settings.css, their look, which a page links after bittle.css, for
 // widgets.Handler.
 //
-//go:embed settings.js new-session.js
+//go:embed settings.js new-session.js settings.css
 var Widgets embed.FS
 
 // Kind is a setting's type.

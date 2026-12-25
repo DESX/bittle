@@ -9,7 +9,8 @@
 // It builds the host and runs it on a free port, logs in through the printed
 // link, changes a default, has an invalid value refused, starts a session
 // from the form (a bad hop refused first), sees the default reach it, changes
-// the session's own reply cap and sees the next program asked with it. Every
+// the session's own reply cap and sees the next program asked with it, and
+// sees a change made in another tab within 1 s, without polling. Every
 // control has a name, guard's CSP is never broken and nothing is logged as
 // an error.
 
@@ -140,6 +141,31 @@ try {
   await line('own', 'max_tokens').getByRole('button', { name: 'Reset Reply cap' }).click();
   await page.waitForFunction(() => !document.querySelector('#own .b-setting[data-name=max_tokens]').classList.contains('b-own'));
   check(await line('own', 'max_tokens').locator('input').inputValue() === '300', 'reset: it inherits the default again');
+
+  // Its own look: a row is a grid without any page CSS for it.
+  check(await line('defaults', 'shown').evaluate((e) => getComputedStyle(e).display) === 'grid', 'settings.css lays a row out');
+
+  // Another client changes a default: this page shows it within 1 s, from
+  // the event stream, and reads nothing while nothing changes.
+  await page.waitForTimeout(500); // the events of this page's own changes
+  let reads = 0;
+  page.on('request', (r) => { if (r.url().includes('/api/settings/values')) reads++; });
+  await page.waitForTimeout(3500);
+  check(reads === 0, `no polling: ${reads} reads in 3.5 s of quiet`);
+  const second = await browser.newContext(); // another client, with the same login
+  await second.addCookies(await page.context().cookies());
+  const other = await second.newPage();
+  await other.goto(`http://${first.addr}/`);
+  await other.locator('#connection', { hasText: 'Live' }).waitFor();
+  const otherInput = other.locator('#defaults .b-setting[data-name=max_tokens] input');
+  await otherInput.fill('450');
+  const sent = Date.now();
+  await otherInput.press('Tab');
+  await page.waitForFunction(() => document.querySelector('#defaults .b-setting[data-name=max_tokens] input').value === '450', null, { timeout: 1000 });
+  check(Date.now() - sent <= 1000, `another client's change shows within 1 s (${Date.now() - sent} ms)`);
+  await line('own', 'max_tokens').locator('.b-help', { hasText: 'inherited: 450' }).waitFor({ timeout: 1000 });
+  check(true, "and reaches the session's editor");
+  await second.close();
 
   // Every control has a name, and can take the focus.
   const unnamed = await page.evaluate(() => [...document.querySelectorAll('bittle-settings, bittle-new-session')]

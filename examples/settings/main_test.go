@@ -40,7 +40,7 @@ func TestModel(t *testing.T) {
 func TestWidgets(t *testing.T) {
 	srv := httptest.NewServer(widgets.Handler(web.Widgets, settings.Widgets))
 	defer srv.Close()
-	for _, f := range []string{"client.js", "status.js", "settings.js", "new-session.js", "bittle.css"} {
+	for _, f := range []string{"client.js", "status.js", "settings.js", "new-session.js", "settings.css", "bittle.css"} {
 		res, err := http.Get(srv.URL + "/" + f)
 		if err != nil || res.StatusCode != 200 {
 			t.Fatalf("%s: %v %v", f, res, err)

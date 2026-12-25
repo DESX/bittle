@@ -1,5 +1,6 @@
 // Command connections is the connections module's example host: a page
-// with the <bittle-connections> widget behind guard, and a host whose
+// with the <bittle-connections> widget behind guard, web for the event
+// stream it follows, and a host whose
 // sessions ask the model of the connection named by -use. Run it from the
 // repository's root, since its browser test is there:
 //
@@ -46,7 +47,7 @@ func build(dir, use string, limits host.Limits, logf func(string, ...any)) (*app
 	c := connections.New(connections.Options{})
 	h, err := host.Open(host.Options{
 		File:    filepath.Join(dir, "sessions.trak"),
-		Modules: []host.Module{c.Module()},
+		Modules: []host.Module{c.Module(), web.Module()},
 		Spec: func(*host.Session) (host.Spec, error) {
 			m, err := c.Model(use)
 			return host.Spec{Model: m, Runner: shell.Runner(shell.Options{Workdir: dir}), Limits: limits}, err
@@ -61,7 +62,10 @@ func build(dir, use string, limits host.Limits, logf func(string, ...any)) (*app
 		return nil, err
 	}
 	mux := http.NewServeMux()
-	mux.Handle("/api/", http.StripPrefix("/api", c.Handler()))
+	api := http.StripPrefix("/api", c.Handler())
+	mux.Handle("/api/connections", api)
+	mux.Handle("/api/connections/", api)
+	mux.Handle("/api/", http.StripPrefix("/api", web.New(h, web.Options{}))) // the event stream the widget follows
 	mux.Handle("/widgets/", http.StripPrefix("/widgets", widgets.Handler(web.Widgets, connections.Widgets)))
 	mux.Handle("/", http.FileServerFS(page))
 	return &app{h, c, mux}, nil

@@ -1,0 +1,24 @@
+/* <bittle-settings> and <bittle-new-session>: one row per setting, the label
+   beside its input, the help and an error under them. */
+.bittle-settings, .bittle-new-session { display: block; }
+.bittle-settings .b-fields, .bittle-new-session .b-fields, .bittle-new-session form { display: flex; flex-direction: column; gap: 8px; }
+.bittle-settings .b-setting, .bittle-new-session .b-setting {
+  display: grid; grid-template-columns: minmax(8em, 14em) minmax(0, 1fr) auto; align-items: center; gap: 2px 8px;
+  padding: 4px 6px; border-left: 3px solid transparent;
+}
+.bittle-settings .b-setting.b-own { border-left-color: var(--bittle-accent); }
+.bittle-settings .b-setting.b-own > label { font-weight: 600; }
+.bittle-settings .b-setting > input:not([type=checkbox]), .bittle-settings .b-setting > select,
+.bittle-new-session .b-setting > input:not([type=checkbox]), .bittle-new-session .b-setting > select { min-width: 0; font: inherit; }
+.bittle-settings .b-setting > input[type=checkbox] { justify-self: start; }
+.bittle-settings .b-setting > .b-hops, .bittle-new-session .b-hops { grid-column: 1 / 3; min-width: 0; margin: 0; }
+.bittle-settings .b-help, .bittle-new-session .b-help { grid-column: 1 / -1; color: var(--bittle-dim); }
+.bittle-settings .b-setting > .bittle-error { grid-column: 1 / -1; padding: 0; }
+.bittle-settings [aria-invalid=true] { outline: 2px solid var(--bittle-trouble); }
+.bittle-settings .b-hops ol, .bittle-new-session .b-hops ol { margin: 0; padding-left: 1.5em; }
+.bittle-settings .b-hops li, .bittle-new-session .b-hops li { display: flex; flex-wrap: wrap; gap: 4px; margin: 2px 0; }
+.bittle-settings .b-hops .b-port, .bittle-new-session .b-hops .b-port { width: 6em; }
+.bittle-settings .b-local, .bittle-new-session .b-local { margin: 0; color: var(--bittle-dim); }
+.bittle-settings [hidden], .bittle-new-session [hidden] { display: none !important; }
+.bittle-settings :focus-visible, .bittle-new-session :focus-visible { outline: 2px solid var(--bittle-accent); outline-offset: 1px; }
+.bittle-new-session .b-start { align-self: start; }

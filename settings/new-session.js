@@ -4,9 +4,11 @@
 // defaults. Start sends them to settings, which keeps those that differ from
 // the defaults as the session's own; the folder then goes to web's move.
 // It fires "started" with detail {n, name}. What the server refuses is shown.
+// Until the form is touched it follows the defaults: on the page, and on
+// web's event stream when the record's settings change.
 
 import { post, get } from './client.js';
-import { control, el, Hops } from './settings.js';
+import { control, el, follow, Hops } from './settings.js';
 
 let ids = 0;
 
@@ -21,10 +23,16 @@ export class BittleNewSession extends HTMLElement {
   connectedCallback() {
     if (!this.#form) this.#build();
     document.addEventListener('bittle-settings-changed', this.#again);
+    this.#stop = follow(this.#again);
     this.refresh();
   }
 
-  disconnectedCallback() { document.removeEventListener('bittle-settings-changed', this.#again); }
+  disconnectedCallback() {
+    document.removeEventListener('bittle-settings-changed', this.#again);
+    this.#stop?.();
+    this.#stop = null;
+  }
+  #stop = null;
 
   #api(path) { return `${(this.getAttribute('api') || 'settings').replace(/\/+$/, '')}/${path}`; }
 
