@@ -513,3 +513,31 @@ func TestHistory(t *testing.T) {
 		t.Errorf("another session: %d", code)
 	}
 }
+
+// What the record does not show does not run: when the approval can't be
+// recorded, the approved program is not run. Here the host has no
+// approvals list (approve's module is left out), so the Append fails.
+func TestNothingRunsUnrecorded(t *testing.T) {
+	dir := t.TempDir()
+	r := &rig{t: t, file: filepath.Join(dir, "record.trak"), model: backend.Replies("touch ran", "done")}
+	r.a = New(Options{Default: true})
+	h, err := host.Open(host.Options{File: r.file, Gate: r.a.Gate,
+		Spec: func(*host.Session) (host.Spec, error) {
+			return host.Spec{Model: r.model, Runner: shell.Runner(shell.Options{Workdir: dir})}, nil
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.h = h
+	r.srv = httptest.NewServer(http.StripPrefix("/approve/", r.a.Handler(h)))
+	t.Cleanup(func() { r.model.Close(); r.close() })
+	start(t, r)
+	p := r.pending()
+	r.decide(p["prompt"], map[string]any{"decision": "approve"})
+	if told := r.asked(2); !strings.Contains(told, "not run: can't record approvals") {
+		t.Errorf("the model was told %q", told)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "ran")); err == nil {
+		t.Error("the program ran although its approval was not recorded")
+	}
+}
