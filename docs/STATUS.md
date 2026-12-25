@@ -32,7 +32,7 @@ Never stuck; ABORT always reaches idle; no job runs past the maximum without a l
 
 * `shell`: local runs, kill, commands, the output and disk limits, a crash, 20 MB through one answer in about 0.45 s with `-race`, a dial that Close ends, and two real sshd logins, one hop and a two-hop chain with secret's askpass (`TestSSH`, `TestSSHChain`).
 * `backend`: the HTTP adapter's streams, whole answers, silence, cancel, errors, a bad stream, a large reply, the key file; the fake.
-* `messaging`: 82 parser cases, and bash as the oracle: 3,000 seeded random replies through `bash -n` and a traced run, with substitutions, arithmetic and case among them, and fuzzing (FUZZSTATUS); done and blocked with the same text, a chat after its program's end, a note for a message that can't be recorded.
+* `messaging`: 82 parser cases, and bash as the oracle: 3,000 seeded random replies through `bash -n` and a traced run, with substitutions, arithmetic and case among them, and fuzzing (five minutes, nothing after two fixes); done and blocked with the same text, a chat after its program's end, a note for a message that can't be recorded.
 * `history`: kinds, outputs, pages, streaming, live waits, and the review's probes; the timings below.
 * `secret`: the token rules, the question kinds, token life, hop depth, and a real ssh login against a user-level sshd with a passphrase, an unknown and then a changed host key, after which logs, events, environment, stderr and the test's folders hold no byte of the secret (`TestRealLogin`).
 * `connections`: definitions, methods, the record, the scrub, the handler, and each attack of its review (`review_test.go`); `examples/connections`' leak test (below).
