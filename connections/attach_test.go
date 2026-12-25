@@ -3,6 +3,7 @@ package connections
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -116,8 +117,8 @@ func TestBeforeAttach(t *testing.T) {
 	}
 }
 
-// The default connection, Model(""): the first ready by name, else the
-// first by name, looked up at each request.
+// The default connection, Model(""): the first by name that needs no
+// login, else the first by name, looked up at each request.
 func TestDefault(t *testing.T) {
 	e := newEndpoint(t)
 	c, _ := attached(t, filepath.Join(t.TempDir(), "r.trak"))
@@ -155,5 +156,82 @@ func TestDefault(t *testing.T) {
 	}
 	if err := ask(); err != nil {
 		t.Errorf("a request to the default: %v", err)
+	}
+}
+
+// A subscriber that reads the module on each root.connections event sees
+// the change: memory changes before the event is told.
+func TestEventSeesMemory(t *testing.T) {
+	e := newEndpoint(t)
+	c, h := attached(t, filepath.Join(t.TempDir(), "r.trak"))
+	read := make(chan string, 1)
+	h.Subscribe(func(ev host.Event) {
+		if ev.Kind != "root.connections" {
+			return
+		}
+		at := h.File().Latest()
+		name, _ := at.Text(ev.Path + ".name")
+		removed, _ := at.Get(ev.Path + ".removed")
+		_, gerr := c.Get(name)
+		read <- fmt.Sprintf("%s %v %v", name, removed, gerr == nil)
+	})
+	want := func(what, got string) {
+		t.Helper()
+		select {
+		case s := <-read:
+			if s != got {
+				t.Errorf("%s: read %q, want %q", what, s, got)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: no event", what)
+		}
+	}
+	for i := range 150 {
+		name := fmt.Sprint("c", i)
+		if _, err := c.Put("", Def{Name: name, URL: e.URL, Method: "none"}); err != nil {
+			t.Fatal(err)
+		}
+		want("put", name+" false true")
+		if err := c.Delete(name); err != nil {
+			t.Fatal(err)
+		}
+		want("delete", name+" true false")
+	}
+}
+
+// A failing connection stays the default: one failed request never moves
+// the default's sessions to another connection. One that needs a login is
+// passed over.
+func TestDefaultKeepsFailing(t *testing.T) {
+	a, b := newEndpoint(t), newEndpoint(t)
+	c, _ := attached(t, filepath.Join(t.TempDir(), "r.trak"))
+	if _, err := c.Put("", Def{Name: "a", URL: a.URL, Method: "bearer"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Put("", Def{Name: "b", URL: b.URL, Method: "none"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Login(context.Background(), "a", map[string]string{"key": secret}); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []struct {
+		name   string
+		status int
+		state  string
+		want   string
+	}{
+		{"ready", 200, Ready, "a"},
+		{"a server error", 500, Failing, "a"},
+		{"a quota error", 429, Failing, "a"},
+		{"ready again", 200, Ready, "a"},
+		{"the login is refused", 401, NeedsLogin, "b"},
+	} {
+		a.set(s.status)
+		if v, _ := c.Check(context.Background(), "a"); v.State != s.state {
+			t.Errorf("%s: state %q, want %q", s.name, v.State, s.state)
+		}
+		if got := c.Default(); got != s.want {
+			t.Errorf("%s: default %q, want %q", s.name, got, s.want)
+		}
 	}
 }

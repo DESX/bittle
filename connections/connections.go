@@ -79,9 +79,9 @@ type Options struct {
 // Connections is the module. Its methods may be called from any goroutine.
 type Connections struct {
 	o     Options
-	write sync.Mutex               // one change of the record at a time, held while it is written; never on the host's loop
-	mu    sync.Mutex               // guards what follows; never held while the record is written, since Model runs on the loop
-	put   func(items ...any) error // records items in the list, as one group; nil until Attach or Load
+	write sync.Mutex                            // one change of the record at a time, held while it is written; never on the host's loop
+	mu    sync.Mutex                            // guards what follows; never held while the record is written, since Model runs on the loop
+	put   func(then func(), items ...any) error // records items in the list, as one group, and runs then once it is written; nil until Attach or Load
 	m     map[string]*conn
 }
 
@@ -172,7 +172,10 @@ func (c *Connections) Module() host.Module {
 // "root.connections", which web's event stream passes on. Before it, Model
 // takes any name.
 func (c *Connections) Attach(h *host.Host) error {
-	return c.read(h.File(), func(items ...any) error { _, err := h.Append("connections", items...); return err })
+	return c.read(h.File(), func(then func(), items ...any) error {
+		_, err := h.AppendThen("connections", then, items...) // memory changes before the event is told
+		return err
+	})
 }
 
 // Load reads the definitions from w, such as h.File(), and writes to w
@@ -181,8 +184,8 @@ func (c *Connections) Attach(h *host.Host) error {
 // Deprecated: its changes have no host events, so a UI does not hear of
 // them; use Attach.
 func (c *Connections) Load(w *trak.Writer) error {
-	return c.read(w, func(items ...any) error {
-		return w.Together(func(g *trak.Group) error {
+	return c.read(w, func(then func(), items ...any) error {
+		err := w.Together(func(g *trak.Group) error {
 			for _, it := range items {
 				if _, err := g.Append("connections", it); err != nil {
 					return err
@@ -190,10 +193,14 @@ func (c *Connections) Load(w *trak.Writer) error {
 			}
 			return nil
 		})
+		if err == nil {
+			then()
+		}
+		return err
 	})
 }
 
-func (c *Connections) read(w *trak.Writer, put func(items ...any) error) error {
+func (c *Connections) read(w *trak.Writer, put func(then func(), items ...any) error) error {
 	l, err := w.Latest().List("connections")
 	if err != nil {
 		return fmt.Errorf("connections: the record has no list of them (is Module in host.Options?): %w", err)
@@ -364,22 +371,24 @@ func (c *Connections) Put(old string, d Def) (Connection, error) {
 	items = append(items, map[string]any{"name": d.Name, "url": d.URL, "model": d.Model,
 		"method": d.Method, "header": d.Header, "env": d.Env, "file": d.File, "token": d.Token, "scope": d.Scope,
 		"plain_http": d.PlainHTTP})
-	if err := put(items...); err != nil { // one group: a rename is whole or not at all
+	var v Connection
+	keep := func() { // on the host's loop, before the change's event is told
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		k := &conn{def: d}
+		if prev := c.m[old]; prev != nil { // a login may have come meanwhile
+			delete(c.m, old)
+			if same := prev.def; same.URL == d.URL && same.Method == d.Method && same.Header == d.Header && same.Token == d.Token &&
+				same.Scope == d.Scope && same.PlainHTTP == d.PlainHTTP {
+				k.cred = prev.cred
+			}
+		}
+		c.m[d.Name] = k
+		v = k.view()
+	}
+	if err := put(keep, items...); err != nil { // one group: a rename is whole or not at all
 		return Connection{}, err
 	}
-	c.mu.Lock()
-	k := &conn{def: d}
-	prev = c.m[old] // a login may have come meanwhile
-	if prev != nil {
-		delete(c.m, old)
-		if same := prev.def; same.URL == d.URL && same.Method == d.Method && same.Header == d.Header && same.Token == d.Token &&
-			same.Scope == d.Scope && same.PlainHTTP == d.PlainHTTP {
-			k.cred = prev.cred
-		}
-	}
-	c.m[d.Name] = k
-	v := k.view()
-	c.mu.Unlock()
 	c.tell(v)
 	return v, nil
 }
@@ -394,13 +403,17 @@ func (c *Connections) Delete(name string) error {
 	if k == nil || put == nil {
 		return fmt.Errorf("no connection %q", name)
 	}
-	if err := put(map[string]any{"name": name, "removed": true}); err != nil {
+	forget := func() { // on the host's loop, before the change's event is told
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if x := c.m[name]; x != nil {
+			k = x
+		}
+		delete(c.m, name)
+	}
+	if err := put(forget, map[string]any{"name": name, "removed": true}); err != nil {
 		return err
 	}
-	c.mu.Lock()
-	k = c.m[name]
-	delete(c.m, name)
-	c.mu.Unlock()
 	c.tell(Connection{Def: k.def, State: Deleted})
 	return nil
 }
@@ -507,8 +520,12 @@ func (c *Connections) tell(v Connection) {
 // piece of a credential in it, since the host records it.
 //
 // The name "" is the default: at each request, the first connection by name
-// that is ready, else the first by name, so one added or logged in later
-// counts. It is taken with no connection too; a request then fails.
+// that can log in, else the first by name, so one added or logged in later
+// counts. A connection that can log in is Ready or Failing: only one that
+// needs a login (NeedsLogin, such as an env key not set) is passed over, so
+// that one failed request never moves the default's sessions to another
+// connection, which may be another provider. It is taken with no connection
+// too; a request then fails.
 func (c *Connections) Model(name string) (host.Model, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -560,8 +577,9 @@ func (m model) Chat(ctx context.Context, r host.Request, part func(string)) (hos
 	return reply, c.after(name, d, cr, sec, err, ctx.Err() != nil)
 }
 
-// first is the default connection's name: the first by name that is
-// ready, else the first by name; "" with none. The caller holds c.mu.
+// first is the default connection's name: the first by name that does not
+// need a login (Ready or Failing), else the first by name; "" with none.
+// The caller holds c.mu.
 func (c *Connections) first() string {
 	names := make([]string, 0, len(c.m))
 	for n := range c.m {
@@ -569,7 +587,7 @@ func (c *Connections) first() string {
 	}
 	sort.Strings(names)
 	for _, n := range names {
-		if c.m[n].view().State == Ready {
+		if c.m[n].view().State != NeedsLogin {
 			return n
 		}
 	}
@@ -580,7 +598,8 @@ func (c *Connections) first() string {
 }
 
 // Default is the name of the connection that Model("") would ask now: the
-// first by name that is ready, else the first by name; "" with none.
+// first by name that does not need a login, Ready or Failing, else the first
+// by name; "" with none. A Failing one stays the default (see Model).
 func (c *Connections) Default() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()

@@ -4,8 +4,11 @@
 // "connections"). It follows web's event stream: it reads the list again on
 // a change of the record's connections (from any client), after a reset, on
 // a session's state change (a failed request may change a connection's
-// state), and when the page is seen again (a login held in memory has no
-// event).
+// state), when the page is seen again, and after each of its own actions
+// (a login, a logout, a check) ends. A login's state is held in memory and
+// has no event of its own, and the list is no longer read every 3 s: a
+// login or logout in another tab, or a token that expires, shows here on
+// the next event that reads the list or when this tab is seen again.
 // A typed secret goes in one POST, and its box is cleared at once.
 
 import { get, post, subscribe } from './client.js';

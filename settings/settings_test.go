@@ -1,10 +1,12 @@
 package settings
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -478,11 +480,92 @@ func TestEvents(t *testing.T) {
 		r.must(c.do())
 		r.until(fmt.Sprintf("%s: %d events", c.name, c.want), func() bool { return told() == c.want })
 	}
-	for i, more := range []bool{true, true, false} {
+	// The start's items are in the group of the session's start, so none
+	// ends a group.
+	for i := range 3 {
 		o, err := r.h.File().Latest().Object(fmt.Sprintf("settings.%d", 3+i))
 		r.must(err)
-		if a, err := o.Created(); err != nil || a.More != more {
+		if a, err := o.Created(); err != nil || !a.More {
 			t.Errorf("the start's item %d: %+v, %v", i, a, err)
 		}
+	}
+}
+
+// A subscriber that reads the values on each root.settings event sees the
+// change: memory changes before the event is told.
+func TestEventSeesMemory(t *testing.T) {
+	r := newRig(t)
+	read := make(chan string, 1)
+	r.h.Subscribe(func(e host.Event) {
+		if e.Kind == "root.settings" {
+			read <- r.s.Values(0)["shown"]
+		}
+	})
+	for i := range 300 {
+		want := fmt.Sprint(1000 + i)
+		r.must(r.s.Set("defaults", 0, "shown", want))
+		select {
+		case got := <-read:
+			if got != want {
+				t.Fatalf("set %d: read %s", i, got)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("set %d: no event", i)
+		}
+	}
+}
+
+// Crash windows: the record cut anywhere in a Start opens with the
+// session and its own values, run_context among them, or with neither.
+func TestStartOneGroup(t *testing.T) {
+	r := newRig(t)
+	r.h.Close()
+	before, err := os.ReadFile(r.file)
+	r.must(err)
+	r.open()
+	own := map[string]string{"run_context": "ssh:me@box:2222", "max_tokens": "120", "tone": "brisk"}
+	_, err = r.s.Start("new", own)
+	r.must(err)
+	r.h.Close()
+	whole, err := os.ReadFile(r.file)
+	r.must(err)
+	if !bytes.HasPrefix(whole, before) {
+		t.Fatal("the file was rewritten")
+	}
+	cuts := map[int]bool{len(before): true, len(whole): true}
+	for i := len(before); i < len(whole); i++ {
+		if whole[i] == '\n' {
+			for _, c := range []int{i - 1, i, i + 1, i + 2} {
+				if c >= len(before) && c <= len(whole) {
+					cuts[c] = true
+				}
+			}
+		}
+	}
+	whole1, none := 0, 0
+	for cut := range cuts {
+		file := filepath.Join(t.TempDir(), "s.trak")
+		r.must(os.WriteFile(file, whole[:cut], 0o600))
+		o := r.options()
+		o.Settings[0].Default = "fake"
+		s, h, err := Open(o, host.Options{File: file})
+		if err != nil {
+			t.Fatalf("cut at %d: %v", cut, err)
+		}
+		switch n := len(h.Sessions()); {
+		case n == 0:
+			none++
+		case n == 1:
+			whole1++
+			if got := s.Values(1); got["run_context"] != own["run_context"] || got["max_tokens"] != own["max_tokens"] || got["tone"] != own["tone"] {
+				t.Errorf("cut at %d of %d: the session without its values: %v", cut, len(whole), got)
+			}
+		default:
+			t.Errorf("cut at %d: %d sessions", cut, n)
+		}
+		h.Close()
+	}
+	if whole1 == 0 || none == 0 {
+		t.Errorf("%d cuts with the session, %d without", whole1, none)
 	}
 }

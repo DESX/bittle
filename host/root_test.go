@@ -307,3 +307,133 @@ func TestAppendCrashWindows(t *testing.T) {
 		h.Close()
 	}
 }
+
+// AppendThen runs then once the group is written and before any of its
+// events is told: a module's Events hook and a subscriber that read what
+// then changed always see it, off the loop, from a task's hook and from an
+// Events hook.
+func TestAppendThenBeforeEvents(t *testing.T) {
+	r := newRig(t, "echo x; bittle done")
+	var mu sync.Mutex
+	kept := map[string]bool{} // what then has run for, by item
+	var bad []string
+	var h *Host
+	check := func(who string, e Event) {
+		if e.Kind != "root.things" {
+			return
+		}
+		text, _ := h.File().Latest().Text(e.Path)
+		mu.Lock()
+		if !kept[text] {
+			bad = append(bad, who+" "+text)
+		}
+		mu.Unlock()
+	}
+	keep := func(text string) func() {
+		return func() {
+			if !h.onLoop() {
+				t.Error("then runs off the loop")
+			}
+			mu.Lock()
+			kept[text] = true
+			mu.Unlock()
+		}
+	}
+	var hookErrs []error
+	note := func(err error) {
+		if err != nil {
+			mu.Lock()
+			hookErrs = append(hookErrs, err)
+			mu.Unlock()
+		}
+	}
+	mod := rootModule
+	mod.Check = func(s *Session, reply string) string {
+		_, err := h.AppendThen("things", keep("from check"), "from check")
+		note(err)
+		mu.Lock()
+		if kept["from check"] {
+			bad = append(bad, "then ran before the hook's group was written")
+		}
+		mu.Unlock()
+		return ""
+	}
+	mod.Events = func(e Event) {
+		check("module", e)
+		if e.Kind == "root.things" && strings.HasPrefix(e.Path, "things.") {
+			if text, _ := h.File().Latest().Text(e.Path); text == "from check" {
+				_, err := h.AppendThen("things", keep("from events"), "from events")
+				note(err)
+			}
+		}
+	}
+	r.mods = []Module{mod}
+	h = r.open()
+	defer h.Close()
+	var seen sync.WaitGroup
+	const n = 300
+	seen.Add(n + 2)
+	h.Subscribe(func(e Event) {
+		if e.Kind == "root.things" {
+			check("subscriber", e)
+			seen.Done()
+		}
+	})
+	for i := range n {
+		text := fmt.Sprint("off ", i)
+		if _, err := h.AppendThen("things", keep(text), text); err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		if !kept[text] {
+			t.Errorf("%s: then has not run when AppendThen returns", text)
+		}
+		mu.Unlock()
+	}
+	s, _ := h.Start("one")
+	s.Send("user", "go")
+	r.until(s, "idle")
+	seen.Wait()
+	mu.Lock()
+	defer mu.Unlock()
+	if len(bad) != 0 || len(hookErrs) != 0 {
+		t.Errorf("read before then: %q; hooks: %v", bad, hookErrs)
+	}
+	if !kept["from check"] || !kept["from events"] {
+		t.Errorf("then not run from the hooks: %v", kept)
+	}
+}
+
+// A group that is not written: then does not run, nothing is told or
+// recorded, and Append's caller hears of it.
+func TestAppendNotWritten(t *testing.T) {
+	h := rootHost(t, filepath.Join(t.TempDir(), "r.trak"), rootModule)
+	defer h.Close()
+	ev := listen(h)
+	ran := false
+	_, err := h.appendWait("things", func() (uint64, error) {
+		v, err := h.appendRoot("things", []any{"lost"}, func() { ran = true })
+		h.gerr = errors.New("another part of the group failed")
+		return v, err
+	})
+	if err == nil || !strings.Contains(err.Error(), "could not be written") {
+		t.Errorf("err %v", err)
+	}
+	if _, err := h.Append("things", "kept"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the second event", func() bool { return len(ev.texts("root.things")) == 1 })
+	if ran {
+		t.Error("then ran")
+	}
+	if got := rootTexts(t, h.File(), "things"); fmt.Sprint(got) != "[kept]" {
+		t.Errorf("things %q", got)
+	}
+	ev.mu.Lock()
+	defer ev.mu.Unlock()
+	for _, e := range ev.list {
+		if e.Kind == "root.things" && e.Path != "things.0" {
+			t.Errorf("told %+v", e)
+		}
+	}
+}

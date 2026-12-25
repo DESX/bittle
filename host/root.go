@@ -35,7 +35,22 @@ func roots(modules []Module) map[string]bool {
 // as Start does, and its events are told before it returns. From a hook, on
 // the loop, the items go in the record group of the hook's task, and their
 // events come in order, after that group is written. After Close it fails.
+//
+// A module that keeps the list in memory too should change its memory
+// through AppendThen, so that whoever hears an event and reads the module
+// sees the change.
 func (h *Host) Append(list string, items ...any) (version uint64, err error) {
+	return h.AppendThen(list, nil, items...)
+}
+
+// AppendThen is Append, and runs then on the loop once the group is
+// written, before any of the group's events is told to a module or a
+// subscriber; not at all if the group is not written. Off the loop it has
+// run when AppendThen returns with no error; from a hook it runs once the
+// hook's task is over and its group written, after AppendThen returns. then must be quick, must not
+// wait for the loop, and must not hold a lock that is held while the loop is
+// waited for. nil: nothing to run.
+func (h *Host) AppendThen(list string, then func(), items ...any) (version uint64, err error) {
 	switch {
 	case !h.roots[list]:
 		return 0, fmt.Errorf("host: %q is not a root list that a module declared", list)
@@ -43,11 +58,17 @@ func (h *Host) Append(list string, items ...any) (version uint64, err error) {
 		return 0, errors.New("host: no item to record")
 	}
 	if h.onLoop() {
-		return h.appendRoot(list, items)
+		return h.appendRoot(list, items, then)
 	}
+	return h.appendWait(list, func() (uint64, error) { return h.appendRoot(list, items, then) })
+}
+
+// appendWait runs add, which records in list, in a task of its own and
+// waits for it, and fails unless the task's group was written.
+func (h *Host) appendWait(list string, add func() (uint64, error)) (version uint64, err error) {
 	written := false
 	cerr := h.call(func() {
-		if version, err = h.appendRoot(list, items); err == nil {
+		if version, err = add(); err == nil {
 			h.after = append(h.after, func() { written = true }) // dropped if the group is not written
 		}
 	})
@@ -62,9 +83,10 @@ func (h *Host) Append(list string, items ...any) (version uint64, err error) {
 	return version, nil
 }
 
-// appendRoot records items in a root list, in the task's group, and tells
-// of each once the group is written. On the loop only.
-func (h *Host) appendRoot(list string, items []any) (uint64, error) {
+// appendRoot records items in a root list, in the task's group, runs then
+// once the group is written and tells of each item after it. On the loop
+// only.
+func (h *Host) appendRoot(list string, items []any, then func()) (uint64, error) {
 	var out []told
 	add := func(g *trak.Group) error {
 		out = out[:0]
@@ -89,6 +111,13 @@ func (h *Host) appendRoot(list string, items []any) (uint64, error) {
 	}
 	if err != nil {
 		return 0, err
+	}
+	if then != nil {
+		if h.g != nil {
+			h.after = append(h.after, then) // run before what is pending is told; dropped if the group is not written
+		} else {
+			then() // its group is written, and what is pending is told after this
+		}
 	}
 	h.pending = append(h.pending, out...)
 	return out[len(out)-1].v, nil
