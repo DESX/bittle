@@ -47,7 +47,7 @@ func (d driver) Resend() {
 	}
 	req := Request{
 		Kind:      s.kind.String(),
-		System:    system(s.h.prefix, s.h.o.Modules),
+		System:    system(s.h.prefix, s.h.o.Modules, s),
 		Messages:  append(append([]Message(nil), s.history...), Message{"user", ask}),
 		MaxTokens: s.lim.MaxTokens,
 	}

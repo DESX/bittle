@@ -96,6 +96,9 @@ func Open(o Options) (*Host, error) {
 	if o.Logf == nil {
 		o.Logf = func(string, ...any) {}
 	}
+	if err := checkModules(o.Modules); err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(filepath.Dir(o.File), 0o700); err != nil {
 		return nil, err
 	}
@@ -108,7 +111,7 @@ func Open(o Options) (*Host, error) {
 			"Its first part can still be read; move it aside to start a new record", o.File, fe.Offset, err)
 	}
 	if err != nil {
-		return nil, err
+		return nil, schemaProblem(o.File, o.Modules, err)
 	}
 	if errors.Is(statErr, fs.ErrNotExist) {
 		os.Chmod(o.File, 0o600) // a new record is this user's alone, wherever it is
