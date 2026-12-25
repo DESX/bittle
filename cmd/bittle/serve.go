@@ -12,8 +12,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
@@ -27,6 +25,7 @@ import (
 	"github.com/desx/bittle/secret"
 	"github.com/desx/bittle/settings"
 	"github.com/desx/bittle/shell"
+	"github.com/desx/bittle/sshwire"
 	"github.com/desx/bittle/tunnel"
 	"github.com/desx/bittle/web"
 	"github.com/desx/bittle/widgets"
@@ -160,61 +159,20 @@ func open(data, addr, token string) error {
 // person through secret, with host keys kept in known. Only the page, at
 // addr, may frame one.
 func tunnels(sec *secret.Server, known string, addr *net.TCPAddr) (*tunnel.Tunnels, error) {
-	target := func(t string) secret.Target {
-		user, name, ok := strings.Cut(t, "@")
-		if !ok {
-			user, name = "", user
-		}
-		return secret.Target{User: user, Host: name, Port: 22, Hop: 1, Purpose: "a tunnel"}
-	}
 	ancestors := []string{"http://" + addr.String()}
 	if addr.IP.IsLoopback() { // guard takes every loopback name with the port
 		ancestors = append(ancestors, fmt.Sprintf("http://localhost:%d", addr.Port))
 	}
-	return tunnel.New(tunnel.Options{KnownHosts: known, Logf: log.Printf, Ancestors: ancestors,
-		// A token is void after its secret, or unused after secret's TokenLife.
-		Askpass: func(t string) []string { env, _ := sec.Env(target(t)); return env },
-		Started: bind(sec),
-		SSHFor:  func(t string) []string { return secret.SSHOptions(known, target(t)) },
-	})
+	w := sshwire.Wire{Secret: sec, KnownHosts: known, Logf: log.Printf}
+	return tunnel.New(w.Tunnel(tunnel.Options{Logf: log.Printf, Ancestors: ancestors}))
 }
 
 // runner is shell's runner, whose ssh hops ask the person through secret,
 // with host keys kept in known.
 func runner(sec *secret.Server, known string) func(settings.RunContext) func(host.RunnerConfig) (host.Runner, error) {
+	w := sshwire.Wire{Secret: sec, KnownHosts: known, Logf: log.Printf}
 	return func(c settings.RunContext) func(host.RunnerConfig) (host.Runner, error) {
-		local := shell.LocalSSH(c.Hops)
-		target := func(hop int) secret.Target {
-			user, name, ok := strings.Cut(c.Hops[hop-1].Target, "@")
-			if !ok {
-				user, name = "", user
-			}
-			port, err := strconv.Atoi(c.Hops[hop-1].Port)
-			if err != nil {
-				port = 22
-			}
-			return secret.Target{User: user, Host: name, Port: port, Hop: hop, Hops: local,
-				Purpose: fmt.Sprintf("run context of session %d", c.Session)}
-		}
-		return shell.Runner(shell.Options{Hops: c.Hops, Workdir: c.Workdir, Programs: c.Programs,
-			Folder: fmt.Sprintf(".bittle/s%d", c.Session),
-			// The token is void after its secret, or unused after secret's
-			// TokenLife; the runner does not say when a login is done.
-			SSHEnv:     func(hop, _ int) []string { env, _ := sec.Env(target(hop)); return env },
-			SSHOptions: func(hop int) []string { return secret.SSHOptions(known, target(hop)) },
-			SSHStarted: bind(sec),
-		})
-	}
-}
-
-// bind ties the askpass tokens an ssh was started with to that process, so
-// a program that read them from /proc can't ask with them (secret's Bind).
-func bind(sec *secret.Server) func(pid int, env []string) func(bool) {
-	return func(pid int, env []string) func(bool) {
-		done, err := sec.Bind(env, pid)
-		if err != nil {
-			log.Printf("secret: %v", err)
-		}
-		return done
+		return shell.Runner(w.Shell(shell.Options{Hops: c.Hops, Workdir: c.Workdir, Programs: c.Programs,
+			Folder: fmt.Sprintf(".bittle/s%d", c.Session)}, fmt.Sprintf("run context of session %d", c.Session)))
 	}
 }
