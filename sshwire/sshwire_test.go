@@ -76,12 +76,23 @@ func TestTunnelTarget(t *testing.T) {
 	for in, want := range map[string]secret.Target{
 		"me@box":   {User: "me", Host: "box", Port: 22, Hop: 1, Purpose: "a tunnel", KnownHosts: known},
 		"box":      {Host: "box", Port: 22, Hop: 1, Purpose: "a tunnel", KnownHosts: known},
-		"a@b@c":    {User: "a", Host: "b@c", Port: 22, Hop: 1, Purpose: "a tunnel", KnownHosts: known},
+		"a@b@c":    {User: "a@b", Host: "c", Port: 22, Hop: 1, Purpose: "a tunnel", KnownHosts: known},
 		"me@[::1]": {User: "me", Host: "[::1]", Port: 22, Hop: 1, Purpose: "a tunnel", KnownHosts: known},
 	} {
 		if got := w.TunnelTarget(in); got != want {
 			t.Errorf("%q: %+v, want %+v", in, got, want)
 		}
+	}
+}
+
+// A Wire without a Secret leaves the options as they are.
+func TestNoSecret(t *testing.T) {
+	var w sshwire.Wire
+	if o := w.Shell(shell.Options{Hops: []shell.Hop{{Kind: "ssh", Target: "box"}}}, "x"); o.SSHEnv != nil || o.SSHOptions != nil || o.SSHStarted != nil {
+		t.Errorf("shell options: %+v", o)
+	}
+	if o := w.Tunnel(tunnel.Options{}); o.Askpass != nil || o.SSHFor != nil || o.Started != nil {
+		t.Errorf("tunnel options: %+v", o)
 	}
 }
 

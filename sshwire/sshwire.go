@@ -25,11 +25,17 @@ type Wire struct {
 	Logf       func(format string, args ...any) // for a Bind that fails; nil is log.Printf
 }
 
+// Shell and Tunnel give o as it is when Secret is nil: ssh then asks
+// nothing, as without them.
+
 // Shell gives o with SSHEnv, SSHOptions and SSHStarted set for o.Hops: each
 // ssh hop that runs here asks through Secret, for purpose (such as "run
 // context of session 3"). A token is void after its secret, or unused after
 // secret's TokenLife; the runner does not say when a login is done.
 func (w Wire) Shell(o shell.Options, purpose string) shell.Options {
+	if w.Secret == nil {
+		return o
+	}
 	hops := o.Hops
 	o.SSHEnv = func(hop, _ int) []string { env, _ := w.Secret.Env(w.ShellTarget(hops, hop, purpose)); return env }
 	o.SSHOptions = func(hop int) []string { return secret.SSHOptions(w.KnownHosts, w.ShellTarget(hops, hop, purpose)) }
@@ -41,6 +47,9 @@ func (w Wire) Shell(o shell.Options, purpose string) shell.Options {
 // tunnel's ssh asks through Secret, for "a tunnel". A token is void after
 // its secret, or unused after secret's TokenLife.
 func (w Wire) Tunnel(o tunnel.Options) tunnel.Options {
+	if w.Secret == nil {
+		return o
+	}
 	o.KnownHosts = w.KnownHosts
 	o.Askpass = func(t string) []string { env, _ := w.Secret.Env(w.TunnelTarget(t)); return env }
 	o.SSHFor = func(t string) []string { return secret.SSHOptions(w.KnownHosts, w.TunnelTarget(t)) }
@@ -66,9 +75,9 @@ func (w Wire) TunnelTarget(target string) secret.Target {
 }
 
 func (w Wire) target(s, purpose string) secret.Target {
-	user, name, ok := strings.Cut(s, "@")
-	if !ok {
-		user, name = "", s
+	user, name := "", s
+	if i := strings.LastIndex(s, "@"); i >= 0 { // as ssh splits it
+		user, name = s[:i], s[i+1:]
 	}
 	return secret.Target{User: user, Host: name, Port: 22, Hop: 1, Purpose: purpose, KnownHosts: w.KnownHosts}
 }
