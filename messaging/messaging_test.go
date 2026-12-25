@@ -375,3 +375,24 @@ func TestRead(t *testing.T) {
 		t.Error("Read of a missing item gave no error")
 	}
 }
+
+// A watchdog program's start call is no message, and sets no watchdog time:
+// only a job starts a task.
+func TestWatchdogStartIsNoMessage(t *testing.T) {
+	lim := host.Limits{Grace: 200 * time.Millisecond, WatchdogMin: 100 * time.Millisecond}
+	r := open(t, lim, backend.Replies("bittle start 2 \"Sleeping\"\nsleep 1\nbittle done \"Slept\"",
+		"bittle start 1 \"Peeking\"\nbittle ok"))
+	for end := time.Now().Add(5 * time.Second); r.s.State() != "running" && time.Now().Before(end); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	r.s.Send("user", "how is it going?")
+	got := r.until(2)
+	if len(r.model.Asked()) < 2 {
+		t.Fatal("no watchdog turn")
+	}
+	for _, m := range got {
+		if m.Text == "Peeking" {
+			t.Errorf("a watchdog program's start was recorded: %+v", got)
+		}
+	}
+}
