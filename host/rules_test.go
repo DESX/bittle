@@ -837,3 +837,25 @@ func TestModuleMessageKeepsLimits(t *testing.T) {
 		t.Errorf("%d programs ran before the stop, want 2", n)
 	}
 }
+
+// A broken session's record stays as its kernel last saw it: a module's
+// Append on the loop is refused and adds nothing, until Reconfigure mends it.
+func TestBrokenRecordsNothing(t *testing.T) {
+	r := newRig(t, "sleep 30")
+	r.mods = []Module{{Name: "probe", Session: "  probe: list(str),\n"}}
+	h := r.open()
+	s, _ := h.Start("one")
+	s.Send("user", "go")
+	r.until(s, "running")
+	h.Close()
+	r.spec = func(*Session) (Spec, error) { return Spec{}, errors.New("no settings") }
+	h = r.open()
+	defer h.Close()
+	s = h.Session(1)
+	r.until(s, "broken")
+	var err error
+	h.call(func() { err = s.Append("probe", "on the loop") })
+	if err == nil || count(h, "probe") != 0 {
+		t.Errorf("a broken session recorded: %v, %d items", err, count(h, "probe"))
+	}
+}
