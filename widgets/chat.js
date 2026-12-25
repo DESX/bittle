@@ -27,10 +27,12 @@
 // newest first, and a click jumps to one; the turn box jumps to a turn.
 //
 // Attributes: session (from 1), src (history's endpoint; default "history"
-// under web's base). Methods: find(turn), reveal(row) for a row of a search
-// answer, end(). It needs bittle.css and chat.css.
+// under web's base), notify (a click asks to notify; then the session going
+// idle while the page is hidden is a notification). Methods: find(turn),
+// reveal(row) for a row of a search answer, end(). It needs bittle.css and
+// chat.css.
 
-import { request, url, subscribe, connection } from './client.js';
+import { request, get, url, subscribe, connection } from './client.js';
 
 const PAGE = 200;       // rows per request
 const KEEP = 6000;      // rows held around the screen; heights are kept for all
@@ -48,19 +50,29 @@ const GUESS = { user: 64, agent: 72, note: 56, compaction: 30 }; // px, before a
 
 const clock = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const number = new Intl.NumberFormat('en-US');
+const plural = (n, one, many = one + 's') => `${number.format(n)} ${n === 1 ? one : many}`;
 
-function make(tag, cls, text) {
+// make is an element with a class, a text and attributes.
+function make(tag, cls, text, attrs = {}) {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
   if (text !== undefined) e.textContent = text;
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
   return e;
 }
 
-function button(text, cls, fn) {
-  const b = make('button', cls, text);
-  b.type = 'button';
+function button(text, cls, fn, attrs) {
+  const b = make('button', cls, text, { type: 'button', ...attrs });
   b.addEventListener('click', fn);
   return b;
+}
+
+// form is a form of its elements; a submit calls fn.
+function form(cls, attrs, fn, ...elements) {
+  const f = make('form', cls, undefined, attrs);
+  f.append(...elements);
+  f.addEventListener('submit', (e) => { e.preventDefault(); fn(); });
+  return f;
 }
 
 // clip cuts a text to its first LINES lines or CHARS characters.
@@ -72,12 +84,6 @@ function clip(text) {
 
 function bytes(n) {
   return n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`;
-}
-
-async function json(res) {
-  if (res.ok) return res.json();
-  const text = (await res.text().catch(() => '')).trim();
-  throw new Error(`${text || res.statusText} (${res.status})`);
 }
 
 export class BittleChat extends HTMLElement {
@@ -93,15 +99,15 @@ export class BittleChat extends HTMLElement {
   #how = new Uint8Array(64); // 0 unknown, 1 guessed from its kind, 2 measured
   #tops = new Float64Array(65);
   #dirty = true;
-  #avg = GUESS.agent;        // the height of a row never seen
-  #seenKinds = {};           // role -> [sum, count] of measured heights
   #els = new Map();          // index -> its element
   #top = 0;                  // where the screen starts in the full, unsqueezed list, in px
   #seen = -1;                // the scrollTop that #top belongs to
   #pinned = true;            // at the bottom: it stays there
+  #moving = false;           // scrolled, not yet at rest: the scrollbar stays where the person put it
   #epoch = 0;                // a new session or src: older answers are dropped
   #flying = new Map();       // page -> AbortController
-  #failed = new Map();       // page -> {tries, until}
+  #tries = 0;                // pages failed in a row; none is asked for before #until
+  #until = 0;
   #timers = {};
   #restless = 0;
   #open = new Set();         // ids of rows and programs shown in full
@@ -140,42 +146,29 @@ export class BittleChat extends HTMLElement {
   #build() {
     this.#built = true;
     this.classList.add('bittle-chat');
-    const bar = make('div', 'b-bar');
-    const find = make('form', 'b-find');
-    this.turnBox = make('input');
-    Object.assign(this.turnBox, { type: 'number', min: 1, placeholder: 'Turn' });
-    this.turnBox.setAttribute('aria-label', 'Turn to go to');
-    find.append(this.turnBox, make('button', '', 'Go'));
-    find.addEventListener('submit', (e) => { e.preventDefault(); this.find(Number(this.turnBox.value)); });
-    const search = make('form', 'b-search');
-    search.setAttribute('role', 'search');
-    this.searchBox = make('input');
-    Object.assign(this.searchBox, { type: 'search', placeholder: 'Search' });
-    this.searchBox.setAttribute('aria-label', 'Search the conversation');
-    search.append(this.searchBox);
-    search.addEventListener('submit', (e) => { e.preventDefault(); this.#search(this.searchBox.value.trim()); });
+    this.turnBox = make('input', '', undefined, { type: 'number', min: 1, placeholder: 'Turn', 'aria-label': 'Turn to go to' });
+    this.searchBox = make('input', '', undefined, { type: 'search', placeholder: 'Search', 'aria-label': 'Search the conversation' });
     this.searchBox.addEventListener('keydown', (e) => { if (e.key === 'Escape') this.#search(''); });
-    this.where = make('span', 'b-where');
-    this.problem = make('span', 'bittle-error');
-    for (const e of [this.where, this.problem]) e.setAttribute('aria-live', 'polite');
-    bar.append(find, search, button('Latest', 'b-latest', () => this.end()), this.where, this.problem);
-    this.results = make('div', 'b-results');
-    this.results.setAttribute('role', 'region');
-    this.results.setAttribute('aria-label', 'Search results');
+    this.where = make('span', 'b-where', '', { 'aria-live': 'polite' });
+    this.problem = make('span', 'bittle-error', '', { 'aria-live': 'polite' });
+    const bar = make('div', 'b-bar');
+    bar.append(form('b-find', {}, () => this.find(Number(this.turnBox.value)), this.turnBox, make('button', '', 'Go')),
+      form('b-search', { role: 'search' }, () => this.#search(this.searchBox.value.trim()), this.searchBox),
+      button('Latest', 'b-latest', () => this.end()), this.where, this.problem);
+    this.results = make('div', 'b-results', undefined, { role: 'region', 'aria-label': 'Search results' });
     this.results.hidden = true;
-    this.box = make('div', 'b-scroller');
-    this.box.tabIndex = 0;
-    this.box.setAttribute('role', 'feed');
-    this.box.setAttribute('aria-label', 'Conversation');
+    this.box = make('div', 'b-scroller', undefined, { tabindex: 0, role: 'feed', 'aria-label': 'Conversation' });
     this.space = make('div', 'b-space');
     this.win = make('div', 'b-win');
     this.space.append(this.win);
     this.box.append(this.space);
-    this.pill = button('', 'b-pill', () => this.end());
+    this.pill = button('', 'b-pill', () => this.end(), { 'aria-live': 'polite' });
     this.pill.hidden = true;
-    this.pill.setAttribute('aria-live', 'polite');
     this.append(bar, this.results, this.box, this.pill);
     this.box.addEventListener('scroll', () => this.#scrolled(), { passive: true });
+    this.addEventListener('click', () => { // a notification needs the person's leave, asked on a click
+      if (this.hasAttribute('notify') && globalThis.Notification?.permission === 'default') Notification.requestPermission();
+    });
     this.#observer = new ResizeObserver(() => {
       if (this.box.clientWidth !== this.#width) { // every height may change: old ones are guesses now
         this.#width = this.box.clientWidth;
@@ -191,27 +184,20 @@ export class BittleChat extends HTMLElement {
     for (const c of this.#flying.values()) c.abort();
     for (const x of this.#extra.values()) x.stop?.abort();
     this.#flying.clear();
-    this.#failed.clear();
+    this.#tries = this.#until = 0;
   }
 
   // reset forgets everything and opens the session at its end.
   async #reset() {
     this.#epoch++;
     this.#stop();
-    this.#n = this.#turns = 0;
-    this.#version = -1;
-    this.#rows.clear();
-    this.#ids.clear();
-    this.#extra.clear();
-    this.#open.clear();
+    this.#n = this.#turns = this.#fresh = 0;
+    this.#version = this.#hit = -1;
+    for (const m of [this.#rows, this.#ids, this.#extra, this.#open, this.#els]) m.clear();
     this.#how.fill(0);
-    this.#seenKinds = {};
-    this.#els.clear();
     this.win.replaceChildren();
-    this.#pinned = true;
-    this.#hit = -1;
-    this.#fresh = 0;
-    this.#dirty = true;
+    this.#pinned = this.#dirty = true;
+    this.#moving = false;
     this.#say('');
     this.#search('');
     if (!this.session) { this.#draw(); return; }
@@ -227,11 +213,11 @@ export class BittleChat extends HTMLElement {
     }
   }
 
-  // ask reads a page of history for this session.
-  async #ask(params, signal) {
+  // ask reads a page of history for this session; an error has the server's
+  // words, as client.js unpacks them.
+  #ask(params, signal) {
     const u = new URL(this.getAttribute('src') || url('history'), location.href);
-    for (const [k, v] of Object.entries({ session: this.session, lists: LISTS, ...params })) u.searchParams.set(k, v);
-    return json(await request(u, { signal }));
+    return get(u.href, { session: this.session, lists: LISTS, ...params }, { signal });
   }
 
   #say(text) { if (this.problem.textContent !== text) this.problem.textContent = text; }
@@ -239,11 +225,8 @@ export class BittleChat extends HTMLElement {
   #grow(n) {
     if (n <= this.#n) return;
     if (n > this.#h.length) {
-      const size = Math.max(n, this.#h.length * 2);
-      const h = new Float32Array(size), how = new Uint8Array(size);
-      h.set(this.#h);
-      how.set(this.#how);
-      [this.#h, this.#how, this.#tops] = [h, how, new Float64Array(size + 1)];
+      const size = Math.max(n, this.#h.length * 2), more = (a) => { const b = new a.constructor(size); b.set(a); return b; };
+      [this.#h, this.#how, this.#tops] = [more(this.#h), more(this.#how), new Float64Array(size + 1)];
     }
     this.#n = n;
     this.#dirty = true;
@@ -264,28 +247,23 @@ export class BittleChat extends HTMLElement {
     this.#rows.set(i, row);
     this.#ids.set(row.id, i);
     for (let j = Math.max(0, i - NEAR); j <= Math.min(this.#n - 1, i + NEAR); j++) {
-      if (this.#how[j] === 2) continue;
-      const v = this.#view(j);
+      const v = this.#how[j] !== 2 && this.#view(j);
       if (!v) continue;
-      this.#h[j] = v.role === 'hidden' ? 0 : this.#guess(v.role);
+      this.#h[j] = v.role === 'hidden' ? 0 : GUESS[v.role];
       this.#how[j] = v.role === 'hidden' && v.row.cells.kind !== 'script' ? 2 : 1;
       this.#dirty = true;
     }
   }
 
-  #guess(role) {
-    const [sum, count] = this.#seenKinds[role] || [0, 0];
-    return count ? sum / count : GUESS[role];
-  }
-
   // keep runs fn, which changes heights, and keeps the row at the top of the
-  // screen where it was.
+  // screen where it was; it gives what fn gave.
   #keep(fn) {
     if (this.#dirty) this.#sums();
     const j = this.#at(this.#top), off = this.#top - this.#tops[j];
-    fn();
-    this.#sums();
+    const out = fn();
+    if (this.#dirty) this.#sums();
     if (!this.#pinned) this.#top = this.#tops[j] + off;
+    return out;
   }
 
   // sums gives each row its top; a row never seen is as tall as the average.
@@ -297,11 +275,8 @@ export class BittleChat extends HTMLElement {
     let y = 0;
     for (let i = 0; i < n; i++) { t[i] = y; y += how[i] ? h[i] : avg; }
     t[n] = y;
-    this.#avg = avg;
     this.#dirty = false;
   }
-
-  #height(i) { return this.#how[i] ? this.#h[i] : this.#avg; }
 
   // at is the row at height y.
   #at(y) {
@@ -316,11 +291,7 @@ export class BittleChat extends HTMLElement {
   // near gives the rows held next to i, going dir, as far as NEAR.
   #near(i, dir) {
     const out = [];
-    for (let j = i + dir; Math.abs(j - i) <= NEAR; j += dir) {
-      const r = this.#rows.get(j);
-      if (!r) break;
-      out.push(r);
-    }
+    for (let j = i + dir, r; Math.abs(j - i) <= NEAR && (r = this.#rows.get(j)); j += dir) out.push(r);
     return out;
   }
 
@@ -347,14 +318,9 @@ export class BittleChat extends HTMLElement {
     }
   }
 
-  #tick(id) { return this.#ticks.get(id) || 0; }
-
+  // bump draws id's row again at the next frame.
   #bump(id) {
-    this.#ticks.set(id, this.#tick(id) + 1);
-    this.#later();
-  }
-
-  #later() {
+    this.#ticks.set(id, (this.#ticks.get(id) || 0) + 1);
     if (this.#queued) return;
     this.#queued = true;
     requestAnimationFrame(() => { this.#queued = false; this.#draw(); });
@@ -362,32 +328,38 @@ export class BittleChat extends HTMLElement {
 
   #sig(v) {
     if (!v) return 'wait';
-    const one = (r) => `${r.id}:${r.cells.how || ''}:${this.#tick(r.id)}:${this.#open.has(r.id)}`;
+    const one = (r) => `${r.id}:${r.cells.how || ''}:${this.#ticks.get(r.id) || 0}:${this.#open.has(r.id)}`;
     return [v.role, one(v.row), ...(v.scripts || []).map(one)].join('|');
   }
 
   #geo() {
     if (this.#dirty) this.#sums();
-    const area = this.box.clientHeight;
-    const full = this.#tops[this.#n];
-    const height = Math.min(full, TALLEST);
-    return { area, full, height, room: Math.max(0, height - area), most: Math.max(0, full - area) };
+    const area = this.box.clientHeight, full = this.#tops[this.#n], height = Math.min(full, TALLEST);
+    return { area, height, room: Math.max(0, height - area), most: Math.max(0, full - area) };
   }
 
+  // scrolled follows the scrollbar. A move of less than a screen (a wheel,
+  // a key) moves the rows as far, squeezed or not, and the scrollbar is put
+  // back where the place maps to once scrolling rests; a longer one (a drag,
+  // Home, End) goes to the place the scrollbar maps to, and so do its ends.
   #scrolled() {
     const g = this.#geo();
-    const at = Math.min(this.box.scrollTop, g.room);
-    if (Math.abs(at - this.#seen) < 1) return; // the chat's own
-    this.#top = g.room > 0 ? at * g.most / g.room : 0;
+    const at = Math.min(this.box.scrollTop, g.room), d = at - this.#seen;
+    if (Math.abs(d) < 1) return; // the chat's own
+    const far = Math.abs(d) >= g.area || at <= 0 || at >= g.room - 2;
+    this.#top = !far ? this.#top + d : g.room > 0 ? at * g.most / g.room : 0;
     this.#seen = at;
-    this.#pinned = at >= g.room - 2;
-    this.#draw(false);
+    this.#pinned = this.#top >= g.most - 2;
+    const jump = far && !this.#moving; // one jump asks at once; a drag's moves wait for the rest
+    this.#moving = true;
+    this.#draw();
+    if (jump) this.#fetch();
   }
 
   // draw puts the rows around the screen in the page, measures the new ones
-  // and goes round again while heights change; now says whether to ask for
-  // pages at once or once scrolling rests.
-  #draw(now = true) {
+  // and goes round again while heights change; then it asks for pages, at
+  // once or, while scrolling, once it rests.
+  #draw() {
     if (!this.#built || !this.isConnected) return;
     let a = 0, g;
     for (let pass = 0; pass < 4; pass++) {
@@ -400,19 +372,19 @@ export class BittleChat extends HTMLElement {
     }
     g = this.#geo();
     this.space.style.height = g.height + 'px';
-    const at = g.most > 0 ? Math.round(this.#top * g.room / g.most) : 0;
+    const at = this.#moving ? Math.min(this.box.scrollTop, g.room) : g.most > 0 ? Math.round(this.#top * g.room / g.most) : 0;
     if (Math.abs(this.box.scrollTop - at) >= 1) this.box.scrollTop = at;
     this.#seen = at;
     this.win.style.transform = `translateY(${at + this.#tops[a] - this.#top}px)`;
     this.box.setAttribute('aria-busy', String(this.#version < 0));
     if (this.#pinned) this.#fresh = 0;
     this.pill.hidden = !this.#fresh;
-    this.pill.textContent = `${this.#fresh} new message${this.#fresh === 1 ? '' : 's'} ↓`;
+    this.pill.textContent = `${plural(this.#fresh, 'new message')} ↓`;
     const top = this.#rows.get(this.#at(this.#top + 1));
     const where = !this.#n ? (this.#version < 0 ? 'Loading' : 'No messages yet')
       : top ? `Turn ${number.format(top.cells.turn)} of ${number.format(this.#turns)}` : '';
     if (where && this.where.textContent !== where) this.where.textContent = where;
-    if (now) this.#fetch(); else this.#rest();
+    if (this.#moving) this.#rest(); else this.#fetch();
   }
 
   // place makes the elements of rows a to b, and only those, in order.
@@ -423,15 +395,14 @@ export class BittleChat extends HTMLElement {
       const v = this.#view(i);
       let el = this.#els.get(i);
       if (v?.role === 'hidden') {
-        if (el) { el.remove(); this.#els.delete(i); }
+        el?.remove();
+        this.#els.delete(i);
         if (this.#h[i] !== 0) { this.#h[i] = 0; this.#dirty = true; }
         continue;
       }
       if (!el) {
-        el = make('article');
+        el = make('article', '', undefined, { tabindex: -1, 'aria-posinset': i + 1 });
         el.i = i;
-        el.tabIndex = -1;
-        el.setAttribute('aria-posinset', i + 1);
         this.#els.set(i, el);
         if (prev) prev.after(el); else this.win.prepend(el);
       }
@@ -441,7 +412,7 @@ export class BittleChat extends HTMLElement {
         el.fresh = true;
         this.#fill(el, v);
       }
-      if (!v) el.style.height = this.#height(i) + 'px';
+      if (!v) el.style.height = this.#tops[i + 1] - this.#tops[i] + 'px';
       el.setAttribute('aria-setsize', this.#n);
       el.classList.toggle('b-hit', i === this.#hit);
       prev = el;
@@ -452,32 +423,25 @@ export class BittleChat extends HTMLElement {
   // measure reads the heights of the rows drawn since the last time; it
   // tells whether one changed.
   #measure() {
-    if (this.#dirty) this.#sums();
-    const j = this.#at(this.#top), off = this.#top - this.#tops[j];
-    let changed = false;
-    for (const el of this.#els.values()) {
-      if (!el.fresh) continue;
-      el.fresh = false;
-      if (el.sig === 'wait') continue;
-      const h = el.getBoundingClientRect().height;
-      if (this.#how[el.i] === 2 && Math.abs(h - this.#h[el.i]) < 0.5) continue;
-      const k = (this.#seenKinds[el.role] ||= [0, 0]);
-      k[0] += h;
-      k[1]++;
-      this.#h[el.i] = h;
-      this.#how[el.i] = 2;
-      changed = true;
-    }
-    if (!changed && !this.#dirty) return false;
-    this.#sums();
-    if (!this.#pinned) this.#top = this.#tops[j] + off;
-    return true;
+    return this.#keep(() => {
+      let changed = false;
+      for (const el of this.#els.values()) {
+        if (!el.fresh) continue;
+        el.fresh = false;
+        if (el.sig === 'wait') continue;
+        const h = el.getBoundingClientRect().height;
+        if (this.#how[el.i] === 2 && Math.abs(h - this.#h[el.i]) < 0.5) continue;
+        this.#h[el.i] = h;
+        this.#how[el.i] = 2;
+        changed = this.#dirty = true;
+      }
+      return changed;
+    });
   }
 
   // fill draws a row: a message, a marker, or a row still on its way.
   #fill(el, v) {
     el.replaceChildren();
-    el.role = v?.role;
     el.className = 'b-msg b-' + (v ? v.role : 'wait');
     delete el.dataset.say;
     if (v?.row.cells.message) el.dataset.say = v.row.cells.message; // messaging's kind, where history gives it: blocked is a question
@@ -485,31 +449,28 @@ export class BittleChat extends HTMLElement {
     el.style.height = '';
     if (!v) return;
     const c = v.row.cells;
-    const head = make('div', 'b-head');
-    const who = { user: c.source === 'user' || !c.source ? 'You' : c.source, agent: v.own ? `Agent · script #${c.program}` : c.watchdog ? 'Agent, while a job ran' : 'Agent',
-      note: `A reply that was not run (${c.use})`, compaction: '' }[v.role];
-    head.append(make('span', 'b-who', who), make('span', 'b-turn', `turn ${number.format(c.turn)}`), make('time', '', clock.format(c.time)));
     if (v.role === 'compaction') {
       const open = this.#open.has(v.row.id);
-      const b = button(`Context compacted at turn ${number.format(c.turn)}`, 'b-mark', () => this.#toggle(v.row.id));
-      b.setAttribute('aria-expanded', open);
-      el.append(b);
+      el.append(button(`Context compacted at turn ${number.format(c.turn)}`, 'b-mark', () => this.#toggle(v.row.id), { 'aria-expanded': open }));
       if (open) el.append(this.#text(v.row, 'b-text'));
       return;
     }
+    const who = v.role === 'user' ? (c.source && c.source !== 'user' ? c.source : 'You') : v.role === 'note' ? `A reply that was not run (${c.use})`
+      : v.own ? `Agent · script #${c.program}` : c.watchdog ? 'Agent, while a job ran' : 'Agent';
+    const head = make('div', 'b-head');
+    head.append(make('span', 'b-who', who), make('span', 'b-turn', `turn ${number.format(c.turn)}`), make('time', '', clock.format(c.time)));
     el.append(head);
     if (!v.own) el.append(this.#text(v.row, v.role === 'note' ? 'b-text b-code' : 'b-text'));
     for (const s of v.scripts || []) el.append(this.#fold(s));
   }
 
   // text is a row's text, clipped until "Show all".
-  #text(row, cls, text = row.cells.text) {
-    const box = make('div');
+  #text(row, cls) {
+    const box = make('div'), text = row.cells.text, short = clip(text);
     const open = this.#open.has(row.id + ':text');
-    const short = clip(text);
     box.append(make('div', cls, open ? text : short));
     if (short.length < text.length) {
-      box.append(button(open ? 'Show less' : `Show all (${number.format(text.length)} characters)`, 'b-more',
+      box.append(button(open ? 'Show less' : `Show all (${plural(text.length, 'character')})`, 'b-more',
         () => this.#toggle(row.id + ':text', row.id)));
     }
     return box;
@@ -523,17 +484,14 @@ export class BittleChat extends HTMLElement {
   // fold is a script under its message: one line, or opened the script, its
   // output and the watchdog looks at it.
   #fold(s) {
-    const c = s.cells;
-    const open = this.#open.has(s.id);
-    const x = this.#extra.get(s.id) || {};
+    const c = s.cells, open = this.#open.has(s.id), x = this.#extra.get(s.id) || {};
     const box = make('div', 'b-fold');
-    const what = `Script #${c.program} · ${c.how || 'running'}${c.how ? ' · ' + bytes(c.bytes || 0) : ''}`;
-    const head = button(what, 'b-fold-head', () => this.#unfold(s));
-    head.setAttribute('aria-expanded', open);
-    box.append(head);
+    box.append(button(`Script #${c.program} · ${c.how || 'running'}${c.how ? ' · ' + bytes(c.bytes || 0) : ''}`, 'b-fold-head', () => {
+      this.#toggle(s.id);
+      if (this.#open.has(s.id)) this.#looks(s);
+    }, { 'aria-expanded': open }));
     if (!open) return box;
-    box.append(this.#text(s, 'b-code'));
-    box.append(make('pre', 'b-out', x.out ?? (c.output || '(no output)')));
+    box.append(this.#text(s, 'b-code'), make('pre', 'b-out', x.out ?? (c.output || '(no output)')));
     if (x.out === undefined || x.more) {
       box.append(button(x.out === undefined ? 'Full output' : 'More output', 'b-more', () => this.#output(s)));
     }
@@ -547,23 +505,17 @@ export class BittleChat extends HTMLElement {
     return box;
   }
 
-  #unfold(s) {
-    this.#toggle(s.id);
-    if (this.#open.has(s.id)) this.#looks(s);
-  }
+  #extras(s) { return this.#extra.get(s.id) ?? this.#extra.set(s.id, {}).get(s.id); }
 
   // looks reads the watchdog programs that looked at job s: those right
   // after it in the programs list, wherever they are among the other rows.
   async #looks(s) {
-    const epoch = this.#epoch;
-    const x = this.#extra.get(s.id) || {};
-    this.#extra.set(s.id, x);
+    const epoch = this.#epoch, x = this.#extras(s);
     try {
       const p = await this.#ask({ lists: 'programs', offset: s.cells.program, limit: 50 });
       if (epoch !== this.#epoch) return;
       const end = p.rows.findIndex((r) => r.cells.kind !== 'watchdog' && r.cells.kind !== 'monitor');
       x.looks = end < 0 ? p.rows : p.rows.slice(0, end);
-      x.job = s.cells.program;
     } catch (err) {
       x.error = err.message;
     }
@@ -573,9 +525,7 @@ export class BittleChat extends HTMLElement {
   // output reads the next part of a program's output from web, showing it as
   // it comes, live while the program runs.
   async #output(s) {
-    const epoch = this.#epoch;
-    const x = this.#extra.get(s.id) || {};
-    this.#extra.set(s.id, x);
+    const epoch = this.#epoch, x = this.#extras(s);
     if (x.stop) return;
     x.stop = new AbortController();
     x.out ??= '';
@@ -584,18 +534,14 @@ export class BittleChat extends HTMLElement {
     try {
       const res = await request(url(`sessions/${this.session}/programs/${s.cells.program}/output`, { offset: x.offset, limit: OUTPUT }),
         { signal: x.stop.signal });
-      if (!res.ok) await json(res);
-      const reader = res.body.getReader();
-      const text = new TextDecoder();
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done || epoch !== this.#epoch) break;
-        x.offset += value.length;
-        x.out += text.decode(value, { stream: true });
+      if (!res.ok) throw new Error(`${(await res.json().catch(() => null))?.error || res.statusText} (${res.status})`);
+      const reader = res.body.getReader(), text = new TextDecoder();
+      for (let r; !(r = await reader.read()).done && epoch === this.#epoch;) {
+        x.offset += r.value.length;
+        x.out += text.decode(r.value, { stream: true });
         this.#bump(s.id);
       }
-      const size = Number(res.headers.get('X-Bittle-Size'));
-      x.more = res.headers.get('X-Bittle-Running') === 'true' || !(x.offset >= size);
+      x.more = res.headers.get('X-Bittle-Running') === 'true' || !(x.offset >= Number(res.headers.get('X-Bittle-Size')));
     } catch (err) {
       if (err.name !== 'AbortError') x.error = err.message;
     }
@@ -603,58 +549,52 @@ export class BittleChat extends HTMLElement {
     this.#bump(s.id);
   }
 
-  // rest asks for pages once scrolling rests, or every STEADY ms of it.
+  // rest asks for pages every STEADY ms of a long scroll, and draws again
+  // once it rests: the pages it needs, the scrollbar where its place maps to.
   #rest() {
     clearTimeout(this.#timers.settle);
-    const now = performance.now();
-    this.#restless ||= now;
-    if (now - this.#restless >= STEADY) this.#fetch();
-    else this.#timers.settle = setTimeout(() => this.#fetch(), SETTLE);
+    if (performance.now() - (this.#restless ||= performance.now()) >= STEADY) this.#fetch();
+    this.#timers.settle = setTimeout(() => { this.#moving = false; this.#draw(); }, SETTLE);
   }
 
   // fetch asks for the pages around the screen that miss a row, lets go of
-  // those that left it, and forgets far rows.
+  // those that left it, and forgets far rows. After a failure it asks for
+  // none until the wait is over.
   #fetch() {
-    clearTimeout(this.#timers.settle);
     this.#restless = 0;
     if (this.#version < 0) return;
     const g = this.#geo();
     const lo = Math.floor(Math.max(0, this.#at(this.#top - g.area) - PAGE / 2) / PAGE);
     const hi = Math.floor(Math.min(this.#n - 1, this.#at(this.#top + 2 * g.area) + PAGE / 2) / PAGE);
     for (const [p, c] of this.#flying) if (p < lo || p > hi) { c.abort(); this.#flying.delete(p); }
-    const now = performance.now();
-    for (let p = lo; p <= hi; p++) {
-      if (this.#flying.has(p) || this.#failed.get(p)?.until > now) continue;
+    for (let p = lo; p <= hi && performance.now() >= this.#until; p++) {
+      if (this.#flying.has(p)) continue;
       for (let i = p * PAGE; i < Math.min(this.#n, (p + 1) * PAGE); i++) {
         if (!this.#rows.has(i)) { this.#get(p); break; }
       }
     }
     if (this.#rows.size > KEEP * 1.5) {
       const mid = this.#at(this.#top);
-      for (const [i, r] of this.#rows) {
-        if (Math.abs(i - mid) > KEEP / 2) { this.#rows.delete(i); this.#ids.delete(r.id); }
-      }
+      for (const [i, r] of this.#rows) if (Math.abs(i - mid) > KEEP / 2) { this.#rows.delete(i); this.#ids.delete(r.id); }
     }
   }
 
   async #get(p) {
-    const epoch = this.#epoch;
-    const stop = new AbortController();
+    const epoch = this.#epoch, stop = new AbortController();
+    this.#flying.get(p)?.abort();
     this.#flying.set(p, stop);
     try {
       const page = await this.#ask({ offset: p * PAGE, limit: PAGE }, AbortSignal.any([stop.signal, AbortSignal.timeout(15000)]));
       if (epoch !== this.#epoch || this.#flying.get(p) !== stop) return;
       this.#flying.delete(p);
-      this.#failed.delete(p);
+      this.#tries = 0;
       this.#say('');
       this.#take(page);
     } catch (err) {
       if (stop.signal.aborted || epoch !== this.#epoch) return;
       this.#flying.delete(p);
-      const f = this.#failed.get(p) || { tries: 0 };
-      const wait = RETRY[Math.min(f.tries++, RETRY.length - 1)];
-      f.until = performance.now() + wait;
-      this.#failed.set(p, f);
+      const wait = RETRY[Math.min(this.#tries++, RETRY.length - 1)];
+      this.#until = performance.now() + wait;
       this.#say(`${err.message}; trying again`);
       clearTimeout(this.#timers.retry);
       this.#timers.retry = setTimeout(() => this.#fetch(), wait + 5);
@@ -668,15 +608,14 @@ export class BittleChat extends HTMLElement {
       return;
     }
     if (e.session !== this.session) return;
+    if (e.kind === 'state' && e.text === 'idle' && document.hidden && this.hasAttribute('notify') && globalThis.Notification?.permission === 'granted') {
+      new Notification(`Session ${this.session} is idle`, { body: 'It waits for you.', tag: `bittle-${this.session}` });
+    }
     if (e.version && e.version <= this.#version && !e.kind.startsWith('programs')) return; // already read
     if (['inbox', 'messages', 'replies', 'programs'].includes(e.kind)) this.#catchUp();
     if (/^programs\.\d+\.end$/.test(e.kind)) this.#program(e.program);
-    if (e.kind.startsWith('programs')) {
-      for (const id of this.#open) {
-        const r = this.#rows.get(this.#ids.get(id));
-        if (this.#extra.get(id)?.looks && r) this.#looks(r);
-      }
-    }
+    if (!e.kind.startsWith('programs')) return;
+    for (const id of this.#open) if (this.#extra.get(id)?.looks && this.#ids.has(id)) this.#looks(this.#rows.get(this.#ids.get(id)));
   }
 
   // catchUp reads the rows after the last version it holds, as often as
@@ -714,20 +653,10 @@ export class BittleChat extends HTMLElement {
     if (this.#again && epoch === this.#epoch) { this.#again = false; this.#catchUp(); }
   }
 
-  // program reads program n's row again, as it ended.
-  async #program(n) {
+  // program reads the page of program n's row again, as it ended.
+  #program(n) {
     const i = [...this.#ids].find(([id]) => id.endsWith(`.programs.${n - 1}`))?.[1];
-    if (i === undefined) return;
-    const epoch = this.#epoch;
-    try {
-      const p = await this.#ask({ lists: 'programs', offset: n - 1, limit: 1 });
-      if (epoch === this.#epoch && p.rows[0] && this.#rows.get(i)?.id === p.rows[0].id) {
-        this.#keep(() => this.#put(i, p.rows[0]));
-        this.#draw();
-      }
-    } catch (err) {
-      if (epoch === this.#epoch) this.#say(err.message);
-    }
+    if (i !== undefined) this.#get(Math.floor(i / PAGE));
   }
 
   // search lists the newest 50 matches; an empty text closes the list.
@@ -745,7 +674,7 @@ export class BittleChat extends HTMLElement {
         li.append(button(`Turn ${number.format(r.cells.turn)} · ${r.cells.kind} · ${r.cells.text.slice(0, 120)}`, 'b-result', () => this.reveal(r)));
         list.append(li);
       }
-      const count = p.total ? `${number.format(p.total)} match${p.total === 1 ? '' : 'es'}${p.total > 50 ? ', the newest 50' : ''}` : 'No matches';
+      const count = p.total ? `${plural(p.total, 'match', 'matches')}${p.total > 50 ? ', the newest 50' : ''}` : 'No matches';
       this.results.append(make('div', 'b-count', count), list, button('Close', 'b-more', () => { this.searchBox.value = ''; this.#search(''); }));
     } catch (err) {
       this.#say(err.message);
@@ -758,19 +687,22 @@ export class BittleChat extends HTMLElement {
 
   end() {
     this.#pinned = true;
+    this.#moving = false;
     this.#hit = -1;
     this.#draw();
   }
 
   // shown is row i, or if it takes no room, the row of its turn that is
-  // shown nearest it; a script found is opened.
+  // shown nearest it, else the next row shown (a watchdog's turn shows
+  // nothing of its own); a script found is opened.
   #shown(i) {
-    const r = this.#rows.get(i);
-    if (!r || this.#view(i).role !== 'hidden') return i;
+    const r = this.#rows.get(i), hidden = (j) => this.#view(j)?.role === 'hidden';
+    if (!r || !hidden(i)) return i;
     if (r.cells.kind === 'script') this.#open.add(r.id);
     for (let d = 1; d <= NEAR; d++) {
-      for (const j of [i + d, i - d]) if (this.#rows.get(j)?.cells.turn === r.cells.turn && this.#view(j).role !== 'hidden') return j;
+      for (const j of [i + d, i - d]) if (this.#rows.get(j)?.cells.turn === r.cells.turn && !hidden(j)) return j;
     }
+    for (let j = i + 1; j <= i + NEAR; j++) if (this.#rows.has(j) && !hidden(j)) return j;
     return i;
   }
 
@@ -790,7 +722,7 @@ export class BittleChat extends HTMLElement {
       }
       const i = this.#shown(this.#ids.get(id) ?? Math.min(p.offset, this.#n - 1));
       if (this.#dirty) this.#sums();
-      this.#pinned = false;
+      this.#pinned = this.#moving = false;
       this.#hit = i;
       this.#top = this.#tops[i];
       this.#draw();
