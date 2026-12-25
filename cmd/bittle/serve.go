@@ -89,6 +89,12 @@ func open(data, addr, token string) error {
 	gate := approve.New(approve.Options{On: func(s *host.Session) bool {
 		<-opened
 		return set == nil || set.Values(s.Number()).Bool("approve")
+	}, Bash: func(s *host.Session) string {
+		<-opened
+		if set == nil {
+			return ""
+		}
+		return checkBash(set.Values(s.Number()))
 	}})
 
 	defs := settings.BuiltIn()
@@ -175,4 +181,14 @@ func runner(sec *secret.Server, known string) func(settings.RunContext) func(hos
 		return shell.Runner(w.Shell(shell.Options{Hops: c.Hops, Workdir: c.Workdir, Programs: c.Programs,
 			Folder: fmt.Sprintf(".bittle/s%d", c.Session)}, fmt.Sprintf("run context of session %d", c.Session)))
 	}
+}
+
+// checkBash is the bash that checks a session's edit: the one its runner
+// uses (shell.LocalBash), or "" for a run context with hops, whose bash is
+// at the far end: then an edit is not checked.
+func checkBash(v settings.Values) string {
+	if len(v.Hops("run_context")) > 0 {
+		return ""
+	}
+	return shell.LocalBash(shell.Programs{Bash: v["bash"]})
 }

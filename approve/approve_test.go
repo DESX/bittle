@@ -4,11 +4,15 @@ package approve
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -300,5 +304,212 @@ func TestOff(t *testing.T) {
 				t.Error("held")
 			}
 		})
+	}
+}
+
+// check reads an edit with bash -n and never runs it, nor BASH_ENV's file.
+func TestCheck(t *testing.T) {
+	dir := t.TempDir()
+	ran := filepath.Join(dir, "ran")
+	env := filepath.Join(dir, "env.sh")
+	if err := os.WriteFile(env, []byte("touch "+ran+"-env\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BASH_ENV", env)
+	t.Setenv("ENV", env)
+	for _, c := range []struct {
+		name, bash, program string
+		err                 string // in the message; "" none
+	}{
+		{"fine", "bash", "echo hi\ntouch " + ran, ""},
+		{"an unclosed if", "bash", "touch " + ran + "\nif true; then echo x", "unexpected end of file"},
+		{"a stray fi", "bash", "echo a\nfi\ntouch " + ran, "line 2"},
+		{"an unclosed quote", "bash", "touch " + ran + "\necho 'x", "unexpected EOF"},
+		{"extglob, as a program that turns it on runs", "bash", "shopt -s extglob\nls !(x) >/dev/null", ""},
+		{"a heredoc", "bash", "cat <<'E'\nif (\nE", ""},
+		{"no check", "", "if (", ""},
+		{"no bash", filepath.Join(dir, "nobash"), "echo hi", "could not check it"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			err := check(c.bash, c.program)
+			var syntax *SyntaxError
+			if c.err == "" && err != nil || c.err != "" && (!errors.As(err, &syntax) || !strings.Contains(err.Error(), c.err)) {
+				t.Errorf("%v, want %q", err, c.err)
+			}
+			if m, _ := filepath.Glob(ran + "*"); len(m) > 0 {
+				t.Errorf("it ran: %v", m)
+			}
+		})
+	}
+}
+
+// A wrapper named bash that leaves a program holding stderr open, or hangs
+// with it, does not hold the check up: WaitDelay stops waiting for the
+// pipe, and the timeout kills the wrapper's process group.
+func TestCheckWrapper(t *testing.T) {
+	defer func(d time.Duration) { checkTimeout = d }(checkTimeout)
+	dir := t.TempDir()
+	pid := filepath.Join(dir, "pid")
+	for _, c := range []struct {
+		name, script string
+		err          string        // in the message; "" none
+		timeout      time.Duration // checkTimeout
+		killed       bool          // the program it left is gone
+	}{
+		{"exits, a child keeps stderr", "sleep 5 & exit 0", "", 2500 * time.Millisecond, false},
+		{"fails, a child keeps stderr", "sleep 5 & echo 'line 1: bad' >&2; exit 2", "line 1: bad", 2500 * time.Millisecond, false},
+		{"hangs with a child", "sleep 30 & echo $! >" + pid + "; wait", "could not check it", 500 * time.Millisecond, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			bash := filepath.Join(dir, "bash")
+			if err := os.WriteFile(bash, []byte("#!/bin/sh\n"+c.script+"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			checkTimeout = c.timeout
+			began := time.Now()
+			err := check(bash, "echo hi")
+			if d := time.Since(began); d > 3*time.Second {
+				t.Errorf("took %v", d)
+			}
+			var syntax *SyntaxError
+			if c.err == "" && err != nil || c.err != "" && (!errors.As(err, &syntax) || !strings.Contains(err.Error(), c.err)) {
+				t.Errorf("%v, want %q", err, c.err)
+			}
+			if !c.killed {
+				return
+			}
+			b, err := os.ReadFile(pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			n, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+			for i := 0; ; i++ {
+				// Signal 0 finds a process; a zombie is gone but for its parent.
+				if p, _ := os.FindProcess(n); p == nil || p.Signal(syscall.Signal(0)) != nil || zombie(n) {
+					break
+				}
+				if i == 50 {
+					t.Fatalf("the wrapper's child %d still runs", n)
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+		})
+	}
+}
+
+// zombie says whether process n has ended and waits for its parent (Linux).
+func zombie(n int) bool {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", n))
+	if err != nil {
+		return false
+	}
+	_, rest, _ := strings.Cut(string(b), ") ")
+	return strings.HasPrefix(rest, "Z")
+}
+
+// An edit with a syntax error is refused with bash's words, records
+// nothing, and the job waits for a better one; without a bash to check
+// with, the job says so and the edit runs as it is.
+func TestEditChecked(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		bash    func(*host.Session) string
+		checked bool
+		code    int
+	}{
+		{"checked", nil, true, 422},
+		{"far bash", func(*host.Session) string { return "" }, false, 200},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t, "echo proposed")
+			r.close()
+			r.open(Options{Default: true, Bash: c.bash})
+			start(t, r)
+			p := r.pending()
+			if p["checked"] != c.checked {
+				t.Errorf("checked: %v", p["checked"])
+			}
+			code, v := r.decide(p["prompt"], map[string]any{"decision": "edit", "text": "echo edited\nif true; then"})
+			if code != c.code {
+				t.Fatalf("%d %v", code, v)
+			}
+			if code == 200 {
+				return
+			}
+			if msg, _ := v["error"].(string); !strings.Contains(msg, "syntax error") || !strings.Contains(msg, "not run") {
+				t.Errorf("error %q", msg)
+			}
+			if _, ok := r.a.Waiting(1); !ok || r.count("approvals") != 0 || r.count("programs") != 0 {
+				t.Fatal("a refused edit decided")
+			}
+			if code, v := r.decide(p["prompt"], map[string]any{"decision": "edit", "text": "echo edited\nif true; then :; fi"}); code != 200 {
+				t.Fatalf("the fixed edit: %d %v", code, v)
+			}
+			r.asked(2)
+			if got := r.value("programs.0.text"); got != "echo edited\nif true; then :; fi" {
+				t.Errorf("ran %q", got)
+			}
+		})
+	}
+}
+
+// The decisions read back in table pages, the latest first, and GET counts
+// them.
+func TestHistory(t *testing.T) {
+	r := newRig(t, "echo one", "echo two", "echo three", "echo four")
+	start(t, r)
+	for i, d := range []map[string]any{{"decision": "approve"}, {"decision": "reject", "reason": "no"}, {"decision": "edit", "text": "echo 3"}} {
+		p := r.pending()
+		if code, v := r.decide(p["prompt"], d); code != 200 {
+			t.Fatalf("%d: %d %v", i, code, v)
+		}
+		r.asked(i + 2)
+	}
+	r.pending()
+	if _, v := r.call("GET", "?session=1", nil, false); v["decided"] != 3.0 {
+		t.Errorf("decided %v", v["decided"])
+	}
+	for _, c := range []struct {
+		query string
+		ids   string
+	}{
+		{"", "3 2 1"},
+		{"&limit=2", "3 2"},
+		{"&offset=1&limit=1", "2"},
+		{"&offset=2", "1"},
+		{"&offset=3", ""},
+		{"&offset=-5&limit=1", "3"},
+		{"&limit=0", "3 2 1"},
+		{"&limit=x", "3 2 1"},
+	} {
+		code, v := r.call("GET", "decisions?session=1"+c.query, nil, false)
+		rows, _ := v["rows"].([]any)
+		var ids []string
+		for _, row := range rows {
+			ids = append(ids, row.(map[string]any)["id"].(string))
+		}
+		if code != 200 || v["total"] != 3.0 || strings.Join(ids, " ") != c.ids {
+			t.Errorf("%q: %d total %v rows %v, want %q", c.query, code, v["total"], ids, c.ids)
+		}
+	}
+	_, v := r.call("GET", "decisions?session=1&limit=2", nil, false)
+	row := v["rows"].([]any)
+	got := []any{row[0].(map[string]any)["cells"], row[1].(map[string]any)["cells"]}
+	for i, want := range []map[string]any{
+		{"prompt": 3.0, "program": 2.0, "proposed": "echo three", "decision": "edit", "ran": "echo 3", "reason": ""},
+		{"prompt": 2.0, "program": 2.0, "proposed": "echo two", "decision": "reject", "ran": "", "reason": "no"},
+	} {
+		c := got[i].(map[string]any)
+		for k, w := range want {
+			if c[k] != w {
+				t.Errorf("row %d: %s = %v, want %v", i, k, c[k], w)
+			}
+		}
+		if c["time"].(float64) <= 0 {
+			t.Errorf("row %d: no time", i)
+		}
+	}
+	if code, _ := r.call("GET", "decisions?session=2", nil, false); code != 404 {
+		t.Errorf("another session: %d", code)
 	}
 }

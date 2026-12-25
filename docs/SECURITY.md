@@ -132,6 +132,12 @@ Through two hostile reviews by fresh readers; what they found, and what was done
 - The agent's list and check showed the person's tunnels: only its own now.
 - The guard section said a tunnel page on `a.localhost` is same-site with the application; it is cross-site in Chromium and Firefox. Corrected.
 
+## approve
+
+- **The two doors.** Only the person's handler, behind guard, decides; the agent has no word for it. A decision names the prompt of the job shown, so a stale page never decides the next job.
+- **No click theft.** Approve does nothing until the program and the button have stayed put on a visible page for a second, so a job that comes or moves under the pointer is not approved by a click meant for the one before (the risk tunnel's review found). Edit and Reject work at once.
+- **The check runs nothing.** An edit is read with `bash -n`, from stdin, with `BASH_ENV` and `ENV` emptied, within 10 s. For a remote run context it is not checked, and the widget says so.
+
 ## connections
 
 Connections has had a hostile review (2026-12-24); its findings are fixed or listed here.
