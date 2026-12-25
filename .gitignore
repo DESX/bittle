@@ -2,6 +2,7 @@
 /bittle
 /bittle.exe
 *.trak
+!replay/testdata/corpus.trak
 *.trak.addr
 .bittle/
 /.claude/worktrees/
